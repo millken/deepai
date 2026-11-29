@@ -514,7 +514,7 @@ func renderWebhookPrompt(promptTmpl string, tr Trigger, headers http.Header, raw
 			if err == nil {
 				rendered = lw.buf.String()
 			} else if errors.Is(err, errTemplateWriteLimit) {
-				rendered = strings.TrimSpace(lw.buf.String()) + truncSuffix
+				rendered = strings.TrimSpace(trimIncompleteUTF8(lw.buf.String())) + truncSuffix
 			}
 		}
 	}

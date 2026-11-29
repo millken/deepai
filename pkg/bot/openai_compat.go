@@ -14,6 +14,11 @@ import (
 // Cherry Studio, Raycast, and Cursor can talk directly to deepai-bot with full
 // tool, memory, and multi-bot persona support (docs/BOT_NEXT_DESIGN.md §6.2).
 
+var (
+	oaiHeartbeatInterval = heartbeatInterval
+	maxOAISessions       = 1024
+)
+
 type oaiChatRequest struct {
 	Model    string       `json:"model"`
 	Messages []oaiMessage `json:"messages"`
@@ -222,6 +227,7 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 				"usage": usageMap,
 			})
 		case <-r.Context().Done():
+			_ = s.m.cancelTurnWithSource(sessionID, turn.ID, cancelSourceClient)
 		}
 		return
 	}
@@ -250,11 +256,23 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 		_ = rc.Flush()
 	}
 
+	hbIv := oaiHeartbeatInterval
+	if hbIv <= 0 {
+		hbIv = heartbeatInterval
+	}
+	hb := time.NewTicker(hbIv)
+	defer hb.Stop()
+
+	sentContent := false
 	writeChunk(map[string]any{"role": "assistant", "content": ""}, nil)
 	for {
 		select {
 		case <-r.Context().Done():
+			_ = s.m.cancelTurnWithSource(sessionID, turn.ID, cancelSourceClient)
 			return
+		case <-hb.C:
+			_, _ = fmt.Fprint(w, ": heartbeat\n\n")
+			_ = rc.Flush()
 		case e, ok := <-sub.C:
 			if !ok {
 				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
@@ -267,9 +285,19 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 			switch e.Type {
 			case EventTextDelta:
 				if e.Text != "" {
+					sentContent = true
 					writeChunk(map[string]any{"content": e.Text}, nil)
 				}
 			case EventTurnEnd:
+				if !sentContent && e.Turn != nil {
+					if e.Turn.FinalOutput != "" {
+						sentContent = true
+						writeChunk(map[string]any{"content": e.Turn.FinalOutput}, nil)
+					} else if (e.Turn.Status == TurnFailed || e.Turn.Status == TurnTimedOut) && e.Turn.Error != "" {
+						sentContent = true
+						writeChunk(map[string]any{"content": "[Error: " + e.Turn.Error + "]"}, nil)
+					}
+				}
 				finish := "stop"
 				if e.Turn != nil && e.Turn.Status != TurnCompleted {
 					finish = string(e.Turn.Status)
@@ -283,6 +311,15 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+func removeStringOnce(slice []string, target string) []string {
+	for i, v := range slice {
+		if v == target {
+			return append(slice[:i], slice[i+1:]...)
+		}
+	}
+	return slice
+}
+
 func (s *Server) getOrCreateOpenAIUserSession(botID, user, modelAlias string) string {
 	key := botID + "\x00" + user
 	s.oaiMu.Lock()
@@ -293,8 +330,19 @@ func (s *Server) getOrCreateOpenAIUserSession(botID, user, modelAlias string) st
 	s.oaiMu.Unlock()
 	if sid != "" {
 		if _, _, err := s.m.GetSessionForBot(botID, sid); err == nil {
+			s.oaiMu.Lock()
+			if s.oaiSessions[key] == sid {
+				s.oaiSessionOrder = append(removeStringOnce(s.oaiSessionOrder, key), key)
+			}
+			s.oaiMu.Unlock()
 			return sid
 		}
+		s.oaiMu.Lock()
+		if s.oaiSessions[key] == sid {
+			delete(s.oaiSessions, key)
+			s.oaiSessionOrder = removeStringOnce(s.oaiSessionOrder, key)
+		}
+		s.oaiMu.Unlock()
 	}
 	info, err := s.m.CreateSessionForBot(botID, CreateSessionRequest{
 		Title: "OpenAI: " + user,
@@ -304,7 +352,20 @@ func (s *Server) getOrCreateOpenAIUserSession(botID, user, modelAlias string) st
 		return ""
 	}
 	s.oaiMu.Lock()
+	if existing := s.oaiSessions[key]; existing != "" {
+		s.oaiMu.Unlock()
+		_ = s.m.DeleteSessionForBot(botID, info.ID)
+		return existing
+	}
+	if maxOAISessions > 0 {
+		for len(s.oaiSessions) >= maxOAISessions && len(s.oaiSessionOrder) > 0 {
+			evictKey := s.oaiSessionOrder[0]
+			s.oaiSessionOrder = s.oaiSessionOrder[1:]
+			delete(s.oaiSessions, evictKey)
+		}
+	}
 	s.oaiSessions[key] = info.ID
+	s.oaiSessionOrder = append(removeStringOnce(s.oaiSessionOrder, key), key)
 	s.oaiMu.Unlock()
 	return info.ID
 }

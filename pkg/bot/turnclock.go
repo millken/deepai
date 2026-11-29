@@ -169,6 +169,7 @@ func (c *turnClock) cancelPlain() {
 // turnHooks observes ask_clarification questions on a turn. Only scheduled
 // turns set it; ordinary turns keep the pausable clock but never auto-answer.
 type turnHooks interface {
+	TurnStarted(turnID string)
 	QuestionAsked(q Question)
 	QuestionSettled(qid, answer string, auto bool)
 	TurnEnded()

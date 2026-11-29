@@ -28,6 +28,16 @@ type registeredAdapter struct {
 	policy  AccessPolicy
 }
 
+const (
+	inboundDedupTTL        = 15 * time.Minute
+	inboundDedupMaxEntries = 4096
+)
+
+type chatInboundQueue struct {
+	pending []InboundMessage
+	running bool
+}
+
 // Gateway bridges registered IM Adapters onto a single bot.Manager.
 type Gateway struct {
 	m         *bot.Manager
@@ -36,10 +46,13 @@ type Gateway struct {
 	audit     *bot.AuditLogger
 	log       *slog.Logger
 
-	mu       sync.Mutex
-	adapters map[string]registeredAdapter
-	streams  map[string]struct{} // active sessionID -> streaming goroutine exists
-	wg       sync.WaitGroup
+	mu         sync.Mutex
+	adapters   map[string]registeredAdapter
+	streams    map[string]struct{} // active sessionID -> streaming goroutine exists
+	chatQueues map[string]*chatInboundQueue
+	seenMsgs   map[string]time.Time
+	seenOrder  []string
+	wg         sync.WaitGroup
 }
 
 func NewGateway(opts GatewayOptions) *Gateway {
@@ -52,13 +65,15 @@ func NewGateway(opts GatewayOptions) *Gateway {
 		log = slog.Default()
 	}
 	return &Gateway{
-		m:         opts.Manager,
-		schedules: opts.Schedules,
-		bindings:  bindings,
-		audit:     opts.Audit,
-		log:       log,
-		adapters:  map[string]registeredAdapter{},
-		streams:   map[string]struct{}{},
+		m:          opts.Manager,
+		schedules:  opts.Schedules,
+		bindings:   bindings,
+		audit:      opts.Audit,
+		log:        log,
+		adapters:   map[string]registeredAdapter{},
+		streams:    map[string]struct{}{},
+		chatQueues: map[string]*chatInboundQueue{},
+		seenMsgs:   map[string]time.Time{},
 	}
 }
 
@@ -91,13 +106,117 @@ func (g *Gateway) Start(ctx context.Context) error {
 		go func() {
 			defer g.wg.Done()
 			if err := ra.adapter.Start(ctx, func(msg InboundMessage) {
-				g.HandleInbound(ctx, msg)
+				g.dispatchInbound(ctx, msg)
 			}); err != nil && ctx.Err() == nil {
 				g.log.Error("channel: adapter stopped with error", "channel", ra.adapter.Name(), "err", err)
 			}
 		}()
 	}
 	return nil
+}
+
+// isImmediateControlMessage identifies urgent inbound messages (/cancel,
+// /steer, or inline button callbacks) that must bypass per-chat attachment
+// download queues so users can interrupt or steer slow operations promptly.
+func isImmediateControlMessage(msg InboundMessage) bool {
+	if strings.HasPrefix(msg.CallbackData, "ans:") {
+		return true
+	}
+	fields := strings.Fields(strings.TrimSpace(msg.Text))
+	if len(fields) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(fields[0])
+	if at := strings.Index(cmd, "@"); at > 0 {
+		cmd = cmd[:at]
+	}
+	return cmd == "/cancel" || cmd == "/steer"
+}
+
+// dispatchInbound routes adapter-delivered messages asynchronously per
+// (channel, chat_id, thread_id) bucket so slow attachment downloads in one
+// chat never stall adapter polling or other chats.
+func (g *Gateway) dispatchInbound(ctx context.Context, msg InboundMessage) {
+	if ctx.Err() != nil {
+		return
+	}
+	if isImmediateControlMessage(msg) {
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			g.HandleInbound(ctx, msg)
+		}()
+		return
+	}
+	key := msg.Channel + "\x00" + msg.ChatID + "\x00" + msg.ThreadID
+	g.mu.Lock()
+	if g.chatQueues == nil {
+		g.chatQueues = map[string]*chatInboundQueue{}
+	}
+	q := g.chatQueues[key]
+	if q == nil {
+		q = &chatInboundQueue{}
+		g.chatQueues[key] = q
+	}
+	q.pending = append(q.pending, msg)
+	if q.running {
+		g.mu.Unlock()
+		return
+	}
+	q.running = true
+	g.wg.Add(1)
+	g.mu.Unlock()
+
+	go func() {
+		defer g.wg.Done()
+		for {
+			g.mu.Lock()
+			if len(q.pending) == 0 || ctx.Err() != nil {
+				q.pending = nil
+				q.running = false
+				delete(g.chatQueues, key)
+				g.mu.Unlock()
+				return
+			}
+			next := q.pending[0]
+			q.pending = q.pending[1:]
+			g.mu.Unlock()
+			g.HandleInbound(ctx, next)
+		}
+	}()
+}
+
+func (g *Gateway) markInboundSeen(channel, chatID, messageID string) (duplicate bool) {
+	if messageID == "" {
+		return false
+	}
+	now := time.Now()
+	key := channel + "\x00" + chatID + "\x00" + messageID
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seenMsgs == nil {
+		g.seenMsgs = map[string]time.Time{}
+	}
+	// Opportunistically prune expired entries from the front of FIFO order.
+	for len(g.seenOrder) > 0 {
+		oldest := g.seenOrder[0]
+		exp, ok := g.seenMsgs[oldest]
+		if !ok {
+			g.seenOrder = g.seenOrder[1:]
+			continue
+		}
+		if now.Before(exp) && len(g.seenMsgs) < inboundDedupMaxEntries {
+			break
+		}
+		delete(g.seenMsgs, oldest)
+		g.seenOrder = g.seenOrder[1:]
+	}
+	if exp, exists := g.seenMsgs[key]; exists && now.Before(exp) {
+		return true
+	}
+	g.seenMsgs[key] = now.Add(inboundDedupTTL)
+	g.seenOrder = append(g.seenOrder, key)
+	return false
 }
 
 // Wait blocks until all adapter and streaming goroutines exit.
@@ -126,6 +245,12 @@ func (g *Gateway) HandleInbound(ctx context.Context, msg InboundMessage) {
 	}
 	// Group chats only respond when explicitly mentioned or on button callbacks.
 	if msg.IsGroup && !msg.Mentioned && msg.CallbackData == "" {
+		return
+	}
+	// Drop duplicate platform redeliveries of the same inbound message_id.
+	if msg.CallbackData == "" && g.markInboundSeen(msg.Channel, msg.ChatID, msg.MessageID) {
+		g.log.Debug("channel: ignored duplicate inbound message",
+			"channel", msg.Channel, "chat_id", msg.ChatID, "message_id", msg.MessageID)
 		return
 	}
 

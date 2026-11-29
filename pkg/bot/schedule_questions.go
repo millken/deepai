@@ -44,6 +44,7 @@ type scheduleQuestionHooks struct {
 
 	mu          sync.Mutex
 	sessionID   string // may be replaced if a dedicated session was recreated
+	turnID      string
 	pending     map[string]*answerWaiter
 	autoAnswers int
 	reserved    int // auto-answers decided but not yet settled
@@ -91,6 +92,12 @@ func newScheduleQuestionHooks(d *ScheduleDispatcher, svc *schedule.Service, sch 
 func (h *scheduleQuestionHooks) setSessionID(id string) {
 	h.mu.Lock()
 	h.sessionID = id
+	h.mu.Unlock()
+}
+
+func (h *scheduleQuestionHooks) TurnStarted(turnID string) {
+	h.mu.Lock()
+	h.turnID = turnID
 	h.mu.Unlock()
 }
 
@@ -161,6 +168,7 @@ func (h *scheduleQuestionHooks) onAnswerTimeout(qid string) {
 	assume := h.onTimeout != schedule.OnAnswerTimeoutFail &&
 		h.autoAnswers+h.reserved < h.maxAutoAnswers
 	sid := h.sessionID
+	tid := h.turnID
 	if assume {
 		w.auto = true
 		h.reserved++
@@ -173,7 +181,7 @@ func (h *scheduleQuestionHooks) onAnswerTimeout(qid string) {
 	}
 	h.failure = "no answer within " + h.answerTimeout.String()
 	h.mu.Unlock()
-	_ = h.d.m.cancelWithSource(sid, cancelSourceScheduler)
+	_ = h.d.m.cancelTurnWithSource(sid, tid, cancelSourceScheduler)
 }
 
 // settle stops a question's answer clock, records an auto-answer and moves

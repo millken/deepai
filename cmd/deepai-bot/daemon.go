@@ -21,17 +21,21 @@ import (
 
 // startupTimeout bounds how long `deepai-bot start` waits for the detached
 // child to write its state file and pass /healthz. Overridable in tests.
-var startupTimeout = 20 * time.Second
+var (
+	startupTimeout     = 20 * time.Second
+	daemonProbeTimeout = 500 * time.Millisecond
+)
 
 // daemonState is written by a running server to ~/.deepai/bot/instances/<hash>.json
 // (and mirrored to ~/.deepai/bot/bot.json when no other live daemon owns it) so
 // stop/status and GUI launchers can discover running instances safely across workdirs.
 type daemonState struct {
-	PID       int       `json:"pid"`
-	Addr      string    `json:"addr"`
-	StartedAt time.Time `json:"started_at"`
-	Version   string    `json:"version,omitempty"`
-	WorkDir   string    `json:"work_dir,omitempty"`
+	PID        int       `json:"pid"`
+	InstanceID string    `json:"instance_id,omitempty"`
+	Addr       string    `json:"addr"`
+	StartedAt  time.Time `json:"started_at"`
+	Version    string    `json:"version,omitempty"`
+	WorkDir    string    `json:"work_dir,omitempty"`
 }
 
 func stateFile() string    { return filepath.Join(botHome(), "bot.json") }
@@ -78,7 +82,7 @@ func writeJSONAtomic(path string, v any) error {
 func writeState(st daemonState) error {
 	if st.WorkDir != "" {
 		wf := workdirStateFile(st.WorkDir)
-		if existing, err := readStateFrom(wf); err != nil || existing.PID == st.PID || !processAlive(existing.PID) {
+		if existing, err := readStateFrom(wf); err != nil || existing.PID == st.PID || !daemonAlive(existing) {
 			if err := writeJSONAtomic(wf, st); err != nil {
 				return err
 			}
@@ -86,22 +90,32 @@ func writeState(st daemonState) error {
 	}
 	// Preserve ~/.deepai/bot/bot.json if another live daemon already owns it,
 	// so a second foreground `serve` on another workdir never clobbers it.
-	if existing, err := readStateFrom(stateFile()); err == nil && existing.PID != st.PID && processAlive(existing.PID) {
+	if existing, err := readStateFrom(stateFile()); err == nil && existing.PID != st.PID && daemonAlive(existing) {
 		return nil
 	}
 	return writeJSONAtomic(stateFile(), st)
 }
 
+func stateMatches(st daemonState, pid int, instanceID string) bool {
+	if st.PID != pid {
+		return false
+	}
+	if instanceID != "" && st.InstanceID != "" && st.InstanceID != instanceID {
+		return false
+	}
+	return true
+}
+
 // removeState deletes the per-workdir state file and updates ~/.deepai/bot/bot.json
-// only if it still describes pid, promoting another live instance when available.
-func removeState(workDir string, pid int) {
+// only if it still describes (pid, instanceID), promoting another live instance when available.
+func removeState(workDir string, pid int, instanceID string) {
 	if workDir != "" {
 		wf := workdirStateFile(workDir)
-		if st, err := readStateFrom(wf); err == nil && st.PID == pid {
+		if st, err := readStateFrom(wf); err == nil && stateMatches(st, pid, instanceID) {
 			_ = os.Remove(wf)
 		}
 	}
-	if st, err := readStateFrom(stateFile()); err == nil && st.PID == pid {
+	if st, err := readStateFrom(stateFile()); err == nil && stateMatches(st, pid, instanceID) {
 		_ = os.Remove(stateFile())
 		if live := liveInstances(); len(live) > 0 {
 			_ = writeJSONAtomic(stateFile(), live[0])
@@ -134,8 +148,31 @@ func readStateForPID(workDir string, pid int) (daemonState, error) {
 	return daemonState{}, errors.New("state not ready")
 }
 
+// daemonAlive verifies that st.PID is not only alive in the OS process table,
+// but actually belongs to the recorded deepai-bot daemon instance (guarding
+// against PID reuse after crashes, SIGKILL, or host reboots).
+func daemonAlive(st daemonState) bool {
+	if st.PID <= 0 || !processAlive(st.PID) {
+		return false
+	}
+	if strings.TrimSpace(st.Addr) != "" {
+		if ok, hPID, hInst := probeHealthz(st.Addr, daemonProbeTimeout); ok {
+			if hPID == 0 || hPID == st.PID {
+				if st.InstanceID != "" && hInst != "" && hInst != st.InstanceID {
+					return false
+				}
+				return true
+			}
+			// Another process bound st.Addr; st.PID is only ours if it is still a
+			// shutting-down deepai-bot started around st.StartedAt.
+			return processMatchesDaemon(st.PID, st.StartedAt)
+		}
+	}
+	return processMatchesDaemon(st.PID, st.StartedAt)
+}
+
 // liveInstances returns all running deepai-bot instances recorded on disk,
-// pruning any stale state files whose PIDs are no longer alive.
+// pruning any stale state files whose PIDs exited or were reused by unrelated processes.
 func liveInstances() []daemonState {
 	byPID := map[int]daemonState{}
 	entries, _ := os.ReadDir(instancesDir())
@@ -148,14 +185,14 @@ func liveInstances() []daemonState {
 		if err != nil {
 			continue
 		}
-		if !processAlive(st.PID) {
+		if !daemonAlive(st) {
 			_ = os.Remove(p)
 			continue
 		}
 		byPID[st.PID] = st
 	}
 	if st, err := readStateFrom(stateFile()); err == nil {
-		if !processAlive(st.PID) {
+		if !daemonAlive(st) {
 			_ = os.Remove(stateFile())
 		} else if _, seen := byPID[st.PID]; !seen {
 			byPID[st.PID] = st
@@ -178,7 +215,7 @@ func runningStateInExactWorkDir(canonicalWorkDir string) (daemonState, error) {
 	if canonicalWorkDir != "" {
 		wf := workdirStateFile(canonicalWorkDir)
 		if st, err := readStateFrom(wf); err == nil {
-			if processAlive(st.PID) {
+			if daemonAlive(st) {
 				return st, nil
 			}
 			_ = os.Remove(wf)
@@ -325,7 +362,7 @@ func startDetachedProcess(ctx context.Context, exe string, args []string, rawWor
 		if err != nil {
 			continue
 		}
-		if healthy(st.Addr) {
+		if healthyInstance(st.Addr, pid, st.InstanceID) {
 			fmt.Printf("deepai-bot started (pid %d) on http://%s\n  log: %s\n", pid, displayAddr(st.Addr), logFile())
 			return nil
 		}
@@ -347,13 +384,17 @@ func newStopCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if !daemonAlive(st) {
+				removeState(st.WorkDir, st.PID, st.InstanceID)
+				return errors.New("deepai-bot is not running")
+			}
 			if err := terminate(st.PID); err != nil {
 				return fmt.Errorf("signal pid %d: %w", st.PID, err)
 			}
 			deadline := time.Now().Add(timeout)
 			for time.Now().Before(deadline) {
-				if !processAlive(st.PID) {
-					removeState(st.WorkDir, st.PID)
+				if !daemonAlive(st) {
+					removeState(st.WorkDir, st.PID, st.InstanceID)
 					fmt.Printf("deepai-bot stopped (pid %d)\n", st.PID)
 					return nil
 				}
@@ -516,12 +557,48 @@ func newTokenCmd() *cobra.Command {
 	return cmd
 }
 
-func healthy(addr string) bool {
-	client := http.Client{Timeout: 2 * time.Second}
+func probeHealthz(addr string, timeout time.Duration) (ok bool, pid int, instanceID string) {
+	if strings.TrimSpace(addr) == "" {
+		return false, 0, ""
+	}
+	client := http.Client{Timeout: timeout}
 	resp, err := client.Get("http://" + displayAddr(addr) + "/healthz")
 	if err != nil {
+		return false, 0, ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, 0, ""
+	}
+	var payload struct {
+		Status     string `json:"status"`
+		PID        int    `json:"pid"`
+		InstanceID string `json:"instance_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return false, 0, ""
+	}
+	if payload.Status != "ok" {
+		return false, 0, ""
+	}
+	return true, payload.PID, payload.InstanceID
+}
+
+func healthyInstance(addr string, expectedPID int, expectedInstanceID string) bool {
+	ok, pid, inst := probeHealthz(addr, 2*time.Second)
+	if !ok {
 		return false
 	}
-	_ = resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if expectedPID > 0 && pid > 0 && pid != expectedPID {
+		return false
+	}
+	if expectedInstanceID != "" && inst != "" && inst != expectedInstanceID {
+		return false
+	}
+	return true
+}
+
+func healthy(addr string) bool {
+	ok, _, _ := probeHealthz(addr, 2*time.Second)
+	return ok
 }

@@ -3,11 +3,13 @@ package channel
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +24,11 @@ import (
 
 // feishuMaxMessageEdits stays below Feishu's 20-edit-per-message ceiling on
 // PUT /open-apis/im/v1/messages/{id} so Gateway can fall back to SendText.
-const feishuMaxMessageEdits = 18
+const (
+	feishuMaxMessageEdits     = 18
+	defaultFeishuPingInterval = 30 * time.Second
+	defaultFeishuReadTimeout  = 90 * time.Second
+)
 
 // FeishuConfig configures the Feishu (Lark) adapter (docs/BOT_NEXT_DESIGN.md §5.4).
 type FeishuConfig struct {
@@ -32,19 +38,23 @@ type FeishuConfig struct {
 	APIBaseURL     string // default "https://open.feishu.cn"
 	EventStreamURL string // optional WS endpoint (default resolved via callback/ws/endpoint)
 	HTTPClient     *http.Client
+	PingInterval   time.Duration // optional WS ping period (default 30s)
+	ReadTimeout    time.Duration // optional WS read idle deadline (default 90s)
 }
 
 type FeishuAdapter struct {
-	appID      string
-	appSecret  string
-	botOpenID  string
-	baseURL    string
-	streamURL  string
-	client     *http.Client
-	mu         sync.Mutex
-	token      string
-	tokenUntil time.Time
-	editCounts map[string]int
+	appID        string
+	appSecret    string
+	botOpenID    string
+	baseURL      string
+	streamURL    string
+	client       *http.Client
+	pingInterval time.Duration
+	readTimeout  time.Duration
+	mu           sync.Mutex
+	token        string
+	tokenUntil   time.Time
+	editCounts   map[string]int
 }
 
 func NewFeishuAdapter(cfg FeishuConfig) *FeishuAdapter {
@@ -56,14 +66,24 @@ func NewFeishuAdapter(cfg FeishuConfig) *FeishuAdapter {
 	if c == nil {
 		c = &http.Client{Timeout: 30 * time.Second}
 	}
+	pingIv := cfg.PingInterval
+	if pingIv <= 0 {
+		pingIv = defaultFeishuPingInterval
+	}
+	readTO := cfg.ReadTimeout
+	if readTO <= 0 {
+		readTO = defaultFeishuReadTimeout
+	}
 	return &FeishuAdapter{
-		appID:      strings.TrimSpace(cfg.AppID),
-		appSecret:  strings.TrimSpace(cfg.AppSecret),
-		botOpenID:  strings.TrimSpace(cfg.BotOpenID),
-		baseURL:    base,
-		streamURL:  strings.TrimSpace(cfg.EventStreamURL),
-		client:     c,
-		editCounts: map[string]int{},
+		appID:        strings.TrimSpace(cfg.AppID),
+		appSecret:    strings.TrimSpace(cfg.AppSecret),
+		botOpenID:    strings.TrimSpace(cfg.BotOpenID),
+		baseURL:      base,
+		streamURL:    strings.TrimSpace(cfg.EventStreamURL),
+		client:       c,
+		pingInterval: pingIv,
+		readTimeout:  readTO,
+		editCounts:   map[string]int{},
 	}
 }
 
@@ -186,8 +206,74 @@ type feishuEventEnvelope struct {
 	} `json:"event"`
 }
 
+// feishuActivityConn refreshes the underlying socket's read deadline before
+// each Read so incoming WS control frames (such as Pong replies consumed
+// internally by x/net/websocket) keep the connection alive while silent NAT
+// drops time out deterministically.
+type feishuActivityConn struct {
+	net.Conn
+	readTimeout time.Duration
+}
+
+func (c *feishuActivityConn) Read(b []byte) (int, error) {
+	if c.readTimeout > 0 {
+		_ = c.Conn.SetReadDeadline(time.Now().Add(c.readTimeout))
+	}
+	return c.Conn.Read(b)
+}
+
+var feishuPingCodec = websocket.Codec{
+	Marshal: func(any) ([]byte, byte, error) {
+		return []byte("ping"), websocket.PingFrame, nil
+	},
+}
+
+func dialFeishuWS(ctx context.Context, wsURL, origin string, readTimeout time.Duration) (*websocket.Conn, net.Conn, error) {
+	wsCfg, err := websocket.NewConfig(wsURL, origin)
+	if err != nil {
+		return nil, nil, err
+	}
+	loc := wsCfg.Location
+	if loc == nil || loc.Host == "" {
+		return nil, nil, fmt.Errorf("invalid feishu ws url %q", wsURL)
+	}
+	hostPort := loc.Host
+	if loc.Port() == "" {
+		if strings.EqualFold(loc.Scheme, "wss") {
+			hostPort = net.JoinHostPort(loc.Hostname(), "443")
+		} else {
+			hostPort = net.JoinHostPort(loc.Hostname(), "80")
+		}
+	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	var rawConn net.Conn
+	if strings.EqualFold(loc.Scheme, "wss") {
+		tlsCfg := wsCfg.TlsConfig
+		if tlsCfg == nil {
+			tlsCfg = &tls.Config{ServerName: loc.Hostname()}
+		} else if tlsCfg.ServerName == "" {
+			cp := tlsCfg.Clone()
+			cp.ServerName = loc.Hostname()
+			tlsCfg = cp
+		}
+		rawConn, err = (&tls.Dialer{NetDialer: dialer, Config: tlsCfg}).DialContext(ctx, "tcp", hostPort)
+	} else {
+		rawConn, err = dialer.DialContext(ctx, "tcp", hostPort)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	wrapped := &feishuActivityConn{Conn: rawConn, readTimeout: readTimeout}
+	wsConn, err := websocket.NewClient(wsCfg, wrapped)
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, nil, err
+	}
+	return wsConn, rawConn, nil
+}
+
 func (f *FeishuAdapter) runWSOnce(ctx context.Context, wsURL string, onInbound func(InboundMessage)) error {
-	conn, err := websocket.Dial(wsURL, "", f.baseURL)
+	conn, rawConn, err := dialFeishuWS(ctx, wsURL, f.baseURL, f.readTimeout)
 	if err != nil {
 		return err
 	}
@@ -201,6 +287,30 @@ func (f *FeishuAdapter) runWSOnce(ctx context.Context, wsURL string, onInbound f
 		case <-done:
 		}
 	}()
+	if f.pingInterval > 0 {
+		writeTO := min(f.readTimeout, 10*time.Second)
+		if writeTO <= 0 {
+			writeTO = 10 * time.Second
+		}
+		go func() {
+			tick := time.NewTicker(f.pingInterval)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-done:
+					return
+				case <-tick.C:
+					_ = rawConn.SetWriteDeadline(time.Now().Add(writeTO))
+					if err := feishuPingCodec.Send(conn, nil); err != nil {
+						_ = conn.Close()
+						return
+					}
+				}
+			}
+		}()
+	}
 	for {
 		var raw []byte
 		if err := websocket.Message.Receive(conn, &raw); err != nil {

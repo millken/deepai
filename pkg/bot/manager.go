@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -119,6 +120,7 @@ type session struct {
 	uploadBytes    int64
 	ownedUploadDir string
 	lastUsed       time.Time
+	evicted        bool
 	bus            *bus
 }
 
@@ -618,6 +620,7 @@ func (m *Manager) DeleteBot(ctx context.Context, id string, force bool) error {
 	m.mu.Unlock()
 	for _, s := range loaded {
 		s.mu.Lock()
+		s.evicted = true
 		conv := s.conv
 		s.conv = nil
 		ownedDir := s.ownedUploadDir
@@ -916,6 +919,9 @@ func (m *Manager) DeleteSessionForBot(botID, id string) error {
 	delete(m.sessions, id)
 	delete(m.seqFloor, id)
 	m.mu.Unlock()
+	s.mu.Lock()
+	s.evicted = true
+	s.mu.Unlock()
 	if conv != nil {
 		_ = conv.Close()
 	}
@@ -1048,6 +1054,9 @@ func (m *Manager) prepareTurnLocked(s *session, profile BotProfile, content, mod
 	}
 	ctx = tools.WithScheduleRun(ctx, opts.ScheduleID, opts.RunID)
 	ctx = tools.WithTurnID(ctx, t.id)
+	if opts.Hooks != nil {
+		opts.Hooks.TurnStarted(t.id)
+	}
 	s.turn = t
 	s.lastUsed = time.Now().UTC()
 	var mergedMeta map[string]string
@@ -1115,16 +1124,21 @@ func (m *Manager) CancelForBot(botID, id string) error {
 // cancelWithSource lets the schedule Dispatcher attribute a cancellation to
 // the scheduler (answer_timeout / overlap=replace) regardless of owning bot.
 func (m *Manager) cancelWithSource(id string, src cancelSource) error {
+	return m.cancelTurnWithSource(id, "", src)
+}
+
+func (m *Manager) cancelTurnWithSource(id, expectedTurnID string, src cancelSource) error {
 	s, err := m.loadAny(id)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	t := s.turn
-	s.mu.Unlock()
-	if t == nil {
+	if t == nil || (expectedTurnID != "" && t.id != expectedTurnID) {
+		s.mu.Unlock()
 		return ErrNotRunning
 	}
+	s.mu.Unlock()
 	t.clock.CancelWithSource(src)
 	return nil
 }
@@ -1182,16 +1196,32 @@ func (m *Manager) Subscribe(id string, since int64) (*Subscription, []Event, boo
 	return m.SubscribeForBot(DefaultBotID, id, since)
 }
 
+// acquireSessionForBot loads session id for botID and returns it with s.mu
+// locked and s.evicted guaranteed false, retrying if the idle janitor evicted
+// the cached session in the gap after loadForBot released m.mu.
+func (m *Manager) acquireSessionForBot(botID, id string) (*session, error) {
+	for {
+		s, err := m.loadForBot(botID, id)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		if !s.evicted {
+			s.lastUsed = time.Now().UTC()
+			return s, nil
+		}
+		s.mu.Unlock()
+	}
+}
+
 // SubscribeForBot follows one bot-scoped session's events.
 func (m *Manager) SubscribeForBot(botID, id string, since int64) (*Subscription, []Event, bool, error) {
-	s, err := m.loadForBot(botID, id)
+	s, err := m.acquireSessionForBot(botID, id)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	s.mu.Lock()
-	s.lastUsed = time.Now().UTC()
-	s.mu.Unlock()
 	sub, backlog, gap := s.bus.subscribe(since)
+	s.mu.Unlock()
 	return sub, backlog, gap, nil
 }
 
@@ -1235,6 +1265,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Unlock()
 	for _, s := range sessions {
 		s.mu.Lock()
+		s.evicted = true
 		conv := s.conv
 		s.conv = nil
 		ownedDir := s.ownedUploadDir
@@ -1296,23 +1327,32 @@ func (m *Manager) runTurn(ctx context.Context, s *session, t *activeTurn, conv C
 			s.bus.publish(evt)
 		}
 	}
-	out, runErr := conv.RunTurn(ctx, TurnInput{
-		SessionID:         s.id,
-		TurnID:            t.id,
-		Model:             model,
-		Messages:          history,
-		Emit:              emit,
-		Interaction:       &turnInteraction{m: m, s: s, t: t},
-		Steer:             t.steer,
-		MaxToolCalls:      t.maxToolCalls,
-		BotID:             effectiveBotID(t.botProfile.ID),
-		SystemPromptExtra: t.botProfile.Instructions,
-		MemoryUserID:      "bot:" + effectiveBotID(t.botProfile.ID),
-		BotToolAllowlist:  t.botProfile.ToolAllowlist,
-		ToolAllowlist:     t.toolAllowlist,
-		Extensions:        t.botProfile.Extensions.Clone(),
-		DisableSelfTrain:  t.disableSelfTrain,
-	})
+	out, runErr := func() (res *TurnOutput, err error) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				stack := debug.Stack()
+				m.log.Error("bot: conversation RunTurn panicked", "session", s.id, "turn", t.id, "panic", rec, "stack", string(stack))
+				err = fmt.Errorf("turn panic: %v", rec)
+			}
+		}()
+		return conv.RunTurn(ctx, TurnInput{
+			SessionID:         s.id,
+			TurnID:            t.id,
+			Model:             model,
+			Messages:          history,
+			Emit:              emit,
+			Interaction:       &turnInteraction{m: m, s: s, t: t},
+			Steer:             t.steer,
+			MaxToolCalls:      t.maxToolCalls,
+			BotID:             effectiveBotID(t.botProfile.ID),
+			SystemPromptExtra: t.botProfile.Instructions,
+			MemoryUserID:      "bot:" + effectiveBotID(t.botProfile.ID),
+			BotToolAllowlist:  t.botProfile.ToolAllowlist,
+			ToolAllowlist:     t.toolAllowlist,
+			Extensions:        t.botProfile.Extensions.Clone(),
+			DisableSelfTrain:  t.disableSelfTrain,
+		})
+	}()
 	if t.hooks != nil {
 		t.hooks.TurnEnded()
 	}
@@ -1515,6 +1555,9 @@ func (m *Manager) loadAny(id string) (*session, error) {
 		return nil, ErrClosed
 	}
 	if s := m.sessions[id]; s != nil {
+		s.mu.Lock()
+		s.lastUsed = time.Now().UTC()
+		s.mu.Unlock()
 		return s, nil
 	}
 	ownerBot := DefaultBotID
@@ -1614,6 +1657,9 @@ func (m *Manager) evictIdle(before time.Time) {
 	for id, s := range m.sessions {
 		s.mu.Lock()
 		idle := s.turn == nil && len(s.queue) == 0 && s.lastUsed.Before(before) && s.bus.subscriberCount() == 0
+		if idle {
+			s.evicted = true
+		}
 		s.mu.Unlock()
 		if idle {
 			victims = append(victims, s)

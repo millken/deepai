@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // CreateInput is the validated input for Service.Create. Both the REST API
@@ -1603,9 +1604,23 @@ func notFound(err error, what string) error {
 
 func timePtr(t time.Time) *time.Time { return &t }
 
-func truncateBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
+func trimIncompleteUTF8(s string) string {
+	for len(s) > 0 {
+		r, width := utf8.DecodeLastRuneInString(s)
+		if r != utf8.RuneError || width != 1 {
+			return s
+		}
+		s = s[:len(s)-1]
 	}
-	return s[:n]
+	return s
+}
+
+func truncateBytes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if len(s) <= n {
+		return trimIncompleteUTF8(s)
+	}
+	return trimIncompleteUTF8(s[:n])
 }

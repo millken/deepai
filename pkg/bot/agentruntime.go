@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -367,13 +368,21 @@ func (c *agentConversation) RunTurn(ctx context.Context, in TurnInput) (*TurnOut
 	}()
 
 	type outcome struct {
-		res *agent.RunResult
-		err error
+		res      *agent.RunResult
+		err      error
+		panicked bool
 	}
 	done := make(chan outcome, 1)
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				stack := debug.Stack()
+				c.r.log.Error("bot: agent run panicked", "session", in.SessionID, "panic", rec, "stack", string(stack))
+				done <- outcome{err: fmt.Errorf("agent panic: %v", rec), panicked: true}
+			}
+		}()
 		res, err := a.Run(ctx, in.SessionID, in.Messages)
-		done <- outcome{res, err}
+		done <- outcome{res: res, err: err}
 	}()
 
 	var out outcome
@@ -396,7 +405,15 @@ func (c *agentConversation) RunTurn(ctx context.Context, in TurnInput) (*TurnOut
 			return &TurnOutput{Messages: in.Messages}, ctx.Err()
 		}
 	}
-	<-forwarded
+	if out.panicked {
+		select {
+		case <-forwarded:
+		case <-time.After(100 * time.Millisecond):
+			gate.close()
+		}
+	} else {
+		<-forwarded
+	}
 
 	result := &TurnOutput{Messages: in.Messages}
 	if out.res != nil {

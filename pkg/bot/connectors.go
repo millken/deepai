@@ -317,6 +317,7 @@ func handleHTTPRequestTool(ctx context.Context, call models.ToolCall) (models.To
 		timeout = time.Duration(conn.TimeoutSec) * time.Second
 	}
 	client := newSafeConnectorHTTPClient(timeout, allowedHosts, hasSecrets, env.allowLocal)
+	defer client.CloseIdleConnections()
 
 	var bodyReader io.Reader
 	if len(bodyBytes) > 0 {
@@ -528,27 +529,56 @@ func rejectNonPublicIP(ip net.IP) error {
 	return nil
 }
 
+var (
+	connectorLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return net.DefaultResolver.LookupIPAddr(ctx, host)
+	}
+	connectorDialContext = func(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, addr)
+	}
+)
+
 func newSafeConnectorHTTPClient(timeout time.Duration, allowedHosts []string, hasSecrets, allowLocal bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
-		Proxy: netutil.EnvProxyFunc,
+		Proxy:             netutil.EnvProxyFunc,
+		DisableKeepAlives: true,
+		IdleConnTimeout:   30 * time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if !allowLocal && !netutil.IsEnvProxyAddr(addr) {
-				host, _, err := net.SplitHostPort(addr)
+				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
 				}
-				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+				if ip := net.ParseIP(host); ip != nil {
+					if err := rejectNonPublicIP(ip); err != nil {
+						return nil, fmt.Errorf("host %q resolved to blocked address: %w", host, err)
+					}
+					return connectorDialContext(ctx, dialer, network, net.JoinHostPort(ip.String(), port))
+				}
+				ips, err := connectorLookupIPAddr(ctx, host)
 				if err != nil {
 					return nil, fmt.Errorf("resolve host %q: %w", host, err)
+				}
+				if len(ips) == 0 {
+					return nil, fmt.Errorf("resolve host %q: no addresses returned", host)
 				}
 				for _, ip := range ips {
 					if err := rejectNonPublicIP(ip.IP); err != nil {
 						return nil, fmt.Errorf("host %q resolved to blocked address: %w", host, err)
 					}
 				}
+				var lastErr error
+				for _, ip := range ips {
+					conn, dialErr := connectorDialContext(ctx, dialer, network, net.JoinHostPort(ip.IP.String(), port))
+					if dialErr == nil {
+						return conn, nil
+					}
+					lastErr = dialErr
+				}
+				return nil, lastErr
 			}
-			return dialer.DialContext(ctx, network, addr)
+			return connectorDialContext(ctx, dialer, network, addr)
 		},
 	}
 	return &http.Client{
