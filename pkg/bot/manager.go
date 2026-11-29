@@ -1293,17 +1293,65 @@ func (m *Manager) Close(ctx context.Context) error {
 }
 
 func (m *Manager) runTurn(ctx context.Context, s *session, t *activeTurn, conv Conversation, model string, history []models.Message) {
-	defer m.decBotTurn(effectiveBotID(s.botID))
+	botID := effectiveBotID(s.botID)
+	defer m.decBotTurn(botID)
 	defer m.turns.Done()
 	defer t.cancel()
 
 	started := time.Now().UTC()
-	botID := effectiveBotID(s.botID)
+	stopRefreshOnce := sync.OnceFunc(m.holdLock(s.id))
+	doneClosed := false
+	closeDone := func() {
+		if !doneClosed {
+			doneClosed = true
+			close(t.done)
+		}
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			stack := debug.Stack()
+			m.log.Error("bot: runTurn panicked", "session", s.id, "turn", t.id, "panic", rec, "stack", string(stack))
+			stopRefreshOnce()
+			if !doneClosed {
+				summary := &TurnSummary{
+					ID:        t.id,
+					Status:    TurnFailed,
+					Model:     model,
+					StartedAt: started,
+					EndedAt:   time.Now().UTC(),
+					Error:     fmt.Sprintf("turn panic: %v", rec),
+				}
+				t.summary = summary
+				if m.metrics != nil {
+					m.metrics.ObserveTurnEnd(botID, summary)
+				}
+				if t.steer != nil {
+					_ = t.steer.CloseAndDrain()
+				}
+				s.mu.Lock()
+				for qid, pq := range t.questions {
+					close(pq.answer)
+					delete(t.questions, qid)
+				}
+				s.updatedAt = time.Now().UTC()
+				s.lastUsed = s.updatedAt
+				if s.turn == t {
+					endEvt := Event{BotID: botID, SessionID: s.id, TurnID: t.id, Type: EventTurnEnd, Turn: summary}
+					s.bus.publish(endEvt)
+					m.global.publish(endEvt)
+					s.turn = nil
+				}
+				s.mu.Unlock()
+				closeDone()
+			}
+		} else {
+			stopRefreshOnce()
+		}
+	}()
+
 	startEvt := Event{BotID: botID, SessionID: s.id, TurnID: t.id, Type: EventTurnStart, Text: history[len(history)-1].Content}
 	s.bus.publish(startEvt)
 	m.global.publish(startEvt)
-
-	stopRefresh := m.holdLock(s.id)
 
 	// Publishing under s.mu orders every turn event before the s.turn = nil
 	// below, so nothing a Runtime emits late (e.g. from an abandoned run)
@@ -1386,24 +1434,26 @@ func (m *Manager) runTurn(ctx context.Context, s *session, t *activeTurn, conv C
 		summary.Error = runErr.Error()
 	}
 
-	s.mu.Lock()
-	if out != nil && len(out.Messages) >= len(history) {
-		for _, msg := range out.Messages[len(history):] {
-			if err := m.opts.Store.AppendMessage(s.id, msg); err != nil {
-				m.log.Warn("bot: persist message", "session", s.id, "err", err)
+	func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if out != nil && len(out.Messages) >= len(history) {
+			for _, msg := range out.Messages[len(history):] {
+				if err := m.opts.Store.AppendMessage(s.id, msg); err != nil {
+					m.log.Warn("bot: persist message", "session", s.id, "err", err)
+				}
 			}
+			s.messages = out.Messages
 		}
-		s.messages = out.Messages
-	}
-	s.updatedAt = time.Now().UTC()
-	s.lastUsed = s.updatedAt
-	for qid, pq := range t.questions {
-		close(pq.answer)
-		delete(t.questions, qid)
-	}
-	s.mu.Unlock()
+		s.updatedAt = time.Now().UTC()
+		s.lastUsed = s.updatedAt
+		for qid, pq := range t.questions {
+			close(pq.answer)
+			delete(t.questions, qid)
+		}
+	}()
 
-	stopRefresh()
+	stopRefreshOnce()
 	summary.EndedAt = time.Now().UTC()
 	t.summary = summary
 	m.metrics.ObserveTurnEnd(botID, summary)
@@ -1416,58 +1466,67 @@ func (m *Manager) runTurn(ctx context.Context, s *session, t *activeTurn, conv C
 	// turn_end goes out while s.turn is still t: a Send racing Done() must
 	// not get its turn_start onto either bus ahead of this turn's end.
 	endEvt := Event{BotID: botID, SessionID: s.id, TurnID: t.id, Type: EventTurnEnd, Turn: summary, Usage: summary.Usage}
-	s.mu.Lock()
-	s.bus.publish(endEvt)
-	m.global.publish(endEvt)
-	switch summary.Status {
-	case TurnCancelled:
-		if len(s.queue) > 0 {
-			s.queue = nil
-			s.bus.publish(Event{
-				BotID:     botID,
-				SessionID: s.id,
-				Type:      EventQueueCleared,
-				Reason:    "cancelled",
-			})
-		}
-	case TurnCompleted, TurnFailed, TurnTimedOut:
-		if len(unconsumedSteers) > 0 {
-			promoted := make([]QueuedMessage, 0, len(unconsumedSteers))
-			now := time.Now().UTC()
-			for _, st := range unconsumedSteers {
-				item := QueuedMessage{
-					ID:               "q_" + randomHex(6),
-					Content:          st.Content,
-					Images:           st.Images,
-					DisableSelfTrain: t.disableSelfTrain,
-					CreatedAt:        now,
-				}
-				promoted = append(promoted, item)
-				cp := item
+	hasQueued := func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.bus.publish(endEvt)
+		m.global.publish(endEvt)
+		switch summary.Status {
+		case TurnCancelled:
+			if len(s.queue) > 0 {
+				s.queue = nil
 				s.bus.publish(Event{
 					BotID:     botID,
 					SessionID: s.id,
-					Type:      EventQueueEnqueued,
-					QueueItem: &cp,
-					Text:      item.Content,
+					Type:      EventQueueCleared,
+					Reason:    "cancelled",
 				})
 			}
-			s.queue = append(promoted, s.queue...)
+		case TurnCompleted, TurnFailed, TurnTimedOut:
+			if len(unconsumedSteers) > 0 {
+				promoted := make([]QueuedMessage, 0, len(unconsumedSteers))
+				now := time.Now().UTC()
+				for _, st := range unconsumedSteers {
+					item := QueuedMessage{
+						ID:               "q_" + randomHex(6),
+						Content:          st.Content,
+						Images:           st.Images,
+						DisableSelfTrain: t.disableSelfTrain,
+						CreatedAt:        now,
+					}
+					promoted = append(promoted, item)
+					cp := item
+					s.bus.publish(Event{
+						BotID:     botID,
+						SessionID: s.id,
+						Type:      EventQueueEnqueued,
+						QueueItem: &cp,
+						Text:      item.Content,
+					})
+				}
+				s.queue = append(promoted, s.queue...)
+			}
 		}
-	}
-	s.turn = nil
-	hasQueued := summary.Status == TurnCompleted && len(s.queue) > 0
-	s.mu.Unlock()
-	close(t.done)
+		s.turn = nil
+		return summary.Status == TurnCompleted && len(s.queue) > 0
+	}()
+	closeDone()
 	if m.opts.Hook != nil && t.hooks == nil {
 		// Interactive turn notification (scheduled turns emit schedule_run_end).
-		msg := hookSummary("Turn "+string(summary.Status), summary.FinalOutput, summary.Error)
-		m.opts.Hook.Fire(context.Background(), hook.Event{
-			Kind:      hook.EventTurnEnd,
-			SessionID: s.id,
-			WorkDir:   m.opts.WorkDir,
-			Message:   msg,
-		})
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					m.log.Error("bot: turn end hook panicked", "session", s.id, "turn", t.id, "panic", rec, "stack", string(debug.Stack()))
+				}
+			}()
+			msg := hookSummary("Turn "+string(summary.Status), summary.FinalOutput, summary.Error)
+			m.opts.Hook.Fire(context.Background(), hook.Event{
+				Kind:      hook.EventTurnEnd,
+				SessionID: s.id,
+				WorkDir:   m.opts.WorkDir,
+				Message:   msg,
+			})
+		}()
 	}
 	afterTurnDone()
 	if hasQueued {

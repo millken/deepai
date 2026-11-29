@@ -157,15 +157,15 @@ func daemonAlive(st daemonState) bool {
 	}
 	if strings.TrimSpace(st.Addr) != "" {
 		if ok, hPID, hInst := probeHealthz(st.Addr, daemonProbeTimeout); ok {
-			if hPID == 0 || hPID == st.PID {
-				if st.InstanceID != "" && hInst != "" && hInst != st.InstanceID {
-					return false
-				}
-				return true
+			if hPID > 0 && hPID != st.PID {
+				// Another live daemon now owns st.Addr (split-brain or stale state file);
+				// never fall back to signalling or trusting st.PID.
+				return false
 			}
-			// Another process bound st.Addr; st.PID is only ours if it is still a
-			// shutting-down deepai-bot started around st.StartedAt.
-			return processMatchesDaemon(st.PID, st.StartedAt)
+			if st.InstanceID != "" && hInst != "" && hInst != st.InstanceID {
+				return false
+			}
+			return true
 		}
 	}
 	return processMatchesDaemon(st.PID, st.StartedAt)
@@ -431,7 +431,7 @@ func newStatusCmd() *cobra.Command {
 				}
 				return err
 			}
-			ok := healthy(st.Addr)
+			ok := healthyInstance(st.Addr, st.PID, st.InstanceID)
 			if asJSON {
 				out, _ := json.Marshal(map[string]any{"running": true, "healthy": ok, "state": st})
 				fmt.Println(string(out))
@@ -596,9 +596,4 @@ func healthyInstance(addr string, expectedPID int, expectedInstanceID string) bo
 		return false
 	}
 	return true
-}
-
-func healthy(addr string) bool {
-	ok, _, _ := probeHealthz(addr, 2*time.Second)
-	return ok
 }

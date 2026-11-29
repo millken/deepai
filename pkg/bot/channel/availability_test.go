@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -279,6 +280,182 @@ func TestGatewayDeduplicationPerChatIsolationAndImmediateCancel(t *testing.T) {
 	ad.waitForSent(t, "已发送中止信号")
 
 	close(releaseSlowDownload)
+	cancel()
+	gw.Wait()
+}
+
+// TestGatewayDedupAllowsRetryAfterFailureAndDedupsCallbacks verifies:
+// 1. When attachment download or SubmitForBot fails, the dedup entry is released
+//    so a platform redelivery with the same MessageID succeeds on retry, while
+//    a subsequent redelivery after success IS dropped.
+// 2. Duplicate inline button callbacks ("ans:<qid>:<option>") are deduplicated
+//    (both concurrently and sequentially) so AnswerForBot is only invoked once.
+func TestGatewayDedupAllowsRetryAfterFailureAndDedupsCallbacks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	rt := &fakeChannelRuntime{blockCh: make(chan struct{})}
+	m, err := bot.NewManager(bot.Options{
+		Runtime:       rt,
+		Store:         bot.NewMemoryStore(),
+		UploadBaseDir: t.TempDir(),
+		IdleTimeout:   -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close(context.Background())
+
+	if _, err := m.CreateBot(ctx, bot.CreateBotRequest{ID: "ops", Name: "Ops"}); err != nil {
+		t.Fatal(err)
+	}
+
+	ad := &mockAdapter{name: "feishu"}
+	gw := NewGateway(GatewayOptions{Manager: m})
+	gw.Register(ad, AccessPolicy{
+		DefaultBotID:       "ops",
+		AllowUsers:         []string{"u1"},
+		StreamEditInterval: 10 * time.Millisecond,
+	})
+
+	// 1. Attachment download fails on 1st delivery -> 2nd redelivery with the
+	// same MessageID MUST succeed -> 3rd redelivery MUST be dropped.
+	var dlAttempts atomic.Int32
+	attMsg := InboundMessage{
+		Channel:   "feishu",
+		UserID:    "u1",
+		ChatID:    "chat_retry_dl",
+		MessageID: "om_retry_dl_1",
+		Text:      "retry attachment",
+		Attachments: []InboundAttachment{{
+			Name: "report.txt",
+			Download: func(context.Context) ([]byte, error) {
+				if dlAttempts.Add(1) == 1 {
+					return nil, errors.New("transient cdn 503")
+				}
+				return []byte("report-body"), nil
+			},
+		}},
+	}
+	gw.HandleInbound(ctx, attMsg)
+	ad.waitForSent(t, "附件 report.txt 下载失败")
+
+	gw.HandleInbound(ctx, attMsg)
+	ad.waitForSent(t, "echo:ops:retry attachment")
+	time.Sleep(40 * time.Millisecond)
+
+	// 3rd redelivery after success must be dropped (no extra download or turn).
+	gw.HandleInbound(ctx, attMsg)
+	time.Sleep(40 * time.Millisecond)
+	if got := dlAttempts.Load(); got != 2 {
+		t.Fatalf("download attempts = %d, want 2 (1 failed + 1 succeeded; 3rd dropped)", got)
+	}
+
+	// 2. SubmitForBot failure (transient invalid model on binding) MUST release
+	// dedup so platform redelivery succeeds once the error condition clears.
+	gw.HandleInbound(ctx, InboundMessage{
+		Channel:   "feishu",
+		UserID:    "u1",
+		ChatID:    "chat_retry_sub",
+		MessageID: "om_seed",
+		Text:      "seed session",
+	})
+	ad.waitForSent(t, "echo:ops:seed session")
+
+	bSub, ok, _ := gw.bindings.GetBinding(ctx, "feishu", "chat_retry_sub", "")
+	if !ok {
+		t.Fatal("missing binding for chat_retry_sub")
+	}
+	badBinding := bSub
+	badBinding.Model = "temporarily_unavailable_model"
+	if err := gw.bindings.PutBinding(ctx, badBinding); err != nil {
+		t.Fatal(err)
+	}
+	retrySubmitMsg := InboundMessage{
+		Channel:   "feishu",
+		UserID:    "u1",
+		ChatID:    "chat_retry_sub",
+		MessageID: "om_retry_sub_1",
+		Text:      "after model restored",
+	}
+	gw.HandleInbound(ctx, retrySubmitMsg)
+	ad.waitForSent(t, "发送失败：")
+
+	if err := gw.bindings.PutBinding(ctx, bSub); err != nil {
+		t.Fatal(err)
+	}
+	gw.HandleInbound(ctx, retrySubmitMsg)
+	ad.waitForSent(t, "echo:ops:after model restored")
+	time.Sleep(40 * time.Millisecond)
+
+	// 3rd redelivery after successful SubmitForBot must be ignored.
+	gw.HandleInbound(ctx, retrySubmitMsg)
+	time.Sleep(40 * time.Millisecond)
+	if _, msgs, err := m.GetSessionForBot(bSub.BotID, bSub.SessionID); err != nil || len(msgs) != 4 {
+		t.Fatalf("chat_retry_sub msgs = %d (err=%v), want 4 (seed + 1 retry, duplicate dropped)", len(msgs), err)
+	}
+
+	// 3. Inline button callback ("ans:<qid>:<option>") redeliveries must be
+	// deduplicated both concurrently and sequentially so AnswerForBot runs once.
+	gw.HandleInbound(ctx, InboundMessage{
+		Channel:   "feishu",
+		UserID:    "u1",
+		ChatID:    "chat_cb_dedup",
+		MessageID: "om_ask_1",
+		Text:      "ask",
+	})
+	var qID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ad.mu.Lock()
+		if len(ad.questions) > 0 {
+			qID = ad.questions[len(ad.questions)-1].ID
+		}
+		ad.mu.Unlock()
+		if qID != "" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if qID == "" {
+		t.Fatal("timed out waiting for pending question")
+	}
+
+	cbMsg := InboundMessage{
+		Channel:      "feishu",
+		UserID:       "u1",
+		ChatID:       "chat_cb_dedup",
+		MessageID:    "om_q_card_1",
+		CallbackData: "ans:" + qID + ":yes",
+	}
+	var cbWG sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		cbWG.Add(1)
+		go func() {
+			defer cbWG.Done()
+			gw.HandleInbound(ctx, cbMsg)
+		}()
+	}
+	cbWG.Wait()
+	// Sequential redelivery after commit must also be dropped.
+	gw.HandleInbound(ctx, cbMsg)
+	ad.waitForSent(t, "answered:yes")
+
+	ad.mu.Lock()
+	var selectedCount, failedCount int
+	for _, s := range ad.sent {
+		if s == "已选择：yes" {
+			selectedCount++
+		}
+		if strings.Contains(s, "提交回答失败") {
+			failedCount++
+		}
+	}
+	ad.mu.Unlock()
+	if selectedCount != 1 || failedCount != 0 {
+		t.Fatalf("callback dedup failed: selectedCount=%d failedCount=%d sent=%v", selectedCount, failedCount, ad.sent)
+	}
+
 	cancel()
 	gw.Wait()
 }

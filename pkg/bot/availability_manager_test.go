@@ -147,7 +147,8 @@ func TestTurnPanicRecoveryIsolatesSessionAndReleasesLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m2, err := NewManager(Options{Runtime: art, Store: NewMemoryStore(), IdleTimeout: -1})
+	store2 := newLockingMemoryStore()
+	m2, err := NewManager(Options{Runtime: art, Store: store2, IdleTimeout: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +158,23 @@ func TestTurnPanicRecoveryIsolatesSessionAndReleasesLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Pre-create the conversation so we can observe its SessionCarry pointer
+	// before and after the tool panic.
+	m2.mu.Lock()
+	rawS2 := m2.sessions[s2.ID]
+	m2.mu.Unlock()
+	convInit, err := art.NewConversation(s2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawS2.mu.Lock()
+	rawS2.conv = convInit
+	rawS2.mu.Unlock()
+	agentConv := convInit.(*agentConversation)
+	agentConv.mu.Lock()
+	carryBefore := agentConv.carry
+	agentConv.mu.Unlock()
+
 	tPanic, err := m2.Send(s2.ID, SendRequest{Content: "run tool"})
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +186,138 @@ func TestTurnPanicRecoveryIsolatesSessionAndReleasesLock(t *testing.T) {
 	}
 	if sum := tPanic.Summary(); sum == nil || sum.Status != TurnFailed || !strings.Contains(sum.Error, "panic") {
 		t.Fatalf("AgentRuntime panic summary = %+v, want TurnFailed mentioning panic", sum)
+	}
+	if store2.isLocked(s2.ID) {
+		t.Fatal("session lock remained held after AgentRuntime tool panic")
+	}
+	agentConv.mu.Lock()
+	carryAfter := agentConv.carry
+	agentConv.mu.Unlock()
+	if carryAfter == carryBefore {
+		t.Fatal("AgentRuntime panic did not detach/replace SessionCarry")
+	}
+
+	// Second turn on the exact same AgentRuntime session must succeed cleanly
+	// using the fresh SessionCarry without hanging or racing.
+	tSecond, err := m2.Send(s2.ID, SendRequest{Content: "second turn after tool panic"})
+	if err != nil {
+		t.Fatalf("second Send on AgentRuntime session after tool panic failed: %v", err)
+	}
+	select {
+	case <-tSecond.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("second turn after AgentRuntime tool panic hung")
+	}
+	if sum2 := tSecond.Summary(); sum2 == nil || sum2.Status != TurnCompleted || sum2.FinalOutput != "done" {
+		t.Fatalf("second AgentRuntime turn summary = %+v, want TurnCompleted 'done'", sum2)
+	}
+	if store2.isLocked(s2.ID) {
+		t.Fatal("session lock remained held after second AgentRuntime turn")
+	}
+}
+
+type panickingTurnHooks struct{}
+
+func (panickingTurnHooks) TurnStarted(string)                    {}
+func (panickingTurnHooks) QuestionAsked(Question)                {}
+func (panickingTurnHooks) QuestionSettled(string, string, bool)  {}
+func (panickingTurnHooks) TurnEnded()                            { panic("TurnEnded hook fault") }
+
+type panickingEndHook struct {
+	fired atomic.Int32
+}
+
+func (h *panickingEndHook) Fire(_ context.Context, ev hook.Event) {
+	if ev.Kind == hook.EventTurnEnd {
+		h.fired.Add(1)
+		panic("external turn_end hook fault")
+	}
+}
+
+func TestRunTurnPostHookPanicReleasesLockAndClosesDone(t *testing.T) {
+	ctx := context.Background()
+	store := newLockingMemoryStore()
+	endHook := &panickingEndHook{}
+	m, err := NewManager(Options{
+		Runtime:     panicSwitchRuntime{},
+		Store:       store,
+		Hook:        endHook,
+		IdleTimeout: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close(ctx)
+
+	sess, err := m.CreateSession(CreateSessionRequest{Title: "post-panic"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sub, _, _, err := m.SubscribeForBot(DefaultBotID, sess.ID, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+
+	// 1. Panic inside t.hooks.TurnEnded() after conv.RunTurn returns.
+	res1, err := m.SubmitForBot(DefaultBotID, sess.ID, SendRequest{Content: "hello"}, SendOptions{
+		Hooks: panickingTurnHooks{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-res1.Turn.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn hung when TurnEnded hook panicked")
+	}
+	if sum := res1.Turn.Summary(); sum == nil || sum.Status != TurnFailed || !strings.Contains(sum.Error, "turn panic") {
+		t.Fatalf("summary after TurnEnded panic = %+v, want TurnFailed with turn panic", sum)
+	}
+	if store.isLocked(sess.ID) {
+		t.Fatal("session lock remained held after TurnEnded panic")
+	}
+
+	sawEnd := false
+	deadline := time.After(2 * time.Second)
+	for !sawEnd {
+		select {
+		case evt := <-sub.C:
+			if evt.Type == EventTurnEnd && evt.TurnID == res1.Turn.ID {
+				sawEnd = true
+			}
+		case <-deadline:
+			t.Fatal("did not receive EventTurnEnd after TurnEnded panic")
+		}
+	}
+
+	// 2. Subsequent normal turn whose external opts.Hook.Fire panics after close(t.done)
+	// must still complete cleanly, release the lock, and allow follow-up turns.
+	turn2, err := m.Send(sess.ID, SendRequest{Content: "after-hook-panic"})
+	if err != nil {
+		t.Fatalf("subsequent Send failed: %v", err)
+	}
+	select {
+	case <-turn2.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn2 hung")
+	}
+	if sum2 := turn2.Summary(); sum2 == nil || sum2.Status != TurnCompleted || sum2.FinalOutput != "recovered:after-hook-panic" {
+		t.Fatalf("turn2 summary = %+v, want completed 'recovered:after-hook-panic'", sum2)
+	}
+	// Wait briefly for post-Done Hook.Fire recovery to finish.
+	for time.Now().Before(time.Now().Add(time.Second)) {
+		if endHook.fired.Load() > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if endHook.fired.Load() == 0 {
+		t.Fatal("expected panicking external turn_end hook to be invoked")
+	}
+	if store.isLocked(sess.ID) {
+		t.Fatal("session lock remained held after panicking Hook.Fire")
 	}
 }
 

@@ -3,6 +3,7 @@ package bot
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -514,15 +515,18 @@ func validateOutboundHostWithSecrets(hostname string, allowed []string, hasSecre
 }
 
 func rejectNonPublicIP(ip net.IP) error {
+	ip4 := ip.To4()
 	switch {
-	case ip.IsUnspecified():
+	case ip.IsUnspecified(), ip4 != nil && ip4[0] == 0:
 		return fmt.Errorf("unspecified address %s is blocked", ip)
 	case ip.IsLoopback():
 		return fmt.Errorf("loopback address %s is blocked", ip)
-	case ip.To4() != nil && ip.Equal(net.IPv4(169, 254, 169, 254)):
+	case ip4 != nil && ip.Equal(net.IPv4(169, 254, 169, 254)):
 		return fmt.Errorf("cloud metadata address %s is blocked", ip)
-	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast():
-		return fmt.Errorf("link-local address %s is blocked", ip)
+	case ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127:
+		return fmt.Errorf("shared/CGNAT address %s is blocked", ip)
+	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(), ip.IsMulticast():
+		return fmt.Errorf("link-local/multicast address %s is blocked", ip)
 	case ip.IsPrivate():
 		return fmt.Errorf("private network address %s is blocked", ip)
 	}
@@ -538,39 +542,144 @@ var (
 	}
 )
 
+func resolveValidatedPublicIPs(ctx context.Context, host string) ([]net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if err := rejectNonPublicIP(ip); err != nil {
+			return nil, fmt.Errorf("host %q resolved to blocked address: %w", host, err)
+		}
+		return []net.IP{ip}, nil
+	}
+	ips, err := connectorLookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolve host %q: %w", host, err)
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("resolve host %q: no addresses returned", host)
+	}
+	out := make([]net.IP, 0, len(ips))
+	for _, ip := range ips {
+		if err := rejectNonPublicIP(ip.IP); err != nil {
+			return nil, fmt.Errorf("host %q resolved to blocked address: %w", host, err)
+		}
+		out = append(out, ip.IP)
+	}
+	return out, nil
+}
+
+// safeConnectorTransport enforces DNS resolution, non-public IP blocking, and
+// resolved-IP pinning on BOTH direct connections and HTTP(S)_PROXY hops so a
+// configured proxy cannot be used to reach RFC1918/loopback/metadata targets
+// or trigger a second DNS lookup (DNS rebinding).
+type safeConnectorTransport struct {
+	dialer       *net.Dialer
+	direct       *http.Transport
+	allowedHosts []string
+	hasSecrets   bool
+	allowLocal   bool
+}
+
+func (t *safeConnectorTransport) CloseIdleConnections() {
+	if t.direct != nil {
+		t.direct.CloseIdleConnections()
+	}
+}
+
+func (t *safeConnectorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil {
+		return nil, errors.New("missing request URL")
+	}
+	targetHost := req.URL.Hostname()
+	if err := validateOutboundHostWithSecrets(targetHost, t.allowedHosts, t.hasSecrets, t.allowLocal); err != nil {
+		return nil, err
+	}
+	proxyURL, err := netutil.EnvProxyFunc(req)
+	if err != nil {
+		return nil, fmt.Errorf("resolve proxy: %w", err)
+	}
+	if proxyURL == nil {
+		return t.direct.RoundTrip(req)
+	}
+
+	hopReq := req
+	var tlsCfg *tls.Config
+	if !t.allowLocal {
+		ips, err := resolveValidatedPublicIPs(req.Context(), targetHost)
+		if err != nil {
+			return nil, err
+		}
+		port := req.URL.Port()
+		if port == "" {
+			if strings.EqualFold(req.URL.Scheme, "https") {
+				port = "443"
+			} else {
+				port = "80"
+			}
+		}
+		cloned := req.Clone(req.Context())
+		if cloned.Host == "" {
+			cloned.Host = req.URL.Host
+		}
+		pinnedHostPort := net.JoinHostPort(ips[0].String(), port)
+		cloned.URL.Host = pinnedHostPort
+		proxyScheme := strings.ToLower(proxyURL.Scheme)
+		if strings.EqualFold(req.URL.Scheme, "https") {
+			tlsCfg = &tls.Config{ServerName: targetHost}
+		} else if proxyScheme == "http" || proxyScheme == "https" {
+			// For plain HTTP over an HTTP(S) proxy, Go's Request.write builds the
+			// proxy request-URI from req.Host when URL.Opaque is empty, which would
+			// hand the original hostname back to the proxy for a second DNS lookup.
+			// Setting URL.Opaque pins the validated public IP in the request-URI
+			// while keeping the original hostname in the Host header.
+			path := req.URL.EscapedPath()
+			if path == "" {
+				path = "/"
+			}
+			cloned.URL.Opaque = "//" + pinnedHostPort + path
+		}
+		hopReq = cloned
+	}
+
+	hopTr := &http.Transport{
+		Proxy:             http.ProxyURL(proxyURL),
+		DisableKeepAlives: true,
+		IdleConnTimeout:   30 * time.Second,
+		TLSClientConfig:   tlsCfg,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return connectorDialContext(ctx, t.dialer, network, addr)
+		},
+	}
+	defer hopTr.CloseIdleConnections()
+
+	resp, err := hopTr.RoundTrip(hopReq)
+	if err != nil {
+		return nil, err
+	}
+	// Restore the original request (with the original hostname) so Go's
+	// http.Client resolves any relative Location redirect against the real
+	// host rather than the pinned IP literal.
+	resp.Request = req
+	return resp, nil
+}
+
 func newSafeConnectorHTTPClient(timeout time.Duration, allowedHosts []string, hasSecrets, allowLocal bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	tr := &http.Transport{
-		Proxy:             netutil.EnvProxyFunc,
+	directTr := &http.Transport{
+		Proxy:             nil,
 		DisableKeepAlives: true,
 		IdleConnTimeout:   30 * time.Second,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if !allowLocal && !netutil.IsEnvProxyAddr(addr) {
+			if !allowLocal {
 				host, port, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, fmt.Errorf("invalid dial address %q: %w", addr, err)
 				}
-				if ip := net.ParseIP(host); ip != nil {
-					if err := rejectNonPublicIP(ip); err != nil {
-						return nil, fmt.Errorf("host %q resolved to blocked address: %w", host, err)
-					}
-					return connectorDialContext(ctx, dialer, network, net.JoinHostPort(ip.String(), port))
-				}
-				ips, err := connectorLookupIPAddr(ctx, host)
+				ips, err := resolveValidatedPublicIPs(ctx, host)
 				if err != nil {
-					return nil, fmt.Errorf("resolve host %q: %w", host, err)
-				}
-				if len(ips) == 0 {
-					return nil, fmt.Errorf("resolve host %q: no addresses returned", host)
-				}
-				for _, ip := range ips {
-					if err := rejectNonPublicIP(ip.IP); err != nil {
-						return nil, fmt.Errorf("host %q resolved to blocked address: %w", host, err)
-					}
+					return nil, err
 				}
 				var lastErr error
 				for _, ip := range ips {
-					conn, dialErr := connectorDialContext(ctx, dialer, network, net.JoinHostPort(ip.IP.String(), port))
+					conn, dialErr := connectorDialContext(ctx, dialer, network, net.JoinHostPort(ip.String(), port))
 					if dialErr == nil {
 						return conn, nil
 					}
@@ -580,6 +689,13 @@ func newSafeConnectorHTTPClient(timeout time.Duration, allowedHosts []string, ha
 			}
 			return connectorDialContext(ctx, dialer, network, addr)
 		},
+	}
+	tr := &safeConnectorTransport{
+		dialer:       dialer,
+		direct:       directTr,
+		allowedHosts: allowedHosts,
+		hasSecrets:   hasSecrets,
+		allowLocal:   allowLocal,
 	}
 	return &http.Client{
 		Timeout:   timeout,

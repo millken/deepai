@@ -74,8 +74,10 @@ type Server struct {
 	mux       *http.ServeMux
 
 	oaiMu           sync.Mutex
-	oaiSessions     map[string]string
+	oaiSessions     map[string]oaiSessionEntry
+	oaiBySessionID  map[string]string
 	oaiSessionOrder []string
+	oaiCreating     map[string]*oaiCreateWait
 
 	touchMu   sync.Mutex
 	lastTouch map[string]time.Time
