@@ -30,6 +30,7 @@ func AttachSchedule(m *Manager, svc *schedule.Service) *ScheduleDispatcher {
 	}
 	svc.SetObserver(obs)
 	d := NewScheduleDispatcher(m, svc)
+	d.obs = obs
 	svc.SetDispatcher(d)
 	go d.watchTurnEnd()
 	return d
@@ -85,11 +86,12 @@ func (d *ScheduleDispatcher) wakePending() {
 // execution process itself is deliberately NOT mirrored here: clients
 // subscribe to run.session_id and see the ordinary turn events.
 type scheduleObserver struct {
-	m     *Manager
-	svc   *schedule.Service
-	mu    sync.Mutex
-	last  map[string]schedule.RunStatus
-	meta  map[string]scheduleMeta
+	m        *Manager
+	svc      *schedule.Service
+	mu       sync.Mutex
+	last     map[string]schedule.RunStatus
+	meta     map[string]scheduleMeta
+	notifyWG sync.WaitGroup
 }
 
 type scheduleMeta struct {
@@ -187,7 +189,11 @@ func (o *scheduleObserver) RunChanged(run schedule.Run) {
 	if run.Status.Terminal() && o.m.opts.Hook != nil && o.svc != nil {
 		// Dispatch asynchronously: RunChanged is called while Service.mu is
 		// held, so we must NOT synchronously call back into Service.Get.
-		go o.notifyRunEnd(run)
+		o.notifyWG.Add(1)
+		go func() {
+			defer o.notifyWG.Done()
+			o.notifyRunEnd(run)
+		}()
 	}
 }
 
@@ -300,6 +306,7 @@ func firstNonEmpty(vals ...string) string {
 type ScheduleDispatcher struct {
 	m   *Manager
 	svc *schedule.Service
+	obs *scheduleObserver
 	log *slog.Logger
 
 	wg sync.WaitGroup
@@ -309,9 +316,10 @@ type ScheduleDispatcher struct {
 }
 
 // scheduledRun is the in-process state of one dispatched execution. The
-// Dispatcher needs it to remember why a run was cancelled (replace vs
-// client); answer_timeout failures are recorded on the turn's own hooks.
+// Dispatcher needs it to remember the exact TurnID and why a run was cancelled
+// (replace vs client); answer_timeout failures are recorded on the turn's own hooks.
 type scheduledRun struct {
+	turnID       string
 	cancelReason schedule.CancelReason
 }
 
@@ -386,7 +394,7 @@ func (d *ScheduleDispatcher) Fire(ctx context.Context, sch schedule.Schedule, ru
 			return "", "", err
 		}
 	}
-	sr := &scheduledRun{}
+	sr := &scheduledRun{turnID: turn.ID}
 	d.mu.Lock()
 	d.active[run.ID] = sr
 	d.mu.Unlock()
@@ -451,11 +459,18 @@ func (d *ScheduleDispatcher) Cancel(run schedule.Run, reason schedule.CancelReas
 	if run.SessionID == "" {
 		return nil
 	}
+	turnID := strings.TrimSpace(run.TurnID)
 	d.mu.Lock()
 	if sr := d.active[run.ID]; sr != nil {
 		sr.cancelReason = reason
+		if turnID == "" {
+			turnID = sr.turnID
+		}
 	}
 	d.mu.Unlock()
+	if turnID == "" {
+		return nil
+	}
 	src := cancelSourceClient
 	switch reason {
 	case schedule.CancelReplaced, schedule.CancelScheduler:
@@ -463,19 +478,22 @@ func (d *ScheduleDispatcher) Cancel(run schedule.Run, reason schedule.CancelReas
 	case schedule.CancelShutdown:
 		src = cancelSourceShutdown
 	}
-	err := d.m.cancelWithSource(run.SessionID, src)
+	err := d.m.cancelTurnWithSource(run.SessionID, turnID, src)
 	if errors.Is(err, ErrNotRunning) {
 		return nil
 	}
 	return err
 }
 
-// Wait lets shutdown drain the turn_end callbacks before the database is
-// closed. It never waits longer than ctx.
+// Wait lets shutdown drain the turn_end and async run_end notification
+// callbacks before the database and hook dispatcher are closed.
 func (d *ScheduleDispatcher) Wait(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		d.wg.Wait()
+		if d.obs != nil {
+			d.obs.notifyWG.Wait()
+		}
 		close(done)
 	}()
 	select {

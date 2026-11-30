@@ -202,6 +202,13 @@ func (m *Manager) SubmitForBot(botID, id string, req SendRequest, opts SendOptio
 	}()
 
 	s.mu.Lock()
+	if s.evicted {
+		s.mu.Unlock()
+		s, err = m.acquireSessionForBot(botID, id)
+		if err != nil {
+			return nil, err
+		}
+	}
 	resolvedContent, resolvedImages, attMeta, err := resolveAttachmentsLocked(s, content, req.AttachmentIDs, req.Images)
 	if err != nil {
 		s.mu.Unlock()

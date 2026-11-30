@@ -28,6 +28,16 @@ type registeredAdapter struct {
 	policy  AccessPolicy
 }
 
+const (
+	inboundDedupTTL        = 15 * time.Minute
+	inboundDedupMaxEntries = 4096
+)
+
+type chatInboundQueue struct {
+	pending []InboundMessage
+	running bool
+}
+
 // Gateway bridges registered IM Adapters onto a single bot.Manager.
 type Gateway struct {
 	m         *bot.Manager
@@ -36,10 +46,14 @@ type Gateway struct {
 	audit     *bot.AuditLogger
 	log       *slog.Logger
 
-	mu       sync.Mutex
-	adapters map[string]registeredAdapter
-	streams  map[string]struct{} // active sessionID -> streaming goroutine exists
-	wg       sync.WaitGroup
+	mu           sync.Mutex
+	adapters     map[string]registeredAdapter
+	streams      map[string]struct{} // active sessionID -> streaming goroutine exists
+	chatQueues   map[string]*chatInboundQueue
+	inFlightMsgs map[string]struct{}
+	seenMsgs     map[string]time.Time
+	seenOrder    []string
+	wg           sync.WaitGroup
 }
 
 func NewGateway(opts GatewayOptions) *Gateway {
@@ -52,13 +66,16 @@ func NewGateway(opts GatewayOptions) *Gateway {
 		log = slog.Default()
 	}
 	return &Gateway{
-		m:         opts.Manager,
-		schedules: opts.Schedules,
-		bindings:  bindings,
-		audit:     opts.Audit,
-		log:       log,
-		adapters:  map[string]registeredAdapter{},
-		streams:   map[string]struct{}{},
+		m:            opts.Manager,
+		schedules:    opts.Schedules,
+		bindings:     bindings,
+		audit:        opts.Audit,
+		log:          log,
+		adapters:     map[string]registeredAdapter{},
+		streams:      map[string]struct{}{},
+		chatQueues:   map[string]*chatInboundQueue{},
+		inFlightMsgs: map[string]struct{}{},
+		seenMsgs:     map[string]time.Time{},
 	}
 }
 
@@ -91,13 +108,159 @@ func (g *Gateway) Start(ctx context.Context) error {
 		go func() {
 			defer g.wg.Done()
 			if err := ra.adapter.Start(ctx, func(msg InboundMessage) {
-				g.HandleInbound(ctx, msg)
+				g.dispatchInbound(ctx, msg)
 			}); err != nil && ctx.Err() == nil {
 				g.log.Error("channel: adapter stopped with error", "channel", ra.adapter.Name(), "err", err)
 			}
 		}()
 	}
 	return nil
+}
+
+// isImmediateControlMessage identifies urgent inbound messages (/cancel,
+// /steer, or inline button callbacks) that must bypass per-chat attachment
+// download queues so users can interrupt or steer slow operations promptly.
+func isImmediateControlMessage(msg InboundMessage) bool {
+	if strings.HasPrefix(msg.CallbackData, "ans:") {
+		return true
+	}
+	fields := strings.Fields(strings.TrimSpace(msg.Text))
+	if len(fields) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(fields[0])
+	if at := strings.Index(cmd, "@"); at > 0 {
+		cmd = cmd[:at]
+	}
+	return cmd == "/cancel" || cmd == "/steer"
+}
+
+// dispatchInbound routes adapter-delivered messages asynchronously per
+// (channel, chat_id, thread_id) bucket so slow attachment downloads in one
+// chat never stall adapter polling or other chats.
+func (g *Gateway) dispatchInbound(ctx context.Context, msg InboundMessage) {
+	if ctx.Err() != nil {
+		return
+	}
+	if isImmediateControlMessage(msg) {
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			g.HandleInbound(ctx, msg)
+		}()
+		return
+	}
+	key := msg.Channel + "\x00" + msg.ChatID + "\x00" + msg.ThreadID
+	g.mu.Lock()
+	if g.chatQueues == nil {
+		g.chatQueues = map[string]*chatInboundQueue{}
+	}
+	q := g.chatQueues[key]
+	if q == nil {
+		q = &chatInboundQueue{}
+		g.chatQueues[key] = q
+	}
+	q.pending = append(q.pending, msg)
+	if q.running {
+		g.mu.Unlock()
+		return
+	}
+	q.running = true
+	g.wg.Add(1)
+	g.mu.Unlock()
+
+	go func() {
+		defer g.wg.Done()
+		for {
+			g.mu.Lock()
+			if len(q.pending) == 0 || ctx.Err() != nil {
+				q.pending = nil
+				q.running = false
+				delete(g.chatQueues, key)
+				g.mu.Unlock()
+				return
+			}
+			next := q.pending[0]
+			q.pending = q.pending[1:]
+			g.mu.Unlock()
+			g.HandleInbound(ctx, next)
+		}
+	}()
+}
+
+func inboundDedupKey(msg InboundMessage) string {
+	if msg.CallbackData != "" {
+		return "cb\x00" + msg.Channel + "\x00" + msg.ChatID + "\x00" + msg.MessageID + "\x00" + msg.CallbackData
+	}
+	if msg.MessageID != "" {
+		return "msg\x00" + msg.Channel + "\x00" + msg.ChatID + "\x00" + msg.MessageID
+	}
+	return ""
+}
+
+func (g *Gateway) pruneSeenLocked(now time.Time) {
+	for len(g.seenOrder) > 0 {
+		oldest := g.seenOrder[0]
+		exp, ok := g.seenMsgs[oldest]
+		if !ok {
+			g.seenOrder = g.seenOrder[1:]
+			continue
+		}
+		if now.Before(exp) && len(g.seenMsgs) < inboundDedupMaxEntries {
+			break
+		}
+		delete(g.seenMsgs, oldest)
+		g.seenOrder = g.seenOrder[1:]
+	}
+}
+
+// claimInbound reserves key while HandleInbound executes. It returns true if
+// the same message/callback is already in-flight or was committed within
+// inboundDedupTTL. Call finishInbound(key, succeeded) once processing ends so
+// failed attempts are released and remain retryable on platform redelivery.
+func (g *Gateway) claimInbound(key string) (duplicate bool) {
+	if key == "" {
+		return false
+	}
+	now := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seenMsgs == nil {
+		g.seenMsgs = map[string]time.Time{}
+	}
+	if g.inFlightMsgs == nil {
+		g.inFlightMsgs = map[string]struct{}{}
+	}
+	g.pruneSeenLocked(now)
+	if _, active := g.inFlightMsgs[key]; active {
+		return true
+	}
+	if exp, exists := g.seenMsgs[key]; exists && now.Before(exp) {
+		return true
+	}
+	g.inFlightMsgs[key] = struct{}{}
+	return false
+}
+
+func (g *Gateway) finishInbound(key string, succeeded bool) {
+	if key == "" {
+		return
+	}
+	now := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.inFlightMsgs, key)
+	if !succeeded {
+		return
+	}
+	if g.seenMsgs == nil {
+		g.seenMsgs = map[string]time.Time{}
+	}
+	g.pruneSeenLocked(now)
+	if _, exists := g.seenMsgs[key]; !exists {
+		g.seenOrder = append(g.seenOrder, key)
+	}
+	g.seenMsgs[key] = now.Add(inboundDedupTTL)
 }
 
 // Wait blocks until all adapter and streaming goroutines exit.
@@ -128,19 +291,33 @@ func (g *Gateway) HandleInbound(ctx context.Context, msg InboundMessage) {
 	if msg.IsGroup && !msg.Mentioned && msg.CallbackData == "" {
 		return
 	}
+	// Deduplicate concurrent or already-committed platform redeliveries of both
+	// regular messages and inline button callbacks, while releasing keys on
+	// transient failure so platform retries are not silently dropped.
+	dedupKey := inboundDedupKey(msg)
+	if dedupKey != "" && g.claimInbound(dedupKey) {
+		g.log.Debug("channel: ignored duplicate inbound message",
+			"channel", msg.Channel, "chat_id", msg.ChatID, "message_id", msg.MessageID, "callback", msg.CallbackData != "")
+		return
+	}
+	handled := false
+	defer func() {
+		g.finishInbound(dedupKey, handled)
+	}()
 
 	dst := Destination{ChatID: msg.ChatID, ThreadID: msg.ThreadID, ReplyToID: msg.MessageID}
 	text := strings.TrimSpace(msg.Text)
 
 	// 1. Handle inline button callback for ask_clarification ("ans:<qid>:<answer>").
 	if strings.HasPrefix(msg.CallbackData, "ans:") {
-		g.handleQuestionCallback(ctx, ra, dst, msg)
+		handled = g.handleQuestionCallback(ctx, ra, dst, msg)
 		return
 	}
 
 	// 2. Built-in slash commands (docs/BOT_NEXT_DESIGN.md §5.3).
 	if strings.HasPrefix(text, "/") {
-		if g.handleSlashCommand(ctx, ra, dst, msg, text) {
+		if matched, ok := g.handleSlashCommand(ctx, ra, dst, msg, text); matched {
+			handled = ok
 			return
 		}
 	}
@@ -156,6 +333,7 @@ func (g *Gateway) HandleInbound(ctx context.Context, msg InboundMessage) {
 	if info, _, err := g.m.GetSessionForBot(binding.BotID, binding.SessionID); err == nil && len(info.Pending) > 0 && text != "" && len(msg.Attachments) == 0 {
 		q := info.Pending[0]
 		if err := g.m.AnswerForBot(binding.BotID, binding.SessionID, q.ID, text); err == nil {
+			handled = true
 			_, _ = ra.adapter.SendText(ctx, dst, "已提交回答："+text)
 			return
 		}
@@ -182,6 +360,7 @@ func (g *Gateway) HandleInbound(ctx context.Context, msg InboundMessage) {
 		attIDs = append(attIDs, uploaded.ID)
 	}
 	if text == "" && len(attIDs) == 0 {
+		handled = true
 		return
 	}
 
@@ -201,6 +380,7 @@ func (g *Gateway) HandleInbound(ctx context.Context, msg InboundMessage) {
 		_, _ = ra.adapter.SendText(ctx, dst, "发送失败："+err.Error())
 		return
 	}
+	handled = true
 	if res.Queued {
 		_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("已加入队列（第 %d 位），发送 /steer <内容> 可立即插话，/cancel 可中止。", res.Position))
 		// If the running turn originated from Web/Scheduler (no IM forwarder
@@ -227,17 +407,17 @@ func (g *Gateway) hasActiveStream(sessionID string) bool {
 	return ok
 }
 
-func (g *Gateway) handleQuestionCallback(ctx context.Context, ra registeredAdapter, dst Destination, msg InboundMessage) {
+func (g *Gateway) handleQuestionCallback(ctx context.Context, ra registeredAdapter, dst Destination, msg InboundMessage) bool {
 	rest := strings.TrimPrefix(msg.CallbackData, "ans:")
 	sep := strings.Index(rest, ":")
 	if sep <= 0 {
-		return
+		return true
 	}
 	qID, answer := rest[:sep], rest[sep+1:]
 	binding, ok, err := g.bindings.GetBinding(ctx, msg.Channel, msg.ChatID, msg.ThreadID)
 	if err != nil || !ok {
 		_, _ = ra.adapter.SendText(ctx, dst, "当前没有活跃会话。")
-		return
+		return false
 	}
 	// Resolve index-encoded callback payloads ("ans:<qid>:#<idx>") used when
 	// Telegram's 64-byte callback_data limit prevents embedding full option text.
@@ -255,15 +435,16 @@ func (g *Gateway) handleQuestionCallback(ctx context.Context, ra registeredAdapt
 	}
 	if err := g.m.AnswerForBot(binding.BotID, binding.SessionID, qID, answer); err != nil {
 		_, _ = ra.adapter.SendText(ctx, dst, "提交回答失败："+err.Error())
-		return
+		return false
 	}
 	_, _ = ra.adapter.SendText(ctx, dst, "已选择："+answer)
+	return true
 }
 
-func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, dst Destination, msg InboundMessage, text string) bool {
+func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, dst Destination, msg InboundMessage, text string) (matched bool, succeeded bool) {
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
-		return false
+		return false, false
 	}
 	// Strip optional @botname suffix from Telegram commands (e.g. "/new@my_bot").
 	cmd := strings.ToLower(fields[0])
@@ -285,37 +466,37 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 		info, err := g.m.CreateSessionForBot(botID, bot.CreateSessionRequest{Model: model})
 		if err != nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "新建会话失败："+err.Error())
-			return true
+			return true, false
 		}
 		_ = g.bindings.PutBinding(ctx, Binding{
 			Channel: msg.Channel, ChatID: msg.ChatID, ThreadID: msg.ThreadID,
 			BotID: botID, SessionID: info.ID, Model: model,
 		})
 		_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("已开启新会话（bot=%s，session=%s）。", botID, info.ID))
-		return true
+		return true, true
 
 	case "/cancel":
 		cur, ok, _ := g.bindings.GetBinding(ctx, msg.Channel, msg.ChatID, msg.ThreadID)
 		if !ok {
 			_, _ = ra.adapter.SendText(ctx, dst, "当前没有活跃会话。")
-			return true
+			return true, true
 		}
 		if err := g.m.CancelForBot(cur.BotID, cur.SessionID); err != nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "中止失败："+err.Error())
-			return true
+			return true, false
 		}
 		_, _ = ra.adapter.SendText(ctx, dst, "已发送中止信号。")
-		return true
+		return true, true
 
 	case "/steer":
 		if arg == "" {
 			_, _ = ra.adapter.SendText(ctx, dst, "用法：/steer <插话内容>")
-			return true
+			return true, true
 		}
 		cur, err := g.ensureBinding(ctx, ra.policy, msg.Channel, msg.ChatID, msg.ThreadID)
 		if err != nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "会话初始化失败："+err.Error())
-			return true
+			return true, false
 		}
 		sub, _, _, subErr := g.m.SubscribeForBot(cur.BotID, cur.SessionID, -1)
 		res, err := g.m.SubmitForBot(cur.BotID, cur.SessionID, bot.SendRequest{
@@ -328,13 +509,13 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 				sub.Close()
 			}
 			_, _ = ra.adapter.SendText(ctx, dst, "插话失败："+err.Error())
-			return true
+			return true, false
 		}
 		if res.Steered {
 			_, _ = ra.adapter.SendText(ctx, dst, "↪ 已提交插话，将在当前步骤完成后生效。")
 			if subErr == nil && sub != nil && !g.hasActiveStream(cur.SessionID) {
 				g.startStreamForwarder(ctx, ra, dst, cur, sub)
-				return true
+				return true, true
 			}
 			if sub != nil {
 				sub.Close()
@@ -343,7 +524,7 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 			_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("当前回合正在收尾，已转入队列（第 %d 位）。", res.Position))
 			if subErr == nil && sub != nil && !g.hasActiveStream(cur.SessionID) {
 				g.startStreamForwarder(ctx, ra, dst, cur, sub)
-				return true
+				return true, true
 			}
 			if sub != nil {
 				sub.Close()
@@ -354,7 +535,7 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 				g.startStreamForwarder(ctx, ra, dst, cur, sub)
 			}
 		}
-		return true
+		return true, true
 
 	case "/bot":
 		if arg == "" {
@@ -370,7 +551,7 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 				}
 			}
 			_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("当前 Bot：%s\n可用 Bot：%s\n用法：/bot <id>", curBot, strings.Join(names, ", ")))
-			return true
+			return true, true
 		}
 		if !ra.policy.AllowsBot(msg.UserID, arg) {
 			g.audit.Record(bot.AuditEntry{
@@ -382,72 +563,72 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 				Detail:  "bot not allowed by channel policy",
 			})
 			_, _ = ra.adapter.SendText(ctx, dst, "切换失败：当前频道策略不允许使用该 Bot。")
-			return true
+			return true, true
 		}
 		b, err := g.m.GetBot(ctx, arg)
 		if err != nil || !b.Enabled {
 			_, _ = ra.adapter.SendText(ctx, dst, "切换失败：Bot 不存在或已停用。")
-			return true
+			return true, true
 		}
 		info, err := g.m.CreateSessionForBot(b.ID, bot.CreateSessionRequest{})
 		if err != nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "切换失败："+err.Error())
-			return true
+			return true, false
 		}
 		_ = g.bindings.PutBinding(ctx, Binding{
 			Channel: msg.Channel, ChatID: msg.ChatID, ThreadID: msg.ThreadID,
 			BotID: b.ID, SessionID: info.ID,
 		})
 		_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("已切换至 Bot「%s」(%s)，并开启新会话。", b.Name, b.ID))
-		return true
+		return true, true
 
 	case "/model":
 		cur, err := g.ensureBinding(ctx, ra.policy, msg.Channel, msg.ChatID, msg.ThreadID)
 		if err != nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "会话初始化失败："+err.Error())
-			return true
+			return true, false
 		}
 		if arg == "" {
 			_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("当前模型：%s\n用法：/model <alias>", cur.Model))
-			return true
+			return true, true
 		}
 		if !g.hasModel(arg) {
 			_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("切换失败：未知模型 %q（可用：%s）。", arg, strings.Join(g.modelNames(), ", ")))
-			return true
+			return true, true
 		}
 		cur.Model = arg
 		_ = g.bindings.PutBinding(ctx, cur)
 		_, _ = ra.adapter.SendText(ctx, dst, "已切换模型为："+arg)
-		return true
+		return true, true
 
 	case "/status":
 		cur, ok, _ := g.bindings.GetBinding(ctx, msg.Channel, msg.ChatID, msg.ThreadID)
 		if !ok {
 			_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("当前无活跃会话（默认 Bot：%s）。", ra.policy.defaultBot()))
-			return true
+			return true, true
 		}
 		info, _, err := g.m.GetSessionForBot(cur.BotID, cur.SessionID)
 		if err != nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "会话已失效，发送消息将自动创建新会话。")
-			return true
+			return true, true
 		}
 		_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("Bot: %s\nSession: %s\n状态: %s · 排队: %d · 消息数: %d",
 			cur.BotID, info.ID, info.Status, len(info.Queue), info.MsgCount))
-		return true
+		return true, true
 
 	case "/approve":
 		if g.schedules == nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "定时任务功能未启用。")
-			return true
+			return true, true
 		}
 		if arg == "" {
 			_, _ = ra.adapter.SendText(ctx, dst, "用法：/approve <schedule_id>")
-			return true
+			return true, true
 		}
 		targetSch, err := g.schedules.Get(ctx, arg)
 		if err != nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "批准失败："+err.Error())
-			return true
+			return true, false
 		}
 		if !ra.policy.CanApprove(msg.UserID, targetSch.BotID) {
 			g.audit.Record(bot.AuditEntry{
@@ -459,12 +640,12 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 				Detail:  "approve not allowed by channel policy",
 			})
 			_, _ = ra.adapter.SendText(ctx, dst, "批准失败：无权批准该 Bot 的定时任务。")
-			return true
+			return true, true
 		}
 		sch, err := g.schedules.Approve(ctx, arg)
 		if err != nil {
 			_, _ = ra.adapter.SendText(ctx, dst, "批准失败："+err.Error())
-			return true
+			return true, false
 		}
 		g.audit.Record(bot.AuditEntry{
 			Action:  "schedule_approved",
@@ -474,12 +655,12 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 			Outcome: "ok",
 		})
 		_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("已批准任务「%s」(%s)。", sch.Name, sch.ID))
-		return true
+		return true, true
 
 	case "/secret":
 		if msg.IsGroup {
 			_, _ = ra.adapter.SendText(ctx, dst, "出于安全原因，仅限私聊管理 Bot 密钥。")
-			return true
+			return true, true
 		}
 		if !ra.policy.IsAllowedUser(msg.UserID) {
 			g.audit.Record(bot.AuditEntry{
@@ -490,7 +671,7 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 				Detail:  "secret management requires allow_users membership",
 			})
 			_, _ = ra.adapter.SendText(ctx, dst, "无权管理 Bot 密钥。")
-			return true
+			return true, true
 		}
 		curBot := ra.policy.defaultBot()
 		if cur, ok, _ := g.bindings.GetBinding(ctx, msg.Channel, msg.ChatID, msg.ThreadID); ok && cur.BotID != "" {
@@ -500,7 +681,7 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 		}
 		if !ra.policy.AllowsBot(msg.UserID, curBot) {
 			_, _ = ra.adapter.SendText(ctx, dst, "当前频道策略不允许操作该 Bot 的密钥。")
-			return true
+			return true, true
 		}
 		parts := strings.Fields(arg)
 		subCmd := "list"
@@ -512,18 +693,18 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 			list, err := g.m.ListSecrets(ctx, curBot)
 			if err != nil {
 				_, _ = ra.adapter.SendText(ctx, dst, "查询密钥失败："+err.Error())
-				return true
+				return true, false
 			}
 			if len(list) == 0 {
 				_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("Bot「%s」尚未配置密钥。\n推荐本地安全录入：deepai-bot secret set --bot %s <NAME>\n或私聊：/secret set <NAME> <VALUE>", curBot, curBot))
-				return true
+				return true, true
 			}
 			names := make([]string, 0, len(list))
 			for _, m := range list {
 				names = append(names, m.Name)
 			}
 			_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("Bot「%s」已配置密钥：%s\n可在命名 connector 的 http_request 中使用 {{secret:<NAME>}} 引用。", curBot, strings.Join(names, ", ")))
-			return true
+			return true, true
 		case "set":
 			deleted := false
 			if msg.MessageID != "" {
@@ -538,14 +719,14 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 			nameEnd := strings.IndexAny(rest, " \t")
 			if nameEnd <= 0 {
 				_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("用法：/secret set <NAME> <VALUE>（更推荐使用 CLI：deepai-bot secret set --bot %s <NAME>）", curBot))
-				return true
+				return true, true
 			}
 			secName := strings.TrimSpace(rest[:nameEnd])
 			secVal := strings.TrimSpace(rest[nameEnd+1:])
 			meta, err := g.m.SetSecret(ctx, curBot, secName, secVal)
 			if err != nil {
 				_, _ = ra.adapter.SendText(ctx, dst, "保存密钥失败："+err.Error())
-				return true
+				return true, false
 			}
 			g.audit.Record(bot.AuditEntry{
 				Action:  "secret_set",
@@ -559,16 +740,16 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 				historyNote = fmt.Sprintf("已自动请求撤回含明文的命令消息；更高安全要求请优先使用 CLI：deepai-bot secret set --bot %s %s", meta.BotID, meta.Name)
 			}
 			_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("已为 Bot「%s」加密保存密钥 %s（未写入模型上下文，可通过 {{secret:%s}} 安全调用）。\n%s", meta.BotID, meta.Name, meta.Name, historyNote))
-			return true
+			return true, true
 		case "delete", "del", "rm":
 			if len(parts) < 2 {
 				_, _ = ra.adapter.SendText(ctx, dst, "用法：/secret delete <NAME>")
-				return true
+				return true, true
 			}
 			secName := strings.TrimSpace(parts[1])
 			if err := g.m.DeleteSecret(ctx, curBot, secName); err != nil {
 				_, _ = ra.adapter.SendText(ctx, dst, "删除密钥失败："+err.Error())
-				return true
+				return true, false
 			}
 			g.audit.Record(bot.AuditEntry{
 				Action:  "secret_deleted",
@@ -578,13 +759,13 @@ func (g *Gateway) handleSlashCommand(ctx context.Context, ra registeredAdapter, 
 				Outcome: "ok",
 			})
 			_, _ = ra.adapter.SendText(ctx, dst, fmt.Sprintf("已删除 Bot「%s」的密钥 %s。", curBot, secName))
-			return true
+			return true, true
 		default:
 			_, _ = ra.adapter.SendText(ctx, dst, "用法：/secret list | /secret set <NAME> <VALUE> | /secret delete <NAME>")
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, false
 }
 
 func (g *Gateway) ensureBinding(ctx context.Context, policy AccessPolicy, ch, chatID, threadID string) (Binding, error) {

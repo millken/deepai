@@ -16,6 +16,10 @@ import (
 // wsMaxFrame bounds one inbound WebSocket message.
 const wsMaxFrame = 4 << 20
 
+// wsWriteTimeout bounds how long a single WebSocket Send may block on a
+// half-open or zero-window TCP peer before tearing down the socket.
+var wsWriteTimeout = 10 * time.Second
+
 // WSRequest is a client → server WebSocket frame. ID is echoed in the
 // matching reply so a client can correlate concurrent requests.
 //
@@ -96,6 +100,19 @@ func (c *wsConn) serve(parent context.Context) {
 	defer cancel()
 	defer c.closeSubs()
 
+	// Hijacked WebSocket connections are no longer managed by http.Server.Shutdown,
+	// so close the underlying socket immediately when ctx cancels to unblock both
+	// Receive and any in-flight Send.
+	serveDone := make(chan struct{})
+	defer close(serveDone)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = c.conn.Close()
+		case <-serveDone:
+		}
+	}()
+
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
@@ -130,6 +147,9 @@ func (c *wsConn) writeLoop(ctx context.Context) {
 		case <-hb.C:
 			msg = WSMessage{Kind: "event", Event: &Event{Type: EventHeartbeat, Time: time.Now().UTC()}}
 		case msg = <-c.out:
+		}
+		if wsWriteTimeout > 0 {
+			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 		}
 		if err := websocket.JSON.Send(c.conn, msg); err != nil {
 			_ = c.conn.Close()

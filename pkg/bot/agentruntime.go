@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -348,8 +349,11 @@ func (c *agentConversation) RunTurn(ctx context.Context, in TurnInput) (*TurnOut
 		ExtraInstructions: strings.TrimSpace(in.SystemPromptExtra),
 	})
 
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
 	gate := &emitGate{emit: in.Emit}
-	ctx = subagent.WithEventSink(ctx, func(evt subagent.TaskEvent) {
+	runCtx = subagent.WithEventSink(runCtx, func(evt subagent.TaskEvent) {
 		gate.send(Event{Type: EventSubagent, Subagent: &evt})
 	})
 
@@ -357,7 +361,7 @@ func (c *agentConversation) RunTurn(ctx context.Context, in TurnInput) (*TurnOut
 	go func() {
 		defer close(forwarded)
 		for evt := range a.Events() {
-			if out, ok := translateAgentEvent(ctx, evt); ok {
+			if out, ok := translateAgentEvent(runCtx, evt); ok {
 				gate.send(out)
 			}
 			if art, ok := presentedArtifactEvent(evt, c.presentFiles); ok {
@@ -367,14 +371,30 @@ func (c *agentConversation) RunTurn(ctx context.Context, in TurnInput) (*TurnOut
 	}()
 
 	type outcome struct {
-		res *agent.RunResult
-		err error
+		res      *agent.RunResult
+		err      error
+		panicked bool
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		res, err := a.Run(ctx, in.SessionID, in.Messages)
-		done <- outcome{res, err}
+		defer func() {
+			if rec := recover(); rec != nil {
+				stack := debug.Stack()
+				c.r.log.Error("bot: agent run panicked", "session", in.SessionID, "panic", rec, "stack", string(stack))
+				done <- outcome{err: fmt.Errorf("agent panic: %v", rec), panicked: true}
+			}
+		}()
+		res, err := a.Run(runCtx, in.SessionID, in.Messages)
+		done <- outcome{res: res, err: err}
 	}()
+
+	abandon := func() {
+		gate.close()
+		cancelRun()
+		c.mu.Lock()
+		c.carry = agent.NewSessionCarry()
+		c.mu.Unlock()
+	}
 
 	var out outcome
 	select {
@@ -388,15 +408,24 @@ func (c *agentConversation) RunTurn(ctx context.Context, in TurnInput) (*TurnOut
 			// publish turn_end), and it still owns carry: never share a
 			// SessionCarry between two live agents. The forwarder keeps
 			// draining a.Events() into the closed gate until Run returns.
-			gate.close()
-			c.mu.Lock()
-			c.carry = agent.NewSessionCarry()
-			c.mu.Unlock()
+			abandon()
 			c.r.log.Warn("bot: agent run did not stop after cancel; abandoned", "session", in.SessionID)
 			return &TurnOutput{Messages: in.Messages}, ctx.Err()
 		}
 	}
-	<-forwarded
+	if out.panicked {
+		// Detach the panicked Run's SessionCarry and cancel its context so the
+		// next turn never shares half-mutated carry state or races with any
+		// still-unwinding background goroutines spawned during the panicked Run.
+		abandon()
+		select {
+		case <-forwarded:
+		case <-time.After(100 * time.Millisecond):
+		}
+	} else {
+		<-forwarded
+		gate.close()
+	}
 
 	result := &TurnOutput{Messages: in.Messages}
 	if out.res != nil {

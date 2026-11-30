@@ -71,10 +71,17 @@ type botRuntime struct {
 	Close func()
 }
 
+// botHomeFn returns the directory deepai-bot keeps its database, pid file, log
+// and token in. Overridable in tests so daemon tests do not trigger
+// commands.Home()'s sync.Once before tests that use t.Setenv("HOME", ...).
+var botHomeFn = func() string {
+	return filepath.Join(commands.Home(), "bot")
+}
+
 // botHome is the directory deepai-bot keeps its database, pid file, log and
 // token in.
 func botHome() string {
-	return filepath.Join(commands.Home(), "bot")
+	return botHomeFn()
 }
 
 // botDB is deepai-bot's own SQLite database (sessions and long-term memory).

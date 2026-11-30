@@ -54,6 +54,9 @@ type ServerOptions struct {
 	Audit *AuditLogger
 	// Metrics optionally overrides Manager.Metrics() for GET /metrics.
 	Metrics *Metrics
+	// InstanceID uniquely identifies a running daemon process on /healthz so
+	// CLI start/stop/status can detect PID reuse across crashes or reboots.
+	InstanceID string
 	// DisableWebUI stops serving the embedded console at /.
 	DisableWebUI bool
 	Logger       *slog.Logger
@@ -70,8 +73,11 @@ type Server struct {
 	log       *slog.Logger
 	mux       *http.ServeMux
 
-	oaiMu       sync.Mutex
-	oaiSessions map[string]string
+	oaiMu           sync.Mutex
+	oaiSessions     map[string]oaiSessionEntry
+	oaiBySessionID  map[string]string
+	oaiSessionOrder []string
+	oaiCreating     map[string]*oaiCreateWait
 
 	touchMu   sync.Mutex
 	lastTouch map[string]time.Time
@@ -101,7 +107,11 @@ func NewServer(opts ServerOptions) *Server {
 	}
 
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		out := map[string]any{"status": "ok", "pid": os.Getpid()}
+		if s.opts.InstanceID != "" {
+			out["instance_id"] = s.opts.InstanceID
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 	s.mux.Handle("GET /v1/info", s.auth(s.handleInfo))
 

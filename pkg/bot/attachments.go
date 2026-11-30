@@ -49,12 +49,11 @@ func (m *Manager) UploadAttachmentForBot(botID, sessionID, filename string, r io
 	if !profile.Enabled {
 		return Attachment{}, fmt.Errorf("%w: %s", ErrBotDisabled, botID)
 	}
-	s, err := m.loadForBot(botID, sessionID)
-	if err != nil {
-		return Attachment{}, err
-	}
 	if r == nil {
 		return Attachment{}, fmt.Errorf("%w: empty reader", ErrInvalidAttachment)
+	}
+	if _, err := m.loadForBot(botID, sessionID); err != nil {
+		return Attachment{}, err
 	}
 
 	data, err := io.ReadAll(io.LimitReader(r, MaxAttachmentBytes+1))
@@ -75,7 +74,10 @@ func (m *Manager) UploadAttachmentForBot(botID, sessionID, filename string, r io
 		kind = "image"
 	}
 
-	s.mu.Lock()
+	s, err := m.acquireSessionForBot(botID, sessionID)
+	if err != nil {
+		return Attachment{}, err
+	}
 	defer s.mu.Unlock()
 	if s.uploadBytes+int64(len(data)) > MaxSessionUploadBytes {
 		return Attachment{}, ErrUploadQuotaExceeded

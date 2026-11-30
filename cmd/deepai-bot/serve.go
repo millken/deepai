@@ -202,6 +202,7 @@ func runServe(ctx context.Context, f serveFlags) error {
 		slog.Warn("start channel gateway failed", "err", err)
 	}
 
+	instanceID := newInstanceID()
 	handlerCtx, cancelHandlers := context.WithCancel(context.Background())
 	defer cancelHandlers()
 	srv := &http.Server{
@@ -211,6 +212,7 @@ func runServe(ctx context.Context, f serveFlags) error {
 			Token:          token,
 			Tokens:         tokStore,
 			Audit:          auditLog,
+			InstanceID:     instanceID,
 			AllowedOrigins: f.corsOrigins,
 			DisableWebUI:   f.noWeb,
 		}),
@@ -219,10 +221,17 @@ func runServe(ctx context.Context, f serveFlags) error {
 	}
 
 	addr := ln.Addr().String()
-	if err := writeState(daemonState{PID: os.Getpid(), Addr: addr, StartedAt: time.Now().UTC(), Version: buildVersion(), WorkDir: rt.WorkDir}); err != nil {
+	if err := writeState(daemonState{
+		PID:        os.Getpid(),
+		InstanceID: instanceID,
+		Addr:       addr,
+		StartedAt:  time.Now().UTC(),
+		Version:    buildVersion(),
+		WorkDir:    rt.WorkDir,
+	}); err != nil {
 		slog.Warn("write state file", "err", err)
 	}
-	defer removeState(rt.WorkDir, os.Getpid())
+	defer removeState(rt.WorkDir, os.Getpid(), instanceID)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
@@ -364,6 +373,14 @@ func displayAddr(addr string) string {
 		host = "127.0.0.1"
 	}
 	return net.JoinHostPort(host, port)
+}
+
+func newInstanceID() string {
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("inst_%d", time.Now().UnixNano())
+	}
+	return "inst_" + hex.EncodeToString(buf)
 }
 
 func envOr(key, def string) string {

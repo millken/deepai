@@ -2,6 +2,7 @@ package bot
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -13,6 +14,25 @@ import (
 // OpenAI-compatible Chat Completions & Models endpoints so Open WebUI,
 // Cherry Studio, Raycast, and Cursor can talk directly to deepai-bot with full
 // tool, memory, and multi-bot persona support (docs/BOT_NEXT_DESIGN.md §6.2).
+
+var (
+	oaiHeartbeatInterval = heartbeatInterval
+	maxOAISessions       = 1024
+	// ErrTooManyOAISessions is returned when all maxOAISessions tracked OpenAI
+	// sessions are actively busy and none can be evicted for a new request.
+	ErrTooManyOAISessions = errors.New("bot: OpenAI session capacity reached; retry later or reuse X-DeepAI-Session")
+)
+
+type oaiSessionEntry struct {
+	botID     string
+	sessionID string
+}
+
+type oaiCreateWait struct {
+	done chan struct{}
+	sid  string
+	err  error
+}
 
 type oaiChatRequest struct {
 	Model    string       `json:"model"`
@@ -142,16 +162,23 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	}
 
 	sessionID := strings.TrimSpace(r.Header.Get("X-DeepAI-Session"))
-	if sessionID == "" && strings.TrimSpace(req.User) != "" {
-		sessionID = s.getOrCreateOpenAIUserSession(botID, strings.TrimSpace(req.User), modelAlias)
-	}
-	if sessionID == "" {
-		info, err := s.m.CreateSessionForBot(botID, CreateSessionRequest{Model: modelAlias})
+	if sessionID != "" {
+		s.touchOpenAISessionByID(sessionID)
+	} else {
+		var err error
+		if user := strings.TrimSpace(req.User); user != "" {
+			sessionID, err = s.getOrCreateOpenAIUserSession(botID, user, modelAlias)
+		} else {
+			sessionID, err = s.createOpenAIAnonymousSession(botID, modelAlias)
+		}
 		if err != nil {
+			if errors.Is(err, ErrTooManyOAISessions) {
+				writeError(w, http.StatusTooManyRequests, "too_many_sessions", err.Error())
+				return
+			}
 			s.writeErr(w, err)
 			return
 		}
-		sessionID = info.ID
 	}
 
 	var sub *Subscription
@@ -222,6 +249,7 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 				"usage": usageMap,
 			})
 		case <-r.Context().Done():
+			_ = s.m.cancelTurnWithSource(sessionID, turn.ID, cancelSourceClient)
 		}
 		return
 	}
@@ -250,11 +278,23 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 		_ = rc.Flush()
 	}
 
+	hbIv := oaiHeartbeatInterval
+	if hbIv <= 0 {
+		hbIv = heartbeatInterval
+	}
+	hb := time.NewTicker(hbIv)
+	defer hb.Stop()
+
+	sentContent := false
 	writeChunk(map[string]any{"role": "assistant", "content": ""}, nil)
 	for {
 		select {
 		case <-r.Context().Done():
+			_ = s.m.cancelTurnWithSource(sessionID, turn.ID, cancelSourceClient)
 			return
+		case <-hb.C:
+			_, _ = fmt.Fprint(w, ": heartbeat\n\n")
+			_ = rc.Flush()
 		case e, ok := <-sub.C:
 			if !ok {
 				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
@@ -267,9 +307,19 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 			switch e.Type {
 			case EventTextDelta:
 				if e.Text != "" {
+					sentContent = true
 					writeChunk(map[string]any{"content": e.Text}, nil)
 				}
 			case EventTurnEnd:
+				if !sentContent && e.Turn != nil {
+					if e.Turn.FinalOutput != "" {
+						sentContent = true
+						writeChunk(map[string]any{"content": e.Turn.FinalOutput}, nil)
+					} else if (e.Turn.Status == TurnFailed || e.Turn.Status == TurnTimedOut) && e.Turn.Error != "" {
+						sentContent = true
+						writeChunk(map[string]any{"content": "[Error: " + e.Turn.Error + "]"}, nil)
+					}
+				}
 				finish := "stop"
 				if e.Turn != nil && e.Turn.Status != TurnCompleted {
 					finish = string(e.Turn.Status)
@@ -283,28 +333,191 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-func (s *Server) getOrCreateOpenAIUserSession(botID, user, modelAlias string) string {
-	key := botID + "\x00" + user
-	s.oaiMu.Lock()
-	if s.oaiSessions == nil {
-		s.oaiSessions = map[string]string{}
+func removeStringOnce(slice []string, target string) []string {
+	for i, v := range slice {
+		if v == target {
+			return append(slice[:i], slice[i+1:]...)
+		}
 	}
-	sid := s.oaiSessions[key]
-	s.oaiMu.Unlock()
-	if sid != "" {
-		if _, _, err := s.m.GetSessionForBot(botID, sid); err == nil {
-			return sid
+	return slice
+}
+
+func (s *Server) initOAIMapsLocked() {
+	if s.oaiSessions == nil {
+		s.oaiSessions = map[string]oaiSessionEntry{}
+	}
+	if s.oaiBySessionID == nil {
+		s.oaiBySessionID = map[string]string{}
+	}
+	if s.oaiCreating == nil {
+		s.oaiCreating = map[string]*oaiCreateWait{}
+	}
+}
+
+func (s *Server) touchOpenAISessionByID(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	s.oaiMu.Lock()
+	defer s.oaiMu.Unlock()
+	if key, ok := s.oaiBySessionID[sessionID]; ok {
+		if _, exists := s.oaiSessions[key]; exists {
+			s.oaiSessionOrder = append(removeStringOnce(s.oaiSessionOrder, key), key)
+		}
+	}
+}
+
+// evictOpenAISessionsToLimit deletes the oldest idle tracked OpenAI sessions
+// from both oaiSessions and Manager/Store until len(s.oaiSessions) <= limit.
+// Sessions currently executing a turn (ErrBusy) are preserved and skipped.
+func (s *Server) evictOpenAISessionsToLimit(limit int, keepKey string) error {
+	if maxOAISessions <= 0 {
+		return nil
+	}
+	if limit < 0 {
+		limit = 0
+	}
+	busyKeys := map[string]struct{}{}
+	for {
+		s.oaiMu.Lock()
+		if len(s.oaiSessions) <= limit {
+			s.oaiMu.Unlock()
+			return nil
+		}
+		var (
+			candKey   string
+			candEntry oaiSessionEntry
+			found     bool
+		)
+		for _, k := range s.oaiSessionOrder {
+			if k == keepKey {
+				continue
+			}
+			if _, skipped := busyKeys[k]; skipped {
+				continue
+			}
+			entry, ok := s.oaiSessions[k]
+			if !ok {
+				continue
+			}
+			candKey = k
+			candEntry = entry
+			found = true
+			break
+		}
+		s.oaiMu.Unlock()
+		if !found {
+			return ErrTooManyOAISessions
+		}
+
+		err := s.m.DeleteSessionForBot(candEntry.botID, candEntry.sessionID)
+		if err == nil || errors.Is(err, ErrNotFound) {
+			s.oaiMu.Lock()
+			if cur, ok := s.oaiSessions[candKey]; ok && cur == candEntry {
+				delete(s.oaiSessions, candKey)
+				if s.oaiBySessionID[candEntry.sessionID] == candKey {
+					delete(s.oaiBySessionID, candEntry.sessionID)
+				}
+				s.oaiSessionOrder = removeStringOnce(s.oaiSessionOrder, candKey)
+			}
+			s.oaiMu.Unlock()
+			continue
+		}
+		busyKeys[candKey] = struct{}{}
+	}
+}
+
+func (s *Server) createTrackedOpenAISession(key, botID, title, modelAlias string) (string, error) {
+	if maxOAISessions > 0 {
+		if err := s.evictOpenAISessionsToLimit(maxOAISessions-1, ""); err != nil {
+			return "", err
 		}
 	}
 	info, err := s.m.CreateSessionForBot(botID, CreateSessionRequest{
-		Title: "OpenAI: " + user,
+		Title: title,
 		Model: modelAlias,
 	})
 	if err != nil {
-		return ""
+		return "", err
 	}
+	if key == "" {
+		key = "anon\x00" + botID + "\x00" + info.ID
+	}
+	entry := oaiSessionEntry{botID: botID, sessionID: info.ID}
+
 	s.oaiMu.Lock()
-	s.oaiSessions[key] = info.ID
+	s.initOAIMapsLocked()
+	s.oaiSessions[key] = entry
+	s.oaiBySessionID[info.ID] = key
+	s.oaiSessionOrder = append(removeStringOnce(s.oaiSessionOrder, key), key)
+	overCap := maxOAISessions > 0 && len(s.oaiSessions) > maxOAISessions
 	s.oaiMu.Unlock()
-	return info.ID
+
+	if overCap {
+		if err := s.evictOpenAISessionsToLimit(maxOAISessions, key); err != nil {
+			s.oaiMu.Lock()
+			if cur, ok := s.oaiSessions[key]; ok && cur == entry {
+				delete(s.oaiSessions, key)
+				if s.oaiBySessionID[info.ID] == key {
+					delete(s.oaiBySessionID, info.ID)
+				}
+				s.oaiSessionOrder = removeStringOnce(s.oaiSessionOrder, key)
+			}
+			s.oaiMu.Unlock()
+			_ = s.m.DeleteSessionForBot(botID, info.ID)
+			return "", err
+		}
+	}
+	return info.ID, nil
+}
+
+func (s *Server) createOpenAIAnonymousSession(botID, modelAlias string) (string, error) {
+	return s.createTrackedOpenAISession("", botID, "OpenAI: anonymous", modelAlias)
+}
+
+func (s *Server) getOrCreateOpenAIUserSession(botID, user, modelAlias string) (string, error) {
+	key := "user\x00" + botID + "\x00" + user
+	for {
+		s.oaiMu.Lock()
+		s.initOAIMapsLocked()
+		entry, hasEntry := s.oaiSessions[key]
+		inFlight := s.oaiCreating[key]
+		if !hasEntry && inFlight == nil {
+			wait := &oaiCreateWait{done: make(chan struct{})}
+			s.oaiCreating[key] = wait
+			s.oaiMu.Unlock()
+
+			sid, err := s.createTrackedOpenAISession(key, botID, "OpenAI: "+user, modelAlias)
+			wait.sid, wait.err = sid, err
+			s.oaiMu.Lock()
+			delete(s.oaiCreating, key)
+			s.oaiMu.Unlock()
+			close(wait.done)
+			return sid, err
+		}
+		s.oaiMu.Unlock()
+
+		if inFlight != nil {
+			<-inFlight.done
+			return inFlight.sid, inFlight.err
+		}
+
+		if _, _, err := s.m.GetSessionForBot(botID, entry.sessionID); err == nil {
+			s.oaiMu.Lock()
+			if cur, ok := s.oaiSessions[key]; ok && cur == entry {
+				s.oaiSessionOrder = append(removeStringOnce(s.oaiSessionOrder, key), key)
+			}
+			s.oaiMu.Unlock()
+			return entry.sessionID, nil
+		}
+		s.oaiMu.Lock()
+		if cur, ok := s.oaiSessions[key]; ok && cur == entry {
+			delete(s.oaiSessions, key)
+			if s.oaiBySessionID[entry.sessionID] == key {
+				delete(s.oaiBySessionID, entry.sessionID)
+			}
+			s.oaiSessionOrder = removeStringOnce(s.oaiSessionOrder, key)
+		}
+		s.oaiMu.Unlock()
+	}
 }
