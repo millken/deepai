@@ -16,7 +16,6 @@ import (
 	"github.com/millken/deepai/pkg/hook"
 	"github.com/millken/deepai/pkg/llm"
 	"github.com/millken/deepai/pkg/mcp"
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/runcode"
 	"github.com/millken/deepai/pkg/skill"
@@ -175,7 +174,7 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 
 	// Get the default provider for tools that need a provider at registration
 	// time (git_auto_commit) and for memory extractors.
-	defaultProvider, defaultModelName, err := modelRegistry.ProviderFor(modelRegistry.DefaultName())
+	defaultProvider, _, err := modelRegistry.ProviderFor(modelRegistry.DefaultName())
 	if err != nil {
 		return fmt.Errorf("resolve default model: %w", err)
 	}
@@ -310,23 +309,9 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 		return fmt.Errorf("migrate session schema: %w", err)
 	}
 
-	// Memory service: reuse the same DB.
-	var memService *memory.Service
-	var memExtractor memory.Extractor
-	var prefExtractor memory.Extractor
-	memStore := memory.NewSQLiteStoreFromDB(db)
-	memService = memory.NewService(slog.Default(), memStore, nil)
-	if err := memService.AutoMigrate(ctx); err != nil {
-		slog.Warn("memory auto-migrate failed", "err", err)
-	}
-	memClient := memory.NewLLMClient(defaultProvider, defaultModelName)
-	memExtractor = memClient
-	// The same client answers the auto-refine gate. Without a reviewer the gate
-	// fails open and every checkpoint extracts unconditionally, so wiring this is
-	// what makes auto-refine an optimisation rather than a no-op.
-	memService.WithReviewer(memClient)
-	prefExtractor = memory.NewPreferenceExtractor(defaultProvider, defaultModelName)
-	slog.Debug("memory service enabled", "store", dbPath)
+	// Explicit file-level memory (.deepai/MEMORY.md) replaces background LLM
+	// memory/preference extraction in the CLI.
+	mustRegisterTool(registry, builtin.MemoryFileTool(workDir))
 
 	// Handle -r with no argument: interactive picker.
 	if resume == resumePickerSentinel {
@@ -370,16 +355,11 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 		WorkDir:                workDir,
 		ToolRegistry:           registry,
 		SkillRegistry:          skillReg,
-		MemoryService:          memService,
-		MemoryAutoRefine:       !cfg.MemoryAutoRefineDisabled,
-		MemoryRefineInterval:   resolveRefineInterval(cfg.MemoryRefineInterval),
 		KeepFullTurns:          agent.ResolveKeepFullTurns(cfg.SessionKeepTurns),
 		SessionSummaryDisabled: cfg.SessionSummaryDisabled,
 		SessionSummaryModel:    strings.TrimSpace(cfg.SessionSummaryModel),
 		ToolOffloadBytes:       cfg.ToolOffloadBytes,
 		ToolSearch:             toolSearchEnabled(),
-		MemoryExtractor:        memExtractor,
-		PreferenceExtractor:    prefExtractor,
 		SessionRepo:            sessStore,
 		InputHistoryFile:       InputHistoryFile(),
 		SandboxBaseDir:         SandboxDir(),
@@ -393,11 +373,6 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 		ReviewMaxToolCalls:     cfg.ReviewMaxToolCalls,
 		ReviewModel:            strings.TrimSpace(cfg.ReviewModel),
 		ReviewReasoningEffort:  strings.TrimSpace(cfg.ReviewReasoningEffort),
-		PRReviewAuto:           !cfg.PRReviewAutoDisabled,
-		PRAutoMerge:            cfg.PRAutoMerge,
-		PRReviewRounds:         cfg.PRReviewRounds,
-		PRReviewMinSeverity:    strings.TrimSpace(cfg.PRReviewMinSeverity),
-		MissionOnPlan:          cfg.MissionOnPlan,
 		Hooks:                  hooksEmitter,
 		Control:                controlSource,
 		ControlPollInterval:    controlPoll,
@@ -414,10 +389,8 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 // registerChatTools returns the subagent pool so the REPL can cancel a single
 // task from the UI; the pool is created here because this is where the tool
 // registry is assembled.
-func registerChatTools(registry *tools.Registry, modelRegistry *llm.ModelRegistry, defaultProvider llm.LLMProvider, autonomous bool, workDir string, contextWindow int, temperature *float64, pluginAgentDirs []string, agentOpts []tools.AgentOption, skillReg *skill.Registry, instructions string, subagentTimeout time.Duration) *subagent.Pool {
+func registerChatTools(registry *tools.Registry, modelRegistry *llm.ModelRegistry, _ llm.LLMProvider, autonomous bool, workDir string, contextWindow int, temperature *float64, pluginAgentDirs []string, agentOpts []tools.AgentOption, skillReg *skill.Registry, instructions string, subagentTimeout time.Duration) *subagent.Pool {
 	mustRegisterTool(registry, builtin.BashTool())
-	mustRegisterTool(registry, builtin.CIWaitTool())
-	mustRegisterTool(registry, builtin.FigmaTool())
 	mustRegisterTool(registry, clarification.AskClarificationToolWithMode(autonomous))
 
 	// Subagent tools. pluginAgentDirs is the same slice EnumerateAgents used, so
@@ -439,16 +412,12 @@ func registerChatTools(registry *tools.Registry, modelRegistry *llm.ModelRegistr
 	// subagent_timeout in config.yaml, is what turns the wrap-up on.
 	subPool := agent.NewSubagentPool(subExecutor, subagentTimeout)
 	mustRegisterTool(registry, tools.TaskTool(subPool, agentOpts))
-	mustRegisterTool(registry, tools.GitAutoCommitTool(defaultProvider))
 
 	for _, tool := range builtin.FileTools() {
 		mustRegisterTool(registry, tool)
 	}
 	mustRegisterTool(registry, builtin.RecallOutputTool(agent.DefaultOffloadDir()))
 	for _, tool := range builtin.WebTools() {
-		mustRegisterTool(registry, tool)
-	}
-	for _, tool := range builtin.DocxTools() {
 		mustRegisterTool(registry, tool)
 	}
 	// todo_write reaches the main interactive agent through this registry,
@@ -512,29 +481,6 @@ func toolSearchEnabled() bool {
 func subagentMaxTokens() *int {
 	n := agent.ResolveMaxOutputTokens()
 	return &n
-}
-
-// defaultRefineInterval is the auto-refine gate cadence when config says
-// nothing. It matches the extraction cadence it replaces, so enabling the gate
-// changes what a checkpoint costs, not how often one happens.
-const defaultRefineInterval = 5
-
-// resolveRefineInterval maps a config value to a usable cadence: absent (0)
-// takes the default, negative disables auto-refine, positive is used as is.
-//
-// The zero case matters. Most config files never mention this key, so reading
-// the field directly would hand the REPL an interval of 0. Guarding on
-// "interval > 0" would then schedule neither a gated refine nor a fallback
-// extraction, and memory would quietly stop being written.
-func resolveRefineInterval(turns int) int {
-	switch {
-	case turns == 0:
-		return defaultRefineInterval
-	case turns < 0:
-		return 0
-	default:
-		return turns
-	}
 }
 
 // resolveRequestTimeout converts a config value (in minutes) to a duration.

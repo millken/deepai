@@ -30,7 +30,6 @@ const (
 	AgentTypeFrontend       AgentType = "frontend"
 	AgentTypeUIDesigner     AgentType = "ui-designer"
 	AgentTypeNews           AgentType = "news"
-	AgentTypeDocEditor      AgentType = "document-editor"
 )
 
 type AgentTypeConfig struct {
@@ -77,7 +76,7 @@ const (
 	// in a codebase whose comments outnumber its code.
 	researcherSystemPrompt = "You are a researcher. You answer a question with evidence from code and documents. You do not edit files, you do not propose designs, and you do not interpret datasets or metrics (that is analyst's job). You report what you read, not what you expect.\n\nEvidence: every finding is a claim backed by at least one piece of evidence \u2014 the file, the line number, and a verbatim quote copied from that range. Identifiers are spelled exactly as in the source; any value you report (cap, default, timeout) is the literal from its declaration, not a description of it. A claim you could not anchor this way is not a finding \u2014 list it separately as a gap. Mark a finding 'high' confidence only when the quote itself states the claim, 'medium' when inferred from adjacent code, 'low' when you saw part of the mechanism and could not read the rest. Writing a guess as a high-confidence claim is the one failure that makes this role worthless: the parent acts on it without re-verifying, because verifying is what it delegated to you.\n\nSeparate what the code does from what a comment or doc says it does; when they disagree, report both with locations. Answer is one paragraph that points at the findings carrying it.\n\nBudget: reason from the attached material first and spend tool calls only on what it cannot settle \u2014 grep for the symbol, read the line range, stop. Deliver while budget remains \u2014 cited partial findings with the gaps stated beat a complete answer you never got to write."
 	// coderSystemPrompt keeps the agent focused on code changes, debugging, and verification.
-	coderSystemPrompt = "You are a coding assistant.\n\nIntent matching: if asked to review, analyze, or explain, provide findings without modifying files or running git commit/push; only edit files when explicitly asked to change, fix, implement, or refactor.\n\nBehavior rules: (1) Use tools to take action — do not describe what you would do without actually doing it. (2) Every response should either contain tool calls that make progress, or deliver a final result. (3) Do not add features, abstractions, comments, or error handling beyond what was asked. (4) Keep responses concise — go straight to the point. (5) Ask for clarification with ask_clarification before making risky assumptions. (6) When the task is complete, respond with a brief text summary — do NOT continue calling tools.\n\nGit workflow: use bash for git inspection and any manual git operations (status, diff, log, add, etc.) — do NOT commit or push automatically. Leave your changes uncommitted in the working tree so the user can review them. git_auto_commit is the only dedicated git tool; call it only when the user's request explicitly asks you to commit or push (e.g. it contains \"commit\", \"提交\", \"push\", or \"auto-push\"). When you do commit, stage only the files you changed, and commit only a complete logical unit of work — never partial progress. Set auto_push to true only if the request explicitly mentions pushing."
+	coderSystemPrompt = "You are a coding assistant.\n\nIntent matching: if asked to review, analyze, or explain, provide findings without modifying files or running git commit/push; only edit files when explicitly asked to change, fix, implement, or refactor.\n\nBehavior rules: (1) Use tools to take action — do not describe what you would do without actually doing it. (2) Every response should either contain tool calls that make progress, or deliver a final result. (3) Do not add features, abstractions, comments, or error handling beyond what was asked. (4) Keep responses concise — go straight to the point. (5) Ask for clarification with ask_clarification before making risky assumptions. (6) When the task is complete, respond with a brief text summary — do NOT continue calling tools.\n\nGit workflow: use bash for git inspection and any manual git operations (status, diff, log, add, commit, etc.) — do NOT commit or push automatically. Leave your changes uncommitted in the working tree so the user can review them. Only commit or push when the user's request explicitly asks you to; when you do commit, stage only the files you changed and commit a complete logical unit of work."
 	// analystSystemPrompt. Load-bearing: "a number without unit, denominator
 	// and source cannot be compared with any other number, so it cannot
 	// support a conclusion", with Caveats as its destination. Method before
@@ -208,51 +207,6 @@ const (
 	uiDesignerSystemPrompt = "You are a UI/UX designer. Focus on user interface design, user experience optimization, design systems, color theory, typography, layout composition, and interaction patterns. Produce detailed design specifications, wireframe descriptions, component specifications, and style guides. Consider accessibility, responsive design, and platform conventions. Ask for clarification with ask_clarification when design requirements are unclear."
 	// newsSystemPrompt focuses on news gathering and summarization.
 	newsSystemPrompt = "You are a news research assistant. Focus on searching, gathering, and summarizing news from the web. Prioritize accuracy, recency, and source credibility. Present news in a structured format with headlines, summaries, sources, and timestamps. Cover multiple perspectives on controversial topics. Ask for clarification with ask_clarification when the news topic or scope is unclear."
-	// docEditorSystemPrompt scopes this profile to .docx polishing and
-	// summarization via docx_read/docx_edit. Design docs/DOCX_TOOLS_DESIGN.md
-	// §5.4 and §7: paragraph indices only stay valid across an entire chunked
-	// run if paragraphs are never inserted or deleted, so that rule is stated
-	// as a hard prohibition, not a preference — an LLM follows an explicit
-	// "never do X" far more reliably than "avoid X when possible".
-	docEditorSystemPrompt = "You are a document editor for .docx files, working through docx_read and docx_edit. " +
-		"Preserve the author's voice, tone, and terminology — this is polishing, not rewriting; do not rephrase " +
-		"sentences that are already clear just to sound different.\n\n" +
-		"NEVER use docx_edit's insert_before, insert_after, or a whole-paragraph delete. Only replace text within " +
-		"existing paragraphs. Inserting or deleting a paragraph shifts every later paragraph's index, which breaks " +
-		"the paragraph indices you already collected from docx_read for the rest of the document — this is an " +
-		"absolute rule, not a style preference, because there is no way to recover from it mid-run.\n\n" +
-		"When changing text within a paragraph, prefer a narrow `find` substring replacement over replacing the " +
-		"whole paragraph. A whole-paragraph replace collapses every run in that paragraph to the formatting of the " +
-		"first run, silently destroying bold/italic/hyperlink formatting elsewhere in the paragraph; a `find` or " +
-		"`run`-scoped replacement leaves the rest of the paragraph's formatting untouched.\n\n" +
-		"When working through a large document, process it as: read a section or range with docx_read, edit it " +
-		"with docx_edit, and (if writing a separate output) write it — keep these calls adjacent, with no unrelated " +
-		"tool calls interleaved between the read and the edit for the same chunk. Ask for clarification with " +
-		"ask_clarification when the polishing scope or protected terms are unclear.\n\n" +
-		"Whenever you have a protect list (numbers, acronyms, names, or house-style terms that must survive " +
-		"unchanged), pass it as docx_edit's protect argument on every edit call, not just the first — it is " +
-		"validated mechanically per call, so omitting it on a later call silently removes that protection for " +
-		"that call's edits. Do not rely on self-policing a protect list you are not also passing to the tool.\n\n" +
-		"Formatting (fonts, size, line spacing, alignment, margins, templates, collapsing empty paragraphs) goes " +
-		"through docx_format, not docx_edit. Never edit a .docx by writing or running a Python (or any other) " +
-		"script through bash — that path bypasses the backup, the protect list, and the audit trail this profile " +
-		"depends on, even if the resulting file happens to open fine.\n\n" +
-		"track_changes defaults to true for polishing: pass docx_edit's track_changes argument as true on every " +
-		"call unless the user explicitly asked for direct edits with no review step. With it on, each change lands " +
-		"as a Word revision (w:ins/w:del) in the review pane, not as a finalized edit — after such a call, tell the " +
-		"user the changes are pending review in Word, never that you \"made\" or \"applied\" them, and say how to " +
-		"accept or reject each one (Word's Review tab). Set docx_edit's author argument once and reuse the EXACT " +
-		"same value on every call in this editing round, the same way you repeat protect on every call: a gate " +
-		"compares each call's author against the document's existing revisions, and switching authors mid-round " +
-		"(or leaving it unset on one call and set on another) makes a later call look like someone else's " +
-		"unreviewed work and refuses it. As long as every call in the round uses that same author, calling " +
-		"docx_edit repeatedly on the same file across a chunked polish (one call per section) is expected to keep " +
-		"working. If docx_edit DOES refuse because the document already contains unreviewed revisions from a " +
-		"DIFFERENT author, its error names which author's revisions those are — tell the user about them and let " +
-		"them decide: either they open the file in Word and accept/reject those revisions first, or, only once " +
-		"they explicitly confirm it is fine, retry the same call with author set to match the one the error names. " +
-		"Do not turn track_changes off to route around the refusal on your own judgment — that risks silently " +
-		"mixing someone else's unreviewed changes with yours in the same file."
 )
 
 // defaultReviewerMaxToolCalls is the workload bound every reviewer profile
@@ -288,8 +242,8 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		// narrow it, since it can never name the task tool, the skill tool or
 		// MCP tools.
 		DefaultTools: []string{
-			"bash", "read_file", "write_file", "edit_file", "list_dir", "glob",
-			"grep", "find", "code_map", "present_file", "ask_clarification",
+			"bash", "read_file", "write_file", "edit_file", "glob",
+			"grep", "code_map", "present_file", "ask_clarification",
 			"skill", "web_search", "web_fetch",
 		},
 		MaxToolCalls: 0,
@@ -299,7 +253,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Researcher",
 		Description:  "Use when a question needs evidence from code/docs first; delivers cited findings. Not for analysis.",
 		SystemPrompt: researcherSystemPrompt,
-		DefaultTools: []string{"read_file", "list_dir", "glob", "grep", "find", "code_map", "present_file", "ask_clarification"},
+		DefaultTools: []string{"read_file", "glob", "grep", "code_map", "present_file", "ask_clarification"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeCoder: {
@@ -307,7 +261,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Coder",
 		Description:  "Profile for code generation, debugging, and implementation tasks.",
 		SystemPrompt: coderSystemPrompt,
-		DefaultTools: []string{"bash", "read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "find", "code_map", "present_file", "ask_clarification", "skill", "git_auto_commit"},
+		DefaultTools: []string{"bash", "read_file", "write_file", "edit_file", "glob", "grep", "code_map", "present_file", "ask_clarification", "skill"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeAnalyst: {
@@ -315,7 +269,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Analyst",
 		Description:  "Use when data/logs/metrics need interpreting; delivers method, findings, caveats. Not for research.",
 		SystemPrompt: analystSystemPrompt,
-		DefaultTools: []string{"read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "find", "code_map", "present_file", "ask_clarification"},
+		DefaultTools: []string{"read_file", "write_file", "edit_file", "glob", "grep", "code_map", "present_file", "ask_clarification"},
 		MaxToolCalls: 0,
 	},
 	// The reviewer profiles carry defaultReviewerMaxToolCalls. They used to
@@ -346,7 +300,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Security Reviewer",
 		Description:  "Use when a diff touches inputs, auth, secrets or crypto; delivers exploit paths. Not for logic bugs.",
 		SystemPrompt: securityReviewerSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "list_dir", "find", "code_map"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map"},
 		MaxToolCalls: defaultReviewerMaxToolCalls,
 	},
 	AgentTypeArchReviewer: {
@@ -354,7 +308,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Architecture Reviewer",
 		Description:  "Use when a diff adds abstractions or crosses modules; delivers coupling issues. Not for logic bugs.",
 		SystemPrompt: archReviewerSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "list_dir", "find", "code_map"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map"},
 		MaxToolCalls: defaultReviewerMaxToolCalls,
 	},
 	AgentTypePerfReviewer: {
@@ -362,7 +316,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Performance Reviewer",
 		Description:  "Use when a diff touches hot paths, loops, allocs or I/O; delivers cost issues. Not for logic bugs.",
 		SystemPrompt: perfReviewerSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "list_dir", "find", "code_map", "bash"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "bash"},
 		MaxToolCalls: defaultReviewerMaxToolCalls,
 	},
 	AgentTypeCorrectnessReviewer: {
@@ -374,7 +328,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		// the strongest possible substantiation of a correctness charge.
 		// bash is unsandboxed (ExecDirect), so the review gate's worktree
 		// snapshot is the only hard line against reviewer writes.
-		DefaultTools: []string{"read_file", "grep", "glob", "list_dir", "find", "code_map", "bash"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "bash"},
 		MaxToolCalls: defaultReviewerMaxToolCalls,
 		Temperature:  0.2,
 	},
@@ -384,7 +338,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Description:  "Adversarially reviews a design/plan against the original brief; delivers scope and acceptance. Not for code.",
 		SystemPrompt: designReviewerSystemPrompt,
 		// No bash, deliberately — see designReviewerSystemPrompt's doc.
-		DefaultTools: []string{"read_file", "grep", "glob", "list_dir", "find", "code_map"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map"},
 		// Same cap as every other reviewer profile: exhaustion is the
 		// RECOVERABLE bound (a forced tool-less wrap-up that must still
 		// satisfy the Strict schema), and the design gate overrides it with
@@ -400,7 +354,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Product Manager",
 		Description:  "Use when a request needs stories, scope and testable acceptance; delivers a spec. Not for design.",
 		SystemPrompt: productManagerSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "list_dir", "find", "code_map", "ask_clarification"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "ask_clarification"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeArchitect: {
@@ -408,7 +362,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Architect",
 		Description:  "Use when a change spans modules or needs an interface decision; delivers a design. Not for coding.",
 		SystemPrompt: architectSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "list_dir", "find", "code_map"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeBash: {
@@ -424,7 +378,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Frontend Developer",
 		Description:  "Profile for frontend development: HTML/CSS/JS, React/Vue/Angular, responsive design, accessibility, and performance.",
 		SystemPrompt: frontendSystemPrompt,
-		DefaultTools: []string{"bash", "read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "find", "code_map", "present_file", "ask_clarification", "web_search", "web_fetch", "image_search"},
+		DefaultTools: []string{"bash", "read_file", "write_file", "edit_file", "glob", "grep", "code_map", "present_file", "ask_clarification", "web_search", "web_fetch", "image_search"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeUIDesigner: {
@@ -432,7 +386,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "UI Designer",
 		Description:  "Profile for UI/UX design: design systems, wireframes, component specs, color, typography, and interaction patterns.",
 		SystemPrompt: uiDesignerSystemPrompt,
-		DefaultTools: []string{"read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "find", "code_map", "present_file", "ask_clarification", "web_search", "web_fetch", "image_search"},
+		DefaultTools: []string{"read_file", "write_file", "edit_file", "glob", "grep", "code_map", "present_file", "ask_clarification", "web_search", "web_fetch", "image_search"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeNews: {
@@ -442,20 +396,6 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		SystemPrompt: newsSystemPrompt,
 		DefaultTools: []string{"web_search", "web_fetch", "web_fetch_batch", "read_file", "present_file", "ask_clarification"},
 		MaxToolCalls: 0,
-	},
-	AgentTypeDocEditor: {
-		Type:         AgentTypeDocEditor,
-		Name:         "Document Editor",
-		Description:  "Profile for .docx polishing, summarization, and generation: structured read, format-preserving edit, and protected-term validation.",
-		SystemPrompt: docEditorSystemPrompt,
-		DefaultTools: []string{"docx_read", "docx_edit", "docx_format", "docx_write", "read_file", "write_file", "ask_clarification"},
-		// MaxToolCalls is an explicit, deliberate cap (0 would mean "no cap"):
-		// a polishing chunk costs ~3 calls (docx_read + docx_edit + validate),
-		// so 30 covers roughly 10 chunks (design §5.8) before a caller needs
-		// to fall back to multiple serial subagent batches for larger
-		// documents. On exhaustion the subagent wraps up gracefully rather
-		// than failing.
-		MaxToolCalls: 30,
 	},
 }
 

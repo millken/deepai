@@ -14,217 +14,19 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/dnsoa/go/env"
-	"github.com/millken/deepai/pkg/hook"
-	"github.com/millken/deepai/pkg/llm"
+	"github.com/millken/deepai/pkg/config"
 	"github.com/millken/deepai/pkg/secret"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
 
 // Config represents the deepai configuration stored in ~/.deepai/config.yaml.
-// Secrets (API keys) are stored separately in ~/.deepai/.env.
-type Config struct {
-	Provider       string `yaml:"provider,omitempty"`
-	Model          string `yaml:"model,omitempty"`
-	DatabaseURL    string `yaml:"database_url,omitempty"`
-	ContextWindow  int    `yaml:"context_window,omitempty"`
-	BaseURL        string `yaml:"base_url,omitempty"`
-	RequestTimeout int    `yaml:"request_timeout,omitempty"` // agent request timeout in minutes; 0 or absent = unlimited (bounded only by Ctrl+C/context)
-	// ReasoningEffort sets the default reasoning effort for models that support it
-	// (e.g., Claude's "thinking" feature). Valid values: "low", "medium", "high", "disabled".
-	// Empty means provider default. Model-level config overrides this.
-	ReasoningEffort string `yaml:"reasoning_effort,omitempty"`
-	// Temperature optionally sets the sampling temperature for the main agent
-	// and subagents. nil (absent) sends no temperature at all — modern models
-	// (Claude 4.7+) reject the parameter outright. A models[].temperature
-	// entry overrides this per alias.
-	Temperature *float64 `yaml:"temperature,omitempty"`
-	// Mode controls whether the agent stops to ask clarifying questions.
-	// Empty or "interactive" (default): the agent may use ask_clarification to
-	// block on user input. "autonomous": ask_clarification short-circuits to a
-	// best-judgment response so unattended runs never block.
-	Mode string `yaml:"mode,omitempty"`
+// Aliased to pkg/config.Config so headless consumers (deepai-bot, deepai-eval)
+// can load configuration without importing CLI/TUI packages.
+type Config = config.Config
 
-	// TokenMetrics enables Phase 0 token measurement (JSONL records per turn and
-	// per tool result). "1"/"true" writes to $TMPDIR/deepai-token-metrics.jsonl;
-	// any other non-empty value is used as the output file path. Empty = off.
-	// The DEEPAI_TOKEN_METRICS env var, when set, takes precedence.
-	TokenMetrics string `yaml:"token_metrics,omitempty"`
-	// TokenAging enables T1 tool-result aging:
-	// historical tool results in the outgoing prompt are compressed by age once
-	// context pressure passes 40% of the window. The DEEPAI_TOKEN_AGING env var,
-	// when set, takes precedence.
-	TokenAging bool `yaml:"token_aging,omitempty"`
-
-	// RunCode enables the run_code scripted tool orchestration tool
-	// (docs/RUN_CODE_DESIGN.md §7.1) for the CLI main agent. Opt-in, default
-	// off; the bot runtime never registers it. The DEEPAI_RUN_CODE env var,
-	// when set, takes precedence.
-	RunCode bool `yaml:"run_code,omitempty"`
-
-	// ToolSearch narrows the CLI main agent to a core tool set and loads the
-	// rest through tool_search (docs/TOOL_SEARCH_DESIGN.md). Opt-in, default
-	// off; main agent only. DEEPAI_TOOL_SEARCH, when set, takes precedence.
-	ToolSearch bool `yaml:"tool_search,omitempty"`
-
-	// MemoryAutoRefineDisabled turns off the auto-refine review gate. The field is
-	// named for the disabled state on purpose: a plain bool cannot express a
-	// default of true, since an absent key and an explicit false both unmarshal
-	// to the zero value. Zero here means enabled, which is the default we want.
-	// Disabling the gate falls back to unconditional extraction; it never stops
-	// memory extraction.
-	MemoryAutoRefineDisabled bool `yaml:"memory_auto_refine_disabled,omitempty"`
-	// MemoryRefineInterval is the turn cadence for the auto-refine gate. 0 (or
-	// absent) means "use the default"; a negative value disables auto-refine.
-	// Always read it through resolveRefineInterval, never directly.
-	MemoryRefineInterval int `yaml:"memory_refine_interval,omitempty"`
-
-	// SessionKeepTurns is how many recent user turns stay verbatim in the
-	// provider request. 0 or absent means the default (10). Negative sends
-	// the full transcript. Always read through agent.ResolveKeepFullTurns.
-	SessionKeepTurns int `yaml:"session_keep_turns,omitempty"`
-	// SessionSummaryDisabled turns off the background model that consolidates
-	// turns older than the window. The window still drops those turns and
-	// says they were not summarized. Set session_keep_turns negative to send
-	// the full transcript.
-	SessionSummaryDisabled bool `yaml:"session_summary_disabled,omitempty"`
-	// SessionSummaryModel is the model alias for that background call. Empty
-	// uses the chat model of the current turn, still as a separate request.
-	SessionSummaryModel string `yaml:"session_summary_model,omitempty"`
-	// ToolOffloadBytes is the size above which a tool result is stored on
-	// disk and replaced in the prompt by a short ref. 0 or absent means
-	// 24 KiB. Negative disables offload.
-	ToolOffloadBytes int `yaml:"tool_offload_bytes,omitempty"`
-
-	// ReviewAfterEdit enables the adversarial post-edit review gate
-	// (docs/ADVERSARIAL_REVIEW_DESIGN.md): after a turn that edited files,
-	// an independent correctness-reviewer subagent reviews the changes and
-	// failing verdicts are fed back for bounded fix rounds. Default off —
-	// the gate blocks the turn synchronously and spends reviewer tokens, so
-	// it stays an explicit opt-in until the detection-rate baseline
-	// justifies flipping the default (design §八-1).
-	ReviewAfterEdit bool `yaml:"review_after_edit,omitempty"`
-	// ReviewTokenBudget caps each review subagent's total tokens. 0 (or
-	// absent) means defaultReviewTokenBudget; a negative value means
-	// unlimited.
-	// Always read through resolveReviewTokenBudget, never directly.
-	ReviewTokenBudget int `yaml:"review_token_budget,omitempty"`
-	// ReviewTimeoutMinutes bounds one review subagent run, in minutes
-	// (matching RequestTimeout's unit). 0 or absent = defaultReviewTimeout.
-	ReviewTimeoutMinutes int `yaml:"review_timeout,omitempty"`
-	// ReviewMaxToolCalls caps each review subagent's tool calls. 0 or absent
-	// = DefaultReviewMaxToolCalls (20) in pkg/chat.
-	ReviewMaxToolCalls int `yaml:"review_max_tool_calls,omitempty"`
-	// ReviewModel names the model every gate-dispatched reviewer runs on —
-	// a models[] alias, not a provider model name. Empty (the default) runs
-	// them on the main agent's model, which is also the case where the
-	// reviewer inherits the implementer's blind spots: same priors, same
-	// idioms, same misreading of the same edge case. Pointing this at a
-	// different provider's model is the cheapest independence the review
-	// gates can buy — one reviewer, same cost, different reasoner. An alias
-	// the registry does not know is dropped with a warning at startup
-	// rather than failing every review (pkg/chat's validateReviewModel).
-	ReviewModel string `yaml:"review_model,omitempty"`
-	// ReviewReasoningEffort optionally overrides reasoning_effort for gate-
-	// dispatched reviewers ("low", "medium", "high", "disabled"). Empty
-	// defaults to "medium" so reasoning models don't spend minutes overthinking
-	// simple tool lookups during PR reviews.
-	ReviewReasoningEffort string `yaml:"review_reasoning_effort,omitempty"`
-
-	// PRReviewAutoDisabled turns off the PR review pipeline's auto-attach:
-	// when a turn's bash output shows a freshly created PR, the REPL enters
-	// the review→fix→re-review loop for it. Default ENABLED (absent key =
-	// false) — the same inverted-bool pattern as memory_auto_refine_disabled,
-	// because a default-on bool cannot be expressed as a plain yaml bool.
-	PRReviewAutoDisabled bool `yaml:"pr_review_auto_disabled,omitempty"`
-	// PRAutoMerge merges the PR automatically once review and CI are green,
-	// instead of stopping in awaiting_merge for an explicit merge command.
-	// Default off — the confirmed decision for this pipeline.
-	PRAutoMerge bool `yaml:"pr_auto_merge,omitempty"`
-	// PRReviewRounds bounds the PR loop's review→fix rounds. 0 or absent =
-	// 3. Always read through ChatRepl.prMaxRounds, never directly.
-	PRReviewRounds int `yaml:"pr_review_rounds,omitempty"`
-	// PRReviewMinSeverity sets the minimum issue severity that blocks a PR
-	// review from passing and triggers an automatic fix turn. Valid values:
-	// "critical", "high", "medium" (default), "low". Issues below this
-	// threshold are still posted as advisory notes on the PR without spending
-	// another fix+re-review cycle.
-	PRReviewMinSeverity string `yaml:"pr_review_min_severity,omitempty"`
-
-	// MissionOnPlan upgrades an ordinary turn that entered plan mode into a
-	// long-task mission (docs/LONG_TASK_LOOP_DESIGN.md §5.1): design →
-	// design review → implement → implement review, held to a locked
-	// charter. Default off — /mission is the explicit way in, and a mission
-	// spends two kinds of reviewer the user did not ask for.
-	MissionOnPlan bool `yaml:"mission_on_plan,omitempty"`
-
-	// SubagentTimeoutMinutes bounds every subagent the model dispatches with
-	// the task tool, in minutes (matching RequestTimeout's unit). 0, absent,
-	// or negative = no deadline (the default); a positive value is that many
-	// minutes. Always read through resolveSubagentTimeout.
-	SubagentTimeoutMinutes int `yaml:"subagent_timeout,omitempty"`
-
-	// Notifications fans REPL lifecycle events (ask / turn_end / idle / …)
-	// out to user-configured sinks — webhook URL or local command. Empty = off.
-	// See docs/HOOKS.md.
-	Notifications []hook.NotificationConfig `yaml:"notifications,omitempty"`
-
-	// Control names a polled source (local command or GET URL) whose output
-	// lines steer the session remotely (reply / interrupt / cancel-task). nil = off.
-	Control *hook.ControlConfig `yaml:"control,omitempty"`
-
-	// Models defines multiple named model entries for multi-model support.
-	// Each entry binds an alias to a provider+model pair. When non-empty, the
-	// /model command can switch between them and subagents can select per-task.
-	// When empty, the top-level Provider/Model fields are used as the sole model.
-	Models []llm.ModelDef `yaml:"models,omitempty"`
-
-	// Schedule configures deepai-bot's timed tasks. Only the bot reads it;
-	// the CLI never registers the tool or opens the schedule tables.
-	// See docs/BOT_SCHEDULER_DESIGN.md §11.
-	Schedule ScheduleYAML `yaml:"schedule,omitempty"`
-}
-
-// ScheduleYAML is the `schedule:` section of ~/.deepai/config.yaml. Durations
-// are strings parsed by the bot; a nil Enabled means the documented default
-// (on), so `enabled: false` can turn the feature off.
-type ScheduleYAML struct {
-	Enabled               *bool  `yaml:"enabled,omitempty"`
-	Timezone              string `yaml:"timezone,omitempty"`
-	Confirm               string `yaml:"confirm,omitempty"`
-	ConfirmTimeout        string `yaml:"confirm_timeout,omitempty"`
-	AllowNested           bool   `yaml:"allow_nested,omitempty"`
-	MinInterval           string `yaml:"min_interval,omitempty"`
-	MaxSchedules          int    `yaml:"max_schedules,omitempty"`
-	MaxConcurrentRuns     int    `yaml:"max_concurrent_runs,omitempty"`
-	MaxRunsPerDay         int    `yaml:"max_runs_per_day,omitempty"`
-	RunHistory            int    `yaml:"run_history,omitempty"`
-	DefaultTimeout        string `yaml:"default_timeout,omitempty"`
-	DefaultAnswerTimeout  string `yaml:"default_answer_timeout,omitempty"`
-	DefaultMaxAutoAnswers int    `yaml:"default_max_auto_answers,omitempty"`
-}
-
-// applyTokenEfficiencyEnv bridges config.yaml token-efficiency settings to the
-// environment variables read at the agent.New() chokepoint, so REPL agents and
-// subagents pick them up uniformly. Explicit env values win over config.yaml.
 func applyTokenEfficiencyEnv(cfg Config) {
-	if v := strings.TrimSpace(cfg.TokenMetrics); v != "" && os.Getenv("DEEPAI_TOKEN_METRICS") == "" {
-		os.Setenv("DEEPAI_TOKEN_METRICS", v)
-	}
-	if cfg.TokenAging && os.Getenv("DEEPAI_TOKEN_AGING") == "" {
-		os.Setenv("DEEPAI_TOKEN_AGING", "1")
-	}
-	if cfg.RunCode && os.Getenv("DEEPAI_RUN_CODE") == "" {
-		os.Setenv("DEEPAI_RUN_CODE", "1")
-	}
-	if cfg.ToolSearch && os.Getenv("DEEPAI_TOOL_SEARCH") == "" {
-		os.Setenv("DEEPAI_TOOL_SEARCH", "1")
-	}
-}
-
-// IsAutonomous reports whether the configured mode skips user prompts.
-func (c Config) IsAutonomous() bool {
-	return strings.EqualFold(strings.TrimSpace(c.Mode), "autonomous")
+	config.ApplyTokenEfficiencyEnv(cfg)
 }
 
 // providerInfo maps provider names to their API key env var and common models.
@@ -542,19 +344,7 @@ func ensureDeepaiHome(dir string) error {
 }
 
 func LoadConfig(path string) (Config, error) {
-	var cfg Config
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return cfg, nil
-		}
-		return cfg, fmt.Errorf("read config: %w", err)
-	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return cfg, fmt.Errorf("parse config: %w", err)
-	}
-	warnUnknownConfigKeys(path, data)
-	return cfg, nil
+	return config.LoadConfig(path)
 }
 
 // warnUnknownConfigKeys reports config keys the decoder did not recognize.

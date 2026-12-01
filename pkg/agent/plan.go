@@ -19,14 +19,14 @@ import (
 // BuildSystemPrompt also checks a.tools.Get("task"), so the team-delegation
 // prompt is naturally omitted in plan mode.
 var planToolNames = []string{
-	"read_file", "list_dir", "glob", "grep", "find", "code_map",
+	"read_file", "glob", "grep", "code_map",
 	"ask_clarification", "present_file",
 }
 
 const planModePrompt = `You are in plan mode. Your job is to explore the codebase and create an implementation plan — do NOT write or edit any project files.
 
 Guidelines:
-- Use read_file, grep, glob, list_dir, find to understand the codebase
+- Use read_file, grep, glob, code_map to understand the codebase
 - Use write_plan to save/update your plan as you explore
 - Ask clarification questions if requirements are ambiguous
 - When done, call exit_plan_mode to submit the plan for user approval

@@ -629,18 +629,6 @@ func (r *ChatRepl) dispatchReview(parentCtx context.Context, initialRequest stri
 	// list, which is where a deletion belongs anyway; they just cannot be
 	// attached as content.
 	contextFiles := readableFiles(scope)
-	// Inside a mission the review's anchor is the CHARTER, not the latest
-	// thing anyone said (§5.3/D1): brief + acceptance + scope + the locked
-	// plan. That is also what makes rule 3a in the correctness reviewer'"'"'s
-	// prompt active — it opens the fault_layer="design" door only when a
-	// locked charter is actually present in the message, so a plain /review
-	// is unaffected.
-	var charter *Charter
-	var lockedPlan string
-	if r.mission != nil && r.mission.state.Phase == missionPhaseImplement {
-		charter = r.mission.charter
-		lockedPlan = r.mission.lockedPlan()
-	}
 	// Degradation rung (b): when the full-text bundle would blow the
 	// subagent context cap (a hard task failure, not a truncation), drop
 	// context_files and let the read-only reviewer pull what it needs.
@@ -653,8 +641,6 @@ func (r *ChatRepl) dispatchReview(parentCtx context.Context, initialRequest stri
 		scope:          relToWorkDir(r.cfg.WorkDir, scope),
 		bundled:        contextFiles != nil,
 		prev:           prev,
-		charter:        charter,
-		lockedPlan:     lockedPlan,
 	}, contextFiles, snap)
 }
 
@@ -735,28 +721,7 @@ func (r *ChatRepl) runReview(parentCtx context.Context, in reviewPromptInput, co
 	if timeout <= 0 {
 		timeout = DefaultReviewTimeout
 	}
-	// Budget: a re-review is scoped to the delta — 2×delta files plus 1×
-	// previous issues to verify, floored at 8 and capped at 16 (unless
-	// review_max_tool_calls overrides). Tighter bounds keep incremental passes
-	// under 2–3 minutes.
-	if in.incremental {
-		n := 2 * len(in.scope)
-		if in.prev != nil {
-			n += len(in.prev.Issues)
-		}
-		if floor := 8; n < floor {
-			n = floor
-		}
-		if ceiling := 16; n > ceiling {
-			n = ceiling
-		}
-		if configured := r.cfg.ReviewMaxToolCalls; configured > 0 && configured > n {
-			n = configured
-		}
-		in.maxToolCalls = n
-	} else {
-		in.maxToolCalls = r.scaleReviewToolBudget(len(in.scope))
-	}
+	in.maxToolCalls = r.scaleReviewToolBudget(len(in.scope))
 	in.timeout = timeout
 
 	effort := strings.TrimSpace(r.cfg.ReviewReasoningEffort)
@@ -869,41 +834,9 @@ type reviewPromptInput struct {
 	bundled bool
 	// prev is the previous round's failing verdict; nil on a first review.
 	prev *agent.ReviewResult
-	// charter/lockedPlan are set only for a mission's implementation review.
-	// They replace "whatever the user last said" with the thing the change
-	// is actually contracted to do, and they are what activates the
-	// correctness reviewer's conditional rule 3a.
-	charter    *Charter
-	lockedPlan string
-	// maxToolCalls/timeout are the reviewer's real operating budget. Told to
-	// it explicitly: a reviewer that does not know it is on a clock browses
-	// until the clock kills it, which loses the entire review.
+	// maxToolCalls/timeout are the reviewer's real operating budget.
 	maxToolCalls int
 	timeout      time.Duration
-	// prNumber/prRound switch the prompt into PR mode: the diff came from
-	// `gh pr diff` (the change is already pushed), and the round line tells
-	// the reviewer where it sits in the PR loop's review→fix→re-review
-	// cycle. prNumber > 0 is the mode switch; prRound is 1-based.
-	prNumber int
-	prRound  int
-	// missionRound is the 1-based implementation review round inside a /mission
-	// (0 for ordinary /review or post-edit gate). Rounds >= 2 enter convergence
-	// mode so fix rounds close the loop instead of widening scope on minor nits.
-	missionRound int
-	// incremental marks a re-review reading only the delta since the prior
-	// review (PR commits since sinceSHA, or mission fix-round delta files) —
-	// the human second-reviewer's approach: verify previous findings against
-	// the delta and check the delta itself without re-reading untouched files.
-	incremental bool
-	sinceSHA    string
-	// externalComments are PR comments this loop did not post. Empty on a
-	// local review. Shown so a defect someone already named is in front of
-	// the reviewer before a pass can close the loop.
-	externalComments []prComment
-	// preflight holds deterministic build/vet/test results run by the host
-	// before invoking the LLM reviewer, so the reviewer does not waste tool
-	// calls or minutes re-running compilation and test suites.
-	preflight string
 }
 
 // buildReviewPrompt assembles the reviewer's seed message. Deliberately
@@ -912,47 +845,9 @@ type reviewPromptInput struct {
 // the change itself, or the review machinery's own previous output.
 func buildReviewPrompt(in reviewPromptInput) string {
 	var b strings.Builder
-	if in.prNumber > 0 {
-		if in.incremental {
-			fmt.Fprintf(&b, "Adversarially review the code changes below: PR #%d, re-review round %d. You are the second reviewer. The diff below contains ONLY the commits pushed since %s — the fix commits answering the previous review. Judge like a human second pass: for each previously reported issue, decide from the delta whether it still holds — report it again ONLY if the failure scenario survives the fix. Then review the delta itself for defects the fixes introduced. Stay inside the delta: read a file only when an issue's fix cannot be judged from the diff alone, and then only the lines around the relevant hunk. Re-reading files or exploring beyond the delta wastes the review.\n\n", in.prNumber, in.prRound, in.sinceSHA)
-		} else {
-			fmt.Fprintf(&b, "Adversarially review the code changes below: PR #%d, review round %d. The change is already pushed; the diff is the PR's current diff. "+
-				"The same defects may have been reported before — re-report a previously reported issue ONLY if you can still construct its failure scenario against the current code. "+
-				"A clean verdict here closes the PR's review loop, so spend the budget to actually verify, not to browse.\n\n", in.prNumber, in.prRound)
-		}
-		// Round 2+ is the convergence phase: round 1 already did the broad
-		// pass; every later round verifies fixes and checks only critical/high
-		// regressions so the loop converges in 2–3 rounds instead of dragging
-		// on for an hour over minor nits.
-		if in.prRound >= 2 {
-			b.WriteString("Convergence round: your job now is to close the loop, not to widen it. Verify whether each previously reported issue is actually fixed, and stop there. Raise a NEW issue only if it is critical or high — do NOT block approval on new minor/low findings (if you mention a minor note in the summary while all blocking issues are resolved, still output verdict \"pass\").\n\n")
-		}
-	} else if in.missionRound >= 2 {
-		if in.incremental {
-			fmt.Fprintf(&b, "Adversarially review the code changes below: mission implementation re-review round %d. The diff below is scoped ONLY to the files touched in the fix round and previously flagged files. Verify whether each previously reported issue is actually fixed, and check the fix diff itself for regressions. Stay inside this delta — do NOT re-read untouched files from earlier rounds.\n\n", in.missionRound)
-		} else {
-			fmt.Fprintf(&b, "Adversarially review the code changes below: mission implementation re-review round %d.\n\n", in.missionRound)
-		}
-		b.WriteString("Convergence round: your job now is to close the loop, not to widen it. Verify whether each previously reported issue is actually fixed, and stop there. Raise a NEW issue only if it is critical or high — do NOT block approval on new minor/low findings (if you mention a minor note in the summary while all blocking issues are resolved, still output verdict \"pass\").\n\n")
-	} else {
-		b.WriteString("Adversarially review the code changes below.\n\n")
-	}
-	if in.charter != nil {
-		b.WriteString(renderCharterForReview(in.charter, in.lockedPlan))
-	} else {
-		b.WriteString("## Original task (verbatim user request)\n\n")
-		b.WriteString(in.initialRequest)
-	}
-	// Full PR reviews only. Keep the scope anchored to the diff: only verify
-	// a claim gap when the PR description explicitly asserts a concrete file
-	// or behavior that is conspicuously absent from the diff — never sweep
-	// unrelated modules.
-	if in.prNumber > 0 && !in.incremental {
-		b.WriteString("\n\n## PR claim\n\n")
-		b.WriteString("The original task above is what this pull request claims to do. " +
-			"Only if the claim explicitly names an entry or case that the diff omitted, check that specific target (1–2 targeted lookups max) and report a concrete failure scenario. " +
-			"Do NOT explore unrelated siblings or pre-existing code outside the diff.\n")
-	}
+	b.WriteString("Adversarially review the code changes below.\n\n")
+	b.WriteString("## Original task (verbatim user request)\n\n")
+	b.WriteString(in.initialRequest)
 	if len(in.scope) > 0 {
 		b.WriteString("\n\n## Files changed\n\n")
 		for _, f := range in.scope {
@@ -965,19 +860,8 @@ func buildReviewPrompt(in reviewPromptInput) string {
 	if !in.bundled {
 		b.WriteString("\n(Full file contents are NOT attached — read what you need with read_file, preferring line ranges around the hunks above.)\n")
 	}
-	if in.preflight != "" {
-		b.WriteString("\n## Host pre-flight checks (already executed — do NOT re-run these commands)\n\n")
-		b.WriteString(in.preflight)
-		b.WriteString("\n")
-	}
-	if block := reviewCommentsBlock(in.externalComments); block != "" {
-		b.WriteString(block)
-	}
 	if in.prev != nil && len(in.prev.Issues) > 0 {
 		// A re-review's job is narrower than a first review: check the fixes.
-		// Without this the next reviewer starts from zero, which both wastes
-		// its budget re-deriving the same findings and lets it drift onto new
-		// nitpicks while the reported defect goes unverified.
 		b.WriteString("\n## Previously reported on this change (round now being re-reviewed)\n\n")
 		writeIssueList(&b, in.prev.Issues)
 		b.WriteString("\nThe implementer has since either fixed each of these or argued it is not a real problem. " +
@@ -993,9 +877,6 @@ func buildReviewPrompt(in reviewPromptInput) string {
 			fmt.Fprintf(&b, "- %s of wall clock for the whole review. Running out kills the review and your findings are lost, so emit your verdict while you still have room.\n", in.timeout)
 		}
 		b.WriteString("- Reason from the diff and attached files first; spend tool calls only on questions they cannot settle.\n")
-		if (in.prNumber > 0 && !in.incremental) || in.preflight != "" {
-			b.WriteString("- If host pre-flight checks already ran, trust them and do not re-run go vet/test unless testing a specific new reproduction.\n")
-		}
 	}
 	return b.String()
 }
@@ -1256,7 +1137,7 @@ func (r *ChatRepl) lastUserRequest() string {
 			if m.Role != models.RoleHuman {
 				continue
 			}
-			if strings.HasPrefix(m.Content, "[adversarial-review") || strings.HasPrefix(m.Content, missionMessagePrefix) {
+			if strings.HasPrefix(m.Content, "[adversarial-review") {
 				continue
 			}
 			if strings.TrimSpace(m.Content) != "" {
@@ -1350,45 +1231,6 @@ func relToWorkDir(workDir string, paths []string) []string {
 	}
 	return out
 }
-
-// renderCharterForReview is the review prompt's charter block. The
-// fault_layer sentence is repeated here on purpose (R1): the system prompt's
-// rule 3a states the exception, and this restates it right beside the
-// charter it applies to, because rule 3 immediately above it says in plain
-// language that anything outside the diff is out of scope — which is exactly
-// what "the plan chose the wrong interface" looks like.
-func renderCharterForReview(c *Charter, lockedPlan string) string {
-	var b strings.Builder
-	b.WriteString("## Locked charter (the stated task — this outranks anything else in the conversation)\n\n")
-	b.WriteString("### Original brief (verbatim user request)\n\n")
-	b.WriteString(strings.TrimSpace(c.Brief))
-	b.WriteString("\n\n### Acceptance criteria the change must satisfy\n\n")
-	for i, a := range c.Acceptance {
-		fmt.Fprintf(&b, "%d. %s\n", i+1, a)
-	}
-	b.WriteString("\n### In-scope files\n\n")
-	for _, f := range c.ScopeFiles {
-		b.WriteString("- " + f + "\n")
-	}
-	if plan := strings.TrimSpace(lockedPlan); plan != "" {
-		b.WriteString("\n### The plan being implemented\n\n")
-		if len(plan) > reviewCharterPlanCap {
-			b.WriteString(plan[:reviewCharterPlanCap])
-			b.WriteString("\n(plan truncated)\n")
-		} else {
-			b.WriteString(plan)
-			b.WriteString("\n")
-		}
-	}
-	b.WriteString("\nJudge the change against BOTH the brief and the plan. If the change faithfully implements the plan but the plan cannot satisfy the brief — wrong interface, a file that must change but is not in scope, an acceptance criterion that cannot hold in this codebase — report that with fault_layer=\"design\" and name the charter clause that cannot hold. That is in scope here, and it is the only way the plan itself can be corrected.\n")
-	return b.String()
-}
-
-// reviewCharterPlanCap bounds the locked plan inside the review prompt. The
-// plan is already capped at 64KiB by write_plan; this keeps the charter
-// block from crowding out the diff, which is what the reviewer is actually
-// there to read.
-const reviewCharterPlanCap = 24 << 10
 
 // validateReviewModel resolves the configured reviewer alias once, at
 // startup, and drops it if the registry does not know it.

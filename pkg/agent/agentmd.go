@@ -21,7 +21,7 @@ var claudeToolAliases = map[string]string{
 	"Bash":  "bash",
 	"Grep":  "grep",
 	"Glob":  "glob",
-	"List":  "list_dir",
+	"List":  "glob",
 	"Task":  "task",
 }
 

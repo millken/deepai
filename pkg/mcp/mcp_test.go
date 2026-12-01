@@ -51,7 +51,7 @@ func TestConnectStdio_HandshakeCtxDoesNotLeak(t *testing.T) {
 	// would fail with ctx.Err(). A successful Tools() proves Start bound the
 	// long-lived session ctx instead of the short-lived handshake ctx.
 	ctx := context.Background()
-	client, err := ConnectStdio(ctx, "mock", "go", nil, "run", "../../cmd/mcp-example/main.go")
+	client, err := ConnectStdio(ctx, "mock", "go", nil, "run", "./testdata/mockserver/main.go")
 	if err != nil {
 		t.Fatalf("ConnectStdio: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestConnectStdio_WithExampleServer(t *testing.T) {
 
 	// Start example server using `go run cmd/mcp-example/main.go` via ConnectStdio
 	// Use a small timeout to avoid hanging tests.
-	client, err := ConnectStdio(ctx, "mock", "go", nil, "run", "../../cmd/mcp-example/main.go")
+	client, err := ConnectStdio(ctx, "mock", "go", nil, "run", "./testdata/mockserver/main.go")
 	if err != nil {
 		t.Fatalf("ConnectStdio failed: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestConnectStdio_WithExampleServer(t *testing.T) {
 // was fine; the target server was down).
 func TestCallTool_IsErrorSurfacesDetail(t *testing.T) {
 	ctx := context.Background()
-	client, err := ConnectStdio(ctx, "mock", "go", nil, "run", "../../cmd/mcp-example/main.go")
+	client, err := ConnectStdio(ctx, "mock", "go", nil, "run", "./testdata/mockserver/main.go")
 	if err != nil {
 		t.Fatalf("ConnectStdio failed: %v", err)
 	}

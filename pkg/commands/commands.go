@@ -10,7 +10,5 @@ func AddCommands(topLevel *cobra.Command) {
 	addVersion(topLevel)
 	addPlugin(topLevel)
 	addKey(topLevel)
-	addAnalyze(topLevel)
 	addProbe(topLevel)
-	addEval(topLevel)
 }

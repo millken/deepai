@@ -544,9 +544,9 @@ func cloneRegistryWithPresentFileTool(base *tools.Registry, presentFiles *tools.
 // prompt never mentions it and RunCodeDescription is its only discoverability
 // path — an orchestration optimisation, not a missing capability.
 var coreToolNames = []string{
-	"bash", "read_file", "edit_file", "write_file", "glob", "grep", "find", "list_dir",
+	"bash", "read_file", "edit_file", "write_file", "glob", "grep",
 	"code_map", "recall_output", "ask_clarification", "present_file", "enter_plan_mode",
-	"todo_write", "skill", "task", "run_code",
+	"todo_write", "skill", "task", "run_code", "memory_file",
 }
 
 // narrowToCoreTools returns a fresh registry holding only coreToolNames from

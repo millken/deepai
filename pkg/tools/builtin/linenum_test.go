@@ -217,20 +217,16 @@ func TestReadFile_RangeStillNumbersByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Content != "2:01f1a5\tb\n3:01eff2\tc\n" {
-		t.Fatalf("default range mode must stay numbered (with hashline prefix), got %q", res.Content)
+	if res.Content != "2\tb\n3\tc\n" {
+		t.Fatalf("default range mode must stay numbered, got %q", res.Content)
 	}
 }
 
-// numberedFileText renders what read_file now returns for a whole-file read:
-// every line carries the N:hhhhhh prefix that edit_file's hash modes take back.
-// Tests that only care about WHICH file was read use it so they assert the real
-// contract instead of re-deriving the prefix by hand.
 func numberedFileText(lines ...string) string {
 	var b strings.Builder
 	width := numWidth(len(lines))
 	for i, ln := range lines {
-		writeHashNumberedLine(&b, width, i+1, ln)
+		writeNumberedLine(&b, width, i+1, ln)
 	}
 	return b.String()
 }

@@ -73,13 +73,6 @@ type ReplConfig struct {
 	AgentCatalog   []agent.AgentInfo
 	Commands       map[string]Command // file-based slash commands; body injected as a user turn
 
-	// MemoryAutoRefine enables the auto-refine review gate. When false the REPL
-	// falls back to unconditional extraction rather than skipping memory work.
-	MemoryAutoRefine bool
-	// MemoryRefineInterval is the gate cadence in turns, already resolved by the
-	// caller (see commands.resolveRefineInterval); 0 means "no gate".
-	MemoryRefineInterval int
-
 	// KeepFullTurns is the verbatim window, already resolved. 0 means the
 	// provider sees the full transcript.
 	KeepFullTurns int
@@ -135,32 +128,8 @@ type ReplConfig struct {
 	// defaults to "medium".
 	ReviewReasoningEffort string
 
-	// PRReviewAuto auto-attaches the PR review loop when a turn's bash output
-	// shows a freshly created PR (detectPRCreate). Default true; a mission in
-	// flight suppresses it — the mission's own gates own that turn's edits.
-	PRReviewAuto bool
-	// PRAutoMerge merges once review+CI are green instead of stopping in
-	// awaiting_merge for an explicit merge command. Default false (the
-	// confirmed decision: 全绿后等指令).
-	PRAutoMerge bool
-	// PRReviewRounds bounds the PR loop's review→fix rounds; 0 = default 3.
-	PRReviewRounds int
-	// PRReviewMinSeverity sets the minimum severity that blocks a PR review
-	// ("critical", "high", "medium", "low"). Empty defaults to "medium":
-	// low-only findings are posted as advisory comments without spending
-	// another fix+re-review cycle.
-	PRReviewMinSeverity string
-
-	// MissionOnPlan upgrades an ordinary turn that entered plan mode into a
-	// full mission (docs/LONG_TASK_LOOP_DESIGN.md §5.1). Default off, for
-	// the same reason ReviewAfterEdit is: a mission spends a design review
-	// and an implementation review the user did not ask for, and "I just
-	// wanted to see the plan" is a perfectly normal reason to type /plan.
-	// /mission stays the only default way in.
-	MissionOnPlan bool
-
 	// Hooks, when non-nil, receives REPL lifecycle events (ask / turn_end /
-	// idle / mission_end / pr_awaiting_merge / session_end); every call site
+	// idle / session_end); every call site
 	// tolerates nil. Control, when non-nil, is polled for remote commands
 	// (reply / interrupt / cancel-task). Both come from config.yaml's
 	// notifications/control blocks — see docs/HOOKS.md.
@@ -170,45 +139,6 @@ type ReplConfig struct {
 	// ControlPollInterval overrides the control-source poll cadence
 	// (config.yaml control.poll_seconds); 0 = hook.DefaultControlPollInterval.
 	ControlPollInterval time.Duration
-}
-
-// fallbackExtractInterval is the turn cadence for unconditional async memory
-// extraction — the behaviour used when the auto-refine gate is switched off.
-// Set to 5: covers a typical short exchange in one batch while keeping LLM
-// extraction cost bounded. Compaction always flushes synchronously, so facts
-// are never lost across the context boundary.
-const fallbackExtractInterval = 5
-
-// memoryScheduleMode is what a finished turn should queue for memory.
-type memoryScheduleMode int
-
-const (
-	memoryScheduleNone memoryScheduleMode = iota
-	// memoryScheduleRefine runs the review gate, which decides whether to pay
-	// for an extraction.
-	memoryScheduleRefine
-	// memoryScheduleUnconditional extracts without asking, which is what the
-	// REPL did before the gate existed.
-	memoryScheduleUnconditional
-)
-
-// memoryScheduleFor decides what a finished turn should queue.
-//
-// Any interval that is not a usable cadence means "no gate", never "no memory":
-// the fallback branch keeps extraction running at the pre-gate cadence. Without
-// it, a config that never mentions the key would stop memory extraction outright
-// rather than merely turning off an optimisation.
-func memoryScheduleFor(turn, refineInterval int, autoRefine bool) memoryScheduleMode {
-	if autoRefine && refineInterval > 0 {
-		if turn%refineInterval == 0 {
-			return memoryScheduleRefine
-		}
-		return memoryScheduleNone
-	}
-	if turn%fallbackExtractInterval == 0 {
-		return memoryScheduleUnconditional
-	}
-	return memoryScheduleNone
 }
 
 // ReplUI is the subset of TUI methods the REPL needs. *TUI satisfies it
@@ -388,55 +318,6 @@ type ChatRepl struct {
 	// (degraded attribution, no reviewer-write detection) fire once per
 	// session instead of once per edited turn.
 	reviewNonGitWarned bool
-
-	// mission is the long-task loop this session is running
-	// (docs/LONG_TASK_LOOP_DESIGN.md), or nil — which is the ordinary case
-	// and the one every pre-existing path still takes. Non-nil ONLY while
-	// the mission's persisted status is "active": leaveMission clears it on
-	// every terminal status, which is what makes reviewGate fall back to its
-	// ordinary review_after_edit guard and stops the charter injection the
-	// turn after a mission ends (R36).
-	mission *mission
-
-	// missionPendingInput is the next mission turn's synthesized input when
-	// a phase transition already computed it (currently only the escalation
-	// message, which the implementation gate builds from findings the design
-	// phase never sees). Consumed once.
-	missionPendingInput string
-	// missionPendingImages are the images attached to missionPendingInput.
-	// Carried separately for the same reason the text is: a mission turn is
-	// synthesized by the loop, so without this an image the user pasted to
-	// steer a running mission would be dropped in silence.
-	missionPendingImages []models.MessageImage
-
-	// missionEscalationNote is the same escalation's explanation, handed to
-	// the DESIGN REVIEWER so it judges the new plan against what the old one
-	// could not do — a reviewer that only sees the brief again has no way to
-	// tell a genuine re-design from a restatement.
-	missionEscalationNote string
-
-	// missionScopeViolations is the last set of out-of-charter files the
-	// scope check found, kept so an escalation can tell the new design
-	// phase which files the implementation actually needed (§5.4.3).
-	missionScopeViolations []string
-
-	// missionLastReviewSnap records the worktree snapshot from the previous
-	// implementation review round so fix re-reviews can focus on the delta
-	// files touched since that review rather than re-feeding the entire phase.
-	missionLastReviewSnap worktreeSnapshot
-
-	// missionTurn overrides how a mission turn is executed. Tests only —
-	// nil in every real ChatRepl, and the production path (runMissionTurn)
-	// then runs an ordinary runTurn. Mirrors the orphanWait /
-	// lockHeartbeatInterval test seams above.
-	missionTurn func(ctx context.Context, input string) *turnError
-
-	// prGH / prCIPollInterval / prCIWaitTimeout override the PR loop's gh
-	// client and CI polling for tests (same seam discipline as missionTurn).
-	// Zero values use the real client and the defaults in pr_loop.go.
-	prGH             prGH
-	prCIPollInterval time.Duration
-	prCIWaitTimeout  time.Duration
 
 	// remote delivers control commands to the TUI (docs/HOOKS.md). Run
 	// assigns the real *TUI right after r.ui — the go-statement visibility
@@ -927,19 +808,6 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 
 	r.validateReviewModel()
 
-	// Re-attach this session's mission, if it is still active (§5.5). Only
-	// after r.ui exists: this reports the mission and its external-writer
-	// warning to the user.
-	r.attachSessionMission()
-
-	// Active PR loops survive crashes on disk; say so instead of silently
-	// resuming (a PR review round spends real tokens) — /pr resume is the door.
-	if active := activePRStates(r.cfg.WorkDir); len(active) > 0 {
-		for _, st := range active {
-			r.ui.Info(fmt.Sprintf("  pr: #%d %s (round %d) — /pr resume continues, /pr abort <n> ends it", st.Number, st.Status, st.Round))
-		}
-	}
-
 	// Interactive loop. Ctrl+C during a turn cancels only that turn (delivered
 	// via the TUI interrupt channel); Ctrl+C at the prompt exits the REPL.
 
@@ -952,18 +820,6 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 		// run the agent immediately without waiting for user input.
 		if autoContinue {
 			autoContinue = false
-			// An interrupted session that still owns an ACTIVE mission
-			// resumes the MISSION, not a bare continuation turn (§5.5).
-			// Through runEpisode the continuation would run with whatever
-			// plan-mode flags the interrupted phase left behind and its
-			// result would never reach a phase gate — a design turn would
-			// come back writable and unreviewed, an implementation turn
-			// would produce edits nothing ever gates.
-			if r.mission != nil {
-				r.ui.Info("  Resuming interrupted session into its active mission...")
-				r.runMission(parentCtx)
-				continue
-			}
 			r.ui.Info("  Resuming interrupted session...")
 			r.turn++
 			if err := r.runEpisode(parentCtx, "Continue from where you left off.", r.continueTurn); err != nil {
@@ -1018,20 +874,6 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 			continue
 		}
 
-		// An active mission owns the next input (§5.5: "the next user input
-		// resumes it by default"). The text becomes that turn's input — the
-		// user's one channel for correcting a running mission — and the
-		// phase gate still runs behind it. Routing this through runEpisode
-		// instead is what let a mission's gate decisions (escalate, passed,
-		// terminal status) be computed and then thrown away, since
-		// runEpisode reads only the fix message.
-		if r.mission != nil {
-			r.missionPendingInput = line
-			r.missionPendingImages = images
-			r.runMission(parentCtx)
-			continue
-		}
-
 		// Continuation input ("继续", "continue", etc.): resume agent
 		// without adding a new human message.
 		if isContinuationInput(line) && len(r.sess.Messages) > 0 {
@@ -1052,13 +894,6 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 			continue
 		}
 
-		if isMergeInput(line) {
-			if st := r.awaitingMergePR(); st != nil {
-				r.mergePRAndContinue(parentCtx, st, r.prGHOrDefault())
-				continue
-			}
-		}
-
 		r.turn++
 
 		// Capture images for this turn (may be nil).
@@ -1075,11 +910,6 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 			r.ui.Info(fmt.Sprintf("  Error: %v", turnErr))
 			continue
 		}
-		// C11: the upgrade happens AFTER the turn, never mid-turn — runTurn
-		// is not re-entrant and the plan is usually written by the time the
-		// turn ends anyway.
-		r.maybeUpgradeToMission(parentCtx, line)
-		r.maybeAttachPRLoop(parentCtx)
 	}
 
 	// Save session metadata on exit.
@@ -1976,50 +1806,6 @@ EventLoop:
 		go r.generateTitle(sessionID, firstUserMsg)
 	}
 
-	// Schedule memory work for this turn.
-	//
-	// The throttle keeps LLM extraction cost bounded; compaction performs a
-	// synchronous flush ([pkg/agent/react.go] CancelPendingUpdates+UpdateWith),
-	// so nothing is lost between checkpoints. With auto-refine on, the gate
-	// decides whether a checkpoint is worth extracting at all; with it off, the
-	// unconditional extraction below is exactly the pre-gate behaviour.
-	userScopeKey := ""
-	if uid := strings.TrimSpace(r.cfg.WorkDir); uid != "" {
-		userScopeKey = memory.UserScope(uid).Key()
-	}
-
-	if r.cfg.MemoryService != nil && r.cfg.MemoryExtractor != nil {
-		switch memoryScheduleFor(r.turn, r.cfg.MemoryRefineInterval, r.autoRefineEnabled()) {
-		case memoryScheduleRefine:
-			// One gate call decides for both scopes; ScheduleRefine queues a job
-			// per scope so dedup, cancellation and flush versioning stay sharded
-			// by storage key.
-			r.cfg.MemoryService.ScheduleRefine(r.sess.ID, userScopeKey, r.sess.Messages, r.cfg.MemoryExtractor)
-		case memoryScheduleUnconditional:
-			r.cfg.MemoryService.ScheduleUpdateWith(r.sess.ID, r.sess.Messages, r.cfg.MemoryExtractor)
-			if userScopeKey != "" {
-				r.cfg.MemoryService.ScheduleUpdateWith(userScopeKey, r.sess.Messages, r.cfg.MemoryExtractor)
-			}
-		}
-	}
-
-	// Schedule preference extraction (throttle is handled internally).
-	// Preferences are user-scoped: writing them under the user-scope key —
-	// the same key the agent injects via MemoryUserID — is what makes the
-	// extractor's "update the existing preference instead of creating a new
-	// fact" rule work across sessions. Under the session key every new
-	// session started from an empty document and re-learned the same
-	// preferences as fresh facts with fresh ids.
-	if r.cfg.MemoryService != nil && r.cfg.PreferenceExtractor != nil {
-		prefScopeKey := userScopeKey
-		if prefScopeKey == "" {
-			prefScopeKey = r.sess.ID
-		}
-		r.cfg.MemoryService.SchedulePreferenceUpdate(
-			prefScopeKey, r.sess.Messages, r.cfg.PreferenceExtractor, r.prefSched,
-		)
-	}
-
 	r.saveSession()
 	return nil
 }
@@ -2265,14 +2051,8 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.handleImageCommand(parentCtx, cmd.Args)
 	case "imagedetail", "imagequality":
 		r.handleImageDetailCommand(cmd.Args)
-	case "refine":
-		r.handleRefineCommand(parentCtx, cmd.Args)
 	case "review":
 		r.handleReviewCommand(parentCtx, cmd.Args)
-	case "mission":
-		r.handleMissionCommand(parentCtx, cmd.Args)
-	case "pr":
-		r.handlePRCommand(parentCtx, cmd.Args)
 	case "doctor":
 		r.ui.Info(r.doctorText(parentCtx))
 	case "status", "st":
@@ -2563,15 +2343,6 @@ func (r *ChatRepl) clearSession() {
 		r.ui.Info(lockLostRejectMsg)
 		return
 	}
-	// R24: /clear during a mission would leave the worst of both worlds — a
-	// mission still "active" on disk, its charter gone from a brand-new
-	// SessionCarry, and no history for it to resume into. Abort it first, on
-	// the same path /mission abort takes (nothing is rolled back).
-	if r.mission != nil {
-		id := r.mission.state.ID
-		r.leaveMission(missionStatusAborted)
-		r.ui.Info(fmt.Sprintf("  mission: %s aborted by /clear — any edits it made are left in the worktree, unreviewed", id))
-	}
 	r.sess.Messages = nil
 	r.turn = 0
 	// M4-3: the message history is gone, so any carried cross-turn Agent
@@ -2618,19 +2389,6 @@ func (r *ChatRepl) startNewSession() {
 	// if writes are still suspended from a PRIOR loss on the OLD session —
 	// correctly so: we may no longer own it, and writing to it would risk
 	// stomping whoever does), and release its lock.
-	// The mission belongs to the OLD session (§5.5: /new does not abort it —
-	// it stays in that session's metadata for a later `deepai -r`). What
-	// must not survive is this process's in-memory attachment to it: the
-	// new session has a fresh carry with no charter injection, so a mission
-	// left attached here would keep forcing plan-mode phases and gating
-	// turns of a conversation that has no charter in front of it.
-	if r.mission != nil {
-		r.ui.Info(fmt.Sprintf("  mission: %s stays with the previous session (still active there) — this session starts without it",
-			r.mission.state.ID))
-		r.mission = nil
-		r.clearMissionTurnMode()
-	}
-
 	oldID := r.sess.ID
 	r.sess.State = models.SessionStateCompleted
 	r.saveSession()
@@ -2770,15 +2528,6 @@ func (r *ChatRepl) undoLastTurn() {
 	// skill/breaker state built up during the undone turn. Reset the whole
 	// carry rather than only its anchors, matching /clear and /new.
 	r.carry = agent.NewSessionCarry()
-	// The mission survives an /undo (unlike /clear, which aborts it): the
-	// session is still the same one and the mission is still active on
-	// disk. Its charter must be put back onto the FRESH carry, or the very
-	// thing that keeps a long task from drifting would be gone from every
-	// later request while the mission still believes it is enforcing it.
-	if r.mission != nil && r.mission.charter != nil {
-		r.carry.SetMissionCharter(renderCharter(r.mission.charter))
-	}
-
 	r.ui.Info(fmt.Sprintf("  Undone %d messages.", removed))
 }
 

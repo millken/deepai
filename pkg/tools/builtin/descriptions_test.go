@@ -13,7 +13,6 @@ func allBuiltinTools() []models.Tool {
 	all = append(all, BashTool())
 	all = append(all, FileTools()...) // includes read/write/edit/list/glob/grep/find/code_map
 	all = append(all, WebTools()...)
-	all = append(all, DocxTools()...)
 	return all
 }
 
@@ -59,10 +58,8 @@ func TestT3_DescriptionsStillFunctional(t *testing.T) {
 		"read_file":  "Read",
 		"write_file": "Write",
 		"edit_file":  "Replace",
-		"list_dir":   "directory",
 		"glob":       "glob",
 		"grep":       "regex",
-		"find":       "find",
 		"code_map":   "structure",
 	}
 	byName := map[string]string{}
