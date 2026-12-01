@@ -111,33 +111,37 @@ func TestBuildConfig_Gemini25ThinkingBudget(t *testing.T) {
 	}
 }
 
-// 2.5 rejects thinkingBudget >= maxOutputTokens, and the agent sends
-// DefaultMaxOutputTokens (16384) on every request — the high budget of
-// 24576 must clamp below it (minus the answer margin), not 400 the turn.
+// 2.5 counts thinking tokens INSIDE maxOutputTokens, and the agent sends
+// DefaultMaxOutputTokens (16384) on every request. The clamp must split the
+// cap rather than pin the budget just under it: 15360 of thinking would
+// leave 1024 for the visible answer — tighter than the 8192 floor the
+// default was raised from, reintroducing mid-JSON truncation of large
+// tool-call arguments. Half of 16384 (8192) still satisfies
+// thinkingBudget < maxOutputTokens.
 func TestBuildConfig_Gemini25ThinkingBudgetClamped(t *testing.T) {
 	p := &GeminiProvider{}
 	maxTok := 16384
 	cfg := p.buildConfig(ChatRequest{Model: "gemini-2.5-pro", ReasoningEffort: "high", MaxTokens: &maxTok})
-	if cfg.ThinkingConfig == nil || cfg.ThinkingConfig.ThinkingBudget == nil || *cfg.ThinkingConfig.ThinkingBudget != 16384-1024 {
-		t.Errorf("high effort must clamp to maxTokens-1024, got %+v", cfg.ThinkingConfig)
+	if cfg.ThinkingConfig == nil || cfg.ThinkingConfig.ThinkingBudget == nil || *cfg.ThinkingConfig.ThinkingBudget != 16384/2 {
+		t.Errorf("high effort must clamp to half the cap (8192), got %+v", cfg.ThinkingConfig)
 	}
-	// Budgets already below the room are untouched.
+	// Budgets already at or below half the cap are untouched.
 	cfg = p.buildConfig(ChatRequest{Model: "gemini-2.5-pro", ReasoningEffort: "medium", MaxTokens: &maxTok})
 	if cfg.ThinkingConfig == nil || *cfg.ThinkingConfig.ThinkingBudget != 8192 {
 		t.Errorf("medium budget must not be clamped, got %+v", cfg.ThinkingConfig)
 	}
-	// A maxTokens so small that no compliant budget exists falls back to
-	// dynamic thinking rather than sending a rejected budget.
-	tiny := 1024
+	// A maxTokens too small for the 128-token budget minimum falls back to
+	// dynamic thinking rather than sending an invalid budget.
+	tiny := 200
 	cfg = p.buildConfig(ChatRequest{Model: "gemini-2.5-pro", ReasoningEffort: "high", MaxTokens: &tiny})
 	if cfg.ThinkingConfig != nil {
 		t.Errorf("tiny maxTokens must drop ThinkingConfig entirely, got %+v", cfg.ThinkingConfig)
 	}
-	// maxTokens just large enough for the minimum margin still clamps.
+	// Half-split scales down with the cap.
 	tight := 4096
 	cfg = p.buildConfig(ChatRequest{Model: "gemini-2.5-pro", ReasoningEffort: "high", MaxTokens: &tight})
-	if cfg.ThinkingConfig == nil || *cfg.ThinkingConfig.ThinkingBudget != 4096-1024 {
-		t.Errorf("tight maxTokens must clamp to maxTokens-1024, got %+v", cfg.ThinkingConfig)
+	if cfg.ThinkingConfig == nil || *cfg.ThinkingConfig.ThinkingBudget != 4096/2 {
+		t.Errorf("tight maxTokens must clamp to half the cap, got %+v", cfg.ThinkingConfig)
 	}
 }
 

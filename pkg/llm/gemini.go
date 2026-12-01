@@ -526,11 +526,14 @@ var geminiBudgetModelRE = regexp.MustCompile(`gemini-2\.5`)
 // that support neither (2.0-flash) reject the config and the
 // isGeminiThinkingError strip-retry path handles them.
 //
-// The budget is clamped below maxTokens (minus a 1024-token answer margin)
-// because 2.5 rejects thinkingBudget >= maxOutputTokens — and the agent sends
-// DefaultMaxOutputTokens (16384) on every request, which the high-effort
-// budget of 24576 would otherwise exceed. A maxTokens so small that no
-// compliant budget exists falls back to dynamic thinking (nil config).
+// The budget is clamped to at most half of maxTokens: 2.5 counts thinking
+// tokens INSIDE maxOutputTokens, so pinning the budget just under the cap
+// starves the visible answer — with the agent's DefaultMaxOutputTokens
+// (16384) a 15360 budget leaves 1024 for text and tool arguments, tighter
+// than the 8192 floor that default was raised from (mid-JSON truncation of
+// large tool-call arguments). Half still satisfies
+// thinkingBudget < maxOutputTokens. A maxTokens too small for the 128-token
+// budget minimum falls back to dynamic thinking (nil config).
 func mapGeminiThinkingConfig(model, effort string, maxTokens *int) *genai.ThinkingConfig {
 	level := mapThinkingLevel(effort)
 	if level == "" {
@@ -547,8 +550,8 @@ func mapGeminiThinkingConfig(model, effort string, maxTokens *int) *genai.Thinki
 			budget = 24576
 		}
 		if maxTokens != nil {
-			if room := int32(*maxTokens) - 1024; budget > room {
-				budget = room
+			if half := int32(*maxTokens) / 2; budget > half {
+				budget = half
 			}
 			if budget < 128 {
 				return nil
