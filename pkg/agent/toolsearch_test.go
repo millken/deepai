@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/millken/deepai/pkg/models"
+	"github.com/millken/deepai/pkg/runcode"
 	"github.com/millken/deepai/pkg/tools"
 )
 
@@ -79,6 +80,37 @@ func TestToolSearch_OffLeavesRegistryWhole(t *testing.T) {
 	}
 	if a.BuildSystemPrompt() != "" && strings.Contains(a.BuildSystemPrompt(), "Tool loading") {
 		t.Fatal("tool-search prompt must be gated on the tool")
+	}
+}
+
+// TestToolSearch_RunCodeRidesCoreSet pins the #70 review memo: run_code is an
+// orchestration optimisation the system prompt never mentions, so no model
+// would think to tool_search for it — it must ride the core set whenever it
+// is registered. When its switch is off, RestrictTo skips the name at zero
+// cost and tool_search never surfaces it.
+func TestToolSearch_RunCodeRidesCoreSet(t *testing.T) {
+	base := tsRegistry(
+		tsStubTool("bash", "sh", "builtin"),
+		tsStubTool("web_search", "search the web", "builtin", "web"),
+		runcode.RunCodeTool(),
+	)
+	a := New(AgentConfig{LLMProvider: &captureProvider{}, Tools: base, Model: "m", ToolSearch: true})
+	if a.tools.Get("run_code") == nil {
+		t.Fatalf("registered run_code must ride the core set: %v", tsNames(a.tools))
+	}
+	if a.allTools.Get("run_code") == nil {
+		t.Fatal("allTools must keep run_code")
+	}
+	// Already loaded, so tool_search must treat it as a non-candidate.
+	res := a.runOneTool(context.Background(), "s", models.ToolCall{ID: "1", Name: "tool_search", Arguments: map[string]any{"query": "run_code"}})
+	if !strings.Contains(res.Content, "No unloaded tool matched") {
+		t.Fatalf("core-set run_code must not be re-searchable: %q", res.Content)
+	}
+
+	off := tsRegistry(tsStubTool("bash", "sh", "builtin"), tsStubTool("web_search", "search the web", "builtin", "web"))
+	b := New(AgentConfig{LLMProvider: &captureProvider{}, Tools: off, Model: "m", ToolSearch: true})
+	if b.tools.Get("run_code") != nil || b.allTools.Get("run_code") != nil {
+		t.Fatalf("unregistered run_code must be skipped by RestrictTo: %v", tsNames(b.tools))
 	}
 }
 
