@@ -149,6 +149,9 @@ func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInter
 	if !nonInteractive && toolReg.Get("task") != nil && len(agentCatalog) > 0 {
 		sections = append(sections, renderDelegationPrompt(agentCatalog))
 	}
+	if toolReg.Get("tool_search") != nil {
+		sections = append(sections, toolSearchPrompt)
+	}
 
 	return sections
 }
@@ -225,6 +228,16 @@ const todoUsagePrompt = "Task planning: before starting a multi-step task (anyth
 	"When every item is finished, call it once more with every item marked done — do not clear the list to signal " +
 	"completion; a cleared list looks identical to a task that was never planned. Skip it for a quick single-step " +
 	"request."
+
+// toolSearchPrompt is the on-demand counterpart to the core tool set (docs/
+// TOOL_SEARCH_DESIGN.md): the model only sees core tools' schemas each turn,
+// so it must know the rest exist and how to surface them. Gated on the
+// tool_search tool being registered, so an agent without it (subagents, eval,
+// ToolSearch off) never carries a promise it cannot keep.
+const toolSearchPrompt = "Tool loading: only a core set of tools is loaded by default. " +
+	"If a task needs a tool that is not in your current tool list (e.g. web search, document editing, Figma, or any MCP tool), " +
+	"call tool_search with a short keyword first — matching tools are then loaded and callable on the next turn. " +
+	"Do not guess a tool's existence; search before reporting that something cannot be done."
 
 // dateNoteFormat is shared by buildTurnInjection and its tests: the
 // system-note-style date line appended to every turn injection, mirroring

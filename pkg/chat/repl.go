@@ -92,6 +92,9 @@ type ReplConfig struct {
 	// ToolOffloadBytes overrides the tool-result offload threshold. 0 keeps
 	// the default. Negative disables offload.
 	ToolOffloadBytes int
+	// ToolSearch narrows the main agent to a core tool set and loads the rest
+	// through tool_search (DEEPAI_TOOL_SEARCH, docs/TOOL_SEARCH_DESIGN.md).
+	ToolSearch bool
 
 	// ReviewAfterEdit enables the adversarial post-edit review gate
 	// (docs/ADVERSARIAL_REVIEW_DESIGN.md). Default off — the gate blocks the
@@ -1712,6 +1715,7 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		Session:           r.carry,
 		KeepFullTurns:     r.cfg.KeepFullTurns,
 		OffloadBytes:      r.cfg.ToolOffloadBytes,
+		ToolSearch:        r.cfg.ToolSearch,
 		Summarizer:        r.sessionSummarizer(),
 	}
 

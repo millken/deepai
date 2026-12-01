@@ -169,6 +169,13 @@ type AgentConfig struct {
 	// prompt injection (sub-agents don't orchestrate).
 	NonInteractive bool
 
+	// ToolSearch narrows the agent to a core tool set and registers tool_search
+	// so the model loads the rest on demand instead of carrying every schema
+	// in every request (docs/TOOL_SEARCH_DESIGN.md). Only the CLI main agent
+	// sets it: subagent and eval tool sets are already small, and a searched-
+	// in tool must not bypass selectSubagentTools' no-match refusal.
+	ToolSearch bool
+
 	// AgentCatalog lists the sub-agent types available via the task tool, used
 	// to render delegation guidance in the system prompt. Empty = no delegation
 	// prompt injected. Only meaningful for top-level (interactive) agents.

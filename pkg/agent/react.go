@@ -254,6 +254,12 @@ type Agent struct {
 	// session and is unchanged on disk. Rides the carried session when one
 	// exists so reads survive the per-turn Agent churn; otherwise per-Run.
 	readTracker *tools.ReadTracker
+
+	// allTools is the unrestricted registry a.tools was narrowed from when
+	// AgentConfig.ToolSearch is on: a.tools then holds only the core set plus
+	// whatever tool_search has loaded so far, while this keeps the full set
+	// tool_search searches. nil when ToolSearch is off (a.tools IS the set).
+	allTools *tools.Registry
 }
 
 func New(cfg AgentConfig) *Agent {
@@ -394,6 +400,13 @@ func New(cfg AgentConfig) *Agent {
 			a.enterPlanMode()
 		}
 	}
+	// After the plan-tools Clone above: narrowToCoreTools binds tool_search to
+	// the registry it returns, and that closure must capture a.tools itself —
+	// narrowing before the Clone would load every hit into an orphan copy.
+	if cfg.ToolSearch {
+		a.allTools = a.tools
+		a.tools = narrowToCoreTools(a.allTools)
+	}
 
 	return a
 }
@@ -514,6 +527,24 @@ func cloneRegistryWithPresentFileTool(base *tools.Registry, presentFiles *tools.
 	}
 	_ = cloned.Register(tools.PresentFileTool(presentFiles))
 	return cloned
+}
+
+	// the prompt never describes a tool the model cannot call this turn.
+	// enter_plan_mode is listed though it is registered only for interactive
+	// agents: RestrictTo keeps a name only if the base registry has it.
+	// run_code and task stay in allTools and load through tool_search.
+	var coreToolNames = []string{
+		"bash", "read_file", "edit_file", "write_file", "glob", "grep", "find", "list_dir",
+		"code_map", "recall_output", "ask_clarification", "present_file", "enter_plan_mode",
+	}
+
+// narrowToCoreTools returns a fresh registry holding only coreToolNames from
+// base plus tool_search bound to (base, the new registry). base itself is
+// untouched — the REPL shares it across turns.
+func narrowToCoreTools(base *tools.Registry) *tools.Registry {
+	loaded := base.RestrictTo(coreToolNames)
+	_ = loaded.Register(builtin.ToolSearchTool(base, loaded))
+	return loaded
 }
 
 func (a *Agent) Events() <-chan AgentEvent {
