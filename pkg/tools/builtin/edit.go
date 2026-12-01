@@ -77,30 +77,6 @@ func EditFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("new_string is required (pass an empty string to delete the range)")
 	}
 
-	// Mode dispatch runs before the old_string checks: in hash modes
-	// old_string is not needed (and ignored if sent), as is replace_all —
-	// a hash range means "this one place".
-	startHashArg, _ := args["start_hash"].(string)
-	endHashArg, _ := args["end_hash"].(string)
-	afterHashArg, _ := args["after_hash"].(string)
-	hasStart := strings.TrimSpace(startHashArg) != ""
-	hasAfter := strings.TrimSpace(afterHashArg) != ""
-	if hasAfter && hasStart {
-		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("after_hash and start_hash are mutually exclusive; use start_hash/end_hash to replace a range, after_hash to insert after a line")
-	}
-	if hasAfter {
-		if newStr == "" {
-			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("new_string must not be empty when inserting with after_hash")
-		}
-		return editByInsertAfter(ctx, call, path, displayPath, afterHashArg, newStr)
-	}
-	if hasStart {
-		return editByHashRange(ctx, call, path, displayPath, startHashArg, endHashArg, newStr)
-	}
-	if strings.TrimSpace(endHashArg) != "" {
-		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("end_hash without start_hash; set start_hash (copy the N:hhhhhh prefix)")
-	}
-
 	oldStr, _ := args["old_string"].(string)
 	if oldStr == "" {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("old_string is required")
@@ -375,9 +351,6 @@ func splitLineNumberPrefix(line string) (num int, rest string, ok bool) {
 	if i == start || i >= len(line) {
 		return 0, "", false
 	}
-	if line[i] == ':' && i+7 < len(line) && isSixHex(line[i+1:i+7]) && line[i+7] == '\t' {
-		return num, line[i+8:], true
-	}
 	if line[i] != '\t' {
 		return 0, "", false
 	}
@@ -468,28 +441,22 @@ func locateOldString(content, oldStr, newStr, scope string) (from, to int, body,
 
 	if hint := nearestMissHint(content, oldStr); hint != "" {
 		return 0, 0, "", "", fmt.Errorf(
-			"old_string not found in %s. %s Re-read that range with read_file and copy the file's own text — or copy the N:hhhhhh prefixes into start_hash/end_hash instead",
+			"old_string not found in %s. %s Re-read that range with read_file and copy the file's own text",
 			scope, hint,
 		)
 	}
 	return 0, 0, "", "", oldStringNotFoundErr(scope, oldStr)
 }
 
-// oldStringNotFoundErr is the shared no-near-miss fallback for old_string
-// mode and edits[] hunks. It must tell two misses apart: a transcript pasted
-// back with its line-number prefixes still on, and text nothing in the file
-// resembles — retyped from memory or never written. One shared message sent
-// the model down the wrong fix for the second kind (observed in session
-// history: it kept resending text that was never in the file).
 func oldStringNotFoundErr(scope, oldStr string) error {
 	if looksLineNumbered(oldStr) {
 		return fmt.Errorf(
-			"old_string not found in %s; send the file's own text (drop the line-number prefix that read_file adds (\"12:a3f2b1<TAB>\") or grep adds (\"file.go:12:a3f2b1: \"), and use real newlines and tabs), or copy that prefix into start_hash/end_hash instead",
+			"old_string not found in %s; send the file's own text (drop the line-number prefix that read_file adds (\"12<TAB>\") or grep adds (\"file.go:12: \"), and use real newlines and tabs)",
 			scope,
 		)
 	}
 	return fmt.Errorf(
-		"old_string not found in %s and no line in the file resembles it — the text may never have been written, or it changed since your last read. Re-read with read_file and edit from what is actually there — or copy the N:hhhhhh prefixes into start_hash/end_hash instead",
+		"old_string not found in %s and no line in the file resembles it — the text may never have been written, or it changed since your last read. Re-read with read_file and edit from what is actually there",
 		scope,
 	)
 }
@@ -679,40 +646,32 @@ func filePerm(path string, def os.FileMode) os.FileMode {
 func EditFileTool() models.Tool {
 	return models.Tool{
 		Name: "edit_file",
-		Description: "Replace text in a file. Hash mode (preferred after read_file or grep): copy the whole N:hhhhhh prefix of the first and last line of the range into start_hash/end_hash and send only new_string — do not restate the old text; the inclusive line range is replaced (empty new_string deletes it). " +
-			"after_hash inserts new_string after that line instead (cannot insert before line 1). " +
-			"edits applies several hunks in one call against the same read: an array of {start_hash, end_hash, new_string}, {after_hash, new_string} or {old_string, new_string} (mixable — prefer hash hunks after read_file; old_string only for raw spans); hunks must not overlap, and the call is atomic — any bad hunk means nothing is written. " +
-			"old_string mode (when you have no hashes — raw spans): old_string must be the file's own exact text and uniquely match (use replace_all for multiple matches); strip the line-number prefix that read_file's numbered output adds before matching (grep's file:line:hash: prefix is not stripped). " +
-			"Optional start_line/end_line (1-based, inclusive) scope an old_string search to that line window, so a short old_string that repeats elsewhere still resolves uniquely without replace_all — prefer this over padding old_string with context. " +
+		Description: "Replace text in a file. old_string must be the file's own exact text and uniquely match (use replace_all for multiple matches); strip the line-number prefix that read_file adds. " +
+			"Optional start_line/end_line (1-based, inclusive) scope an old_string search to that line window, so a short old_string that repeats elsewhere still resolves uniquely without replace_all. " +
+			"edits applies several non-overlapping {old_string, new_string} hunks atomically against the same read — any bad hunk means nothing is written. " +
 			"old_string falls back to whitespace-tolerant matching (tab vs space, CRLF vs LF, collapsed runs) when literal match fails. " +
-			"All modes fail safely on missing or ambiguous targets; a file not previously read in this session (or changed on disk since your last read) is rejected — read it with read_file first; on any failure, re-read the file with read_file and copy hashes or text from its output.",
+			"A file not previously read in this session (or changed on disk since your last read) is rejected — read it with read_file first.",
 		Groups: []string{"builtin", "file_ops"},
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"path":       map[string]any{"type": "string", "description": "File path to edit"},
-				"start_hash": map[string]any{"type": "string", "description": "Hash mode: first line of the range — copy the whole N:hhhhhh prefix from read_file or grep"},
-				"end_hash":   map[string]any{"type": "string", "description": "Hash mode: last line of the range (defaults to start_hash for a single line)"},
-				"after_hash": map[string]any{"type": "string", "description": "Insert mode: N:hhhhhh prefix of the line to insert new_string after"},
+				"path": map[string]any{"type": "string", "description": "File path to edit"},
 				"edits": map[string]any{
 					"type":        "array",
-					"description": "Multi-hunk mode: non-overlapping hunks applied atomically against the same read. Each hunk locates its target by start_hash/end_hash (replace a line range, preferred — copy the N:hhhhhh prefix from your read), after_hash (insert) or old_string (exact text, must be unique; only when you have no hashes); new_string is always required",
+					"description": "Multi-hunk mode: non-overlapping {old_string, new_string} hunks applied atomically against the same read",
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"start_hash": map[string]any{"type": "string"},
-							"end_hash":   map[string]any{"type": "string"},
-							"after_hash": map[string]any{"type": "string"},
-							"old_string": map[string]any{"type": "string", "description": "Exact text to replace in this hunk, when you have no hashes; must match uniquely"},
+							"old_string": map[string]any{"type": "string", "description": "Exact text to replace in this hunk; must match uniquely"},
 							"new_string": map[string]any{"type": "string"},
 						},
 					},
 				},
-				"old_string":  map[string]any{"type": "string", "description": "Exact text to find (must be unique unless replace_all is set); not needed in hash modes"},
-				"new_string":  map[string]any{"type": "string", "description": "Replacement text (empty string deletes the hash range)"},
-				"replace_all": map[string]any{"type": "boolean", "description": "old_string mode: replace all occurrences instead of requiring a unique match (confined to start_line/end_line when set)"},
-				"start_line":  map[string]any{"type": "number", "description": "old_string mode: 1-based inclusive first line to search; restricts matching to this window"},
-				"end_line":    map[string]any{"type": "number", "description": "old_string mode: 1-based inclusive last line to search; pairs with start_line (defaults to EOF)"},
+				"old_string":  map[string]any{"type": "string", "description": "Exact text to find (must be unique unless replace_all is set)"},
+				"new_string":  map[string]any{"type": "string", "description": "Replacement text (empty string deletes old_string)"},
+				"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences instead of requiring a unique match (confined to start_line/end_line when set)"},
+				"start_line":  map[string]any{"type": "number", "description": "1-based inclusive first line to search; restricts matching to this window"},
+				"end_line":    map[string]any{"type": "number", "description": "1-based inclusive last line to search; pairs with start_line (defaults to EOF)"},
 			},
 			"required": []any{"path"},
 		},

@@ -337,7 +337,7 @@ func TestRegistryHostReturnContract(t *testing.T) {
 			t.Fatal("no matches")
 		}
 		first, _ := matches[0].(map[string]any)
-		for _, k := range []string{"file", "line", "content", "hash"} {
+		for _, k := range []string{"file", "line", "content"} {
 			if _, ok := first[k]; !ok {
 				t.Fatalf("match missing %q: %v", k, first)
 			}
@@ -356,7 +356,7 @@ func TestRegistryHostReturnContract(t *testing.T) {
 			t.Fatalf("data=%#v, want non-empty array", res.Data)
 		}
 	})
-	t.Run("read_file text data is null, hashes in text", func(t *testing.T) {
+	t.Run("read_file text data is null, line numbers in text", func(t *testing.T) {
 		res := host.Call(context.Background(), "read_file", map[string]any{"path": filepath.Join(dir, "a.txt")})
 		if res.Err != "" {
 			t.Fatalf("reject: %s", res.Err)
@@ -364,8 +364,8 @@ func TestRegistryHostReturnContract(t *testing.T) {
 		if res.Data != nil {
 			t.Fatalf("data=%#v, want nil for a text read", res.Data)
 		}
-		if !hasHashlinePrefix(res.Text) {
-			t.Fatalf("text lacks N:hhhhhh prefixes: %q", res.Text)
+		if !strings.HasPrefix(res.Text, "1\t") {
+			t.Fatalf("text lacks line-number prefixes: %q", res.Text)
 		}
 	})
 	t.Run("edit before read rejects with the gate message", func(t *testing.T) {

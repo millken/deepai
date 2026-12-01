@@ -121,7 +121,7 @@ func ReadFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 		var b strings.Builder
 		width := numWidth(e)
 		for i, ln := range selected {
-			writeHashNumberedLine(&b, width, s+i, ln)
+			writeNumberedLine(&b, width, s+i, ln)
 		}
 		stampTrackedFile(ctx, path, gateBytes)
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: b.String()}, nil
@@ -164,7 +164,7 @@ func ReadFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 		width := numWidth(len(lines))
 		var b strings.Builder
 		for i, ln := range lines {
-			writeHashNumberedLine(&b, width, i+1, ln)
+			writeNumberedLine(&b, width, i+1, ln)
 		}
 		stampTrackedFile(ctx, path, gateBytes)
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: b.String()}, nil
@@ -281,19 +281,56 @@ func stampTrackedFileFresh(ctx context.Context, path string) {
 
 func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, error) {
 	args := call.Arguments
-	pattern, ok := args["pattern"].(string)
-	if !ok || strings.TrimSpace(pattern) == "" {
-		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("pattern is required")
+	pattern, _ := args["pattern"].(string)
+	root, _ := args["root"].(string)
+	if strings.TrimSpace(root) == "" {
+		if p, ok := args["path"].(string); ok && strings.TrimSpace(p) != "" {
+			root = p
+		}
+	}
+	if strings.TrimSpace(pattern) == "" {
+		if strings.TrimSpace(root) == "" {
+			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("pattern or root is required")
+		}
+		pattern = "*"
 	}
 	pattern = resolveReadablePath(ctx, pattern)
-	if root, ok := args["root"].(string); ok && strings.TrimSpace(root) != "" {
+	if strings.TrimSpace(root) != "" {
 		root = resolveReadablePath(ctx, root)
 		if !filepath.IsAbs(pattern) {
 			pattern = filepath.Join(root, pattern)
 		}
 	}
 
-	matches, err := filepath.Glob(pattern)
+	var matches []string
+	var err error
+	if strings.Contains(pattern, "**") {
+		baseRoot := root
+		if baseRoot == "" {
+			baseRoot = "."
+		}
+		suffix := strings.TrimPrefix(strings.TrimPrefix(pattern, baseRoot), string(filepath.Separator))
+		suffix = strings.TrimPrefix(suffix, "**/")
+		err = filepath.WalkDir(baseRoot, func(p string, d os.DirEntry, werr error) error {
+			if werr != nil {
+				return nil
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if p != baseRoot && (name == ".git" || name == "node_modules" || name == "vendor") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			ok, merr := filepath.Match(suffix, filepath.Base(p))
+			if merr == nil && ok {
+				matches = append(matches, p)
+			}
+			return nil
+		})
+	} else {
+		matches, err = filepath.Glob(pattern)
+	}
 	if err != nil {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("glob failed: %w", err)
 	}
@@ -308,16 +345,16 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 func GlobTool() models.Tool {
 	return models.Tool{
 		Name:         "glob",
-		Description:  "List files matching a glob pattern (e.g. *.go).",
+		Description:  "List directory entries or find files matching a glob pattern (e.g. '*.go', '**/*.go'). Omit pattern with root/path to list a directory.",
 		Groups:       []string{"builtin", "file_ops"},
 		ParallelSafe: true,
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "Glob pattern (e.g. *.go)"},
-				"root":    map[string]any{"type": "string", "description": "Root directory for relative patterns"},
+				"pattern": map[string]any{"type": "string", "description": "Glob pattern (e.g. '*.go', '**/*.go'; defaults to '*' when root/path is given)"},
+				"root":    map[string]any{"type": "string", "description": "Root directory for relative patterns or directory listing"},
+				"path":    map[string]any{"type": "string", "description": "Alias of root"},
 			},
-			"required": []any{"pattern"},
 		},
 		Handler: GlobHandler,
 	}
@@ -326,7 +363,7 @@ func GlobTool() models.Tool {
 func ReadFileTool() models.Tool {
 	return models.Tool{
 		Name:         "read_file",
-		Description:  "Read a file's contents. Optional start_line/end_line (1-based, inclusive) restrict to a range; numbered output prefixes each line with N:hhhhhh and a TAB (on by default) — copy that whole prefix into edit_file's start_hash/end_hash to edit without restating the text, or pass line_numbers=false to get raw text for edit_file's old_string. Very large files return a structural outline (head + symbol signatures with line numbers + tail); pass full=true or a start_line/end_line range to get exact content.",
+		Description:  "Read a file's contents. Optional start_line/end_line (1-based, inclusive) restrict to a range; numbered output prefixes each line with its 1-based line number and a TAB (on by default; pass line_numbers=false for raw text). Very large files return a structural outline (head + symbol signatures with line numbers + tail); pass full=true or a start_line/end_line range to get exact content.",
 		Groups:       []string{"builtin", "file_ops"},
 		ParallelSafe: true,
 		InputSchema: map[string]any{
@@ -337,7 +374,7 @@ func ReadFileTool() models.Tool {
 				"filePath":     map[string]any{"type": "string", "description": "Alias of path (deprecated)"},
 				"start_line":   map[string]any{"type": "number", "description": "1-based inclusive start line; enables line-range mode"},
 				"end_line":     map[string]any{"type": "number", "description": "1-based inclusive end line; pairs with start_line"},
-				"line_numbers": map[string]any{"type": "boolean", "description": "Prefix each line with its N:hhhhhh line-number:content-hash and a TAB (on by default; pass false for raw text to reuse in edit_file's old_string)"},
+				"line_numbers": map[string]any{"type": "boolean", "description": "Prefix each line with its 1-based line number and a TAB (on by default; pass false for raw text)"},
 				"limit":        map[string]any{"type": "number", "description": "Maximum bytes to read (ignored when range is set)"},
 				"full":         map[string]any{"type": "boolean", "description": "Force full content for large files instead of the structural outline"},
 			},
@@ -370,10 +407,8 @@ func FileTools() []models.Tool {
 		ReadFileTool(),
 		WriteFileTool(),
 		EditFileTool(),
-		ListDirTool(),
 		GlobTool(),
 		GrepTool(),
-		FindTool(),
 		CodeMapTool(),
 	}
 }

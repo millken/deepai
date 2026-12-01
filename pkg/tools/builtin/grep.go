@@ -16,10 +16,6 @@ type grepMatch struct {
 	File    string `json:"file"`
 	Line    int    `json:"line"`
 	Content string `json:"content"`
-	// Hash is the hashline content hash of the line (HASHLINE_EDIT_DESIGN
-	// §17.1): rendered as file:line:hash: content so the line:hash pair can be
-	// copied straight into edit_file's start_hash/end_hash without a read.
-	Hash string `json:"hash"`
 }
 
 func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, error) {
@@ -142,7 +138,7 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		})
 	} else {
 		for _, m := range displayMatches {
-			fmt.Fprintf(&b, "%s:%d:%s: %s\n", m.File, m.Line, m.Hash, m.Content)
+			fmt.Fprintf(&b, "%s:%d: %s\n", m.File, m.Line, m.Content)
 		}
 	}
 
@@ -249,7 +245,6 @@ func searchFile(path string, re *regexp.Regexp, limit int) ([]grepMatch, error) 
 				File:    path,
 				Line:    i + 1,
 				Content: line,
-				Hash:    lineHash(line),
 			})
 			if len(matches) >= limit {
 				break
@@ -285,11 +280,8 @@ func renderMatchesWithContext(b *strings.Builder, matches []grepMatch, contextLi
 		}
 		lines, err := readFileLines(fr.path)
 		if err != nil {
-			// The file went unreadable between search and render; the match
-			// still carries its content, so the fallback lines keep the same
-			// file:line:hash: format rather than degrading to a hashless one.
 			for _, m := range fr.matches {
-				fmt.Fprintf(b, "%s:%d:%s: %s\n", m.File, m.Line, m.Hash, m.Content)
+				fmt.Fprintf(b, "%s:%d: %s\n", m.File, m.Line, m.Content)
 			}
 			continue
 		}
@@ -316,9 +308,7 @@ func renderMatchesWithContext(b *strings.Builder, matches []grepMatch, contextLi
 			if displayPath != nil {
 				shownPath = displayPath(fr.path)
 			}
-			// Context lines carry hashes too (Q11): match ± context is a
-			// ready-made start/end anchor pair for a range edit with no read.
-			fmt.Fprintf(b, "%s:%d:%s: %s\n", shownPath, ln, lineHash(lines[ln-1]), lines[ln-1])
+			fmt.Fprintf(b, "%s:%d: %s\n", shownPath, ln, lines[ln-1])
 			prev = ln
 		}
 	}
@@ -334,7 +324,6 @@ func displayGrepMatches(ctx context.Context, matches []grepMatch) []grepMatch {
 			File:    displayVirtualPath(ctx, match.File),
 			Line:    match.Line,
 			Content: match.Content,
-			Hash:    match.Hash,
 		}
 	}
 	return out
@@ -415,7 +404,7 @@ func isBinaryExt(ext string) bool {
 func GrepTool() models.Tool {
 	return models.Tool{
 		Name:         "grep",
-		Description:  "Search file contents by regex pattern. Returns file:line:hash: content entries — copy the line:hash pair into edit_file's start_hash/end_hash to edit without reading first. Skips binary files and hidden directories (.git, node_modules, vendor).",
+		Description:  "Search file contents by regex pattern. Returns file:line: content entries. Skips binary files and hidden directories (.git, node_modules, vendor).",
 		Groups:       []string{"builtin", "file_ops"},
 		ParallelSafe: true,
 		InputSchema: map[string]any{

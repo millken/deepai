@@ -228,7 +228,7 @@ func TestEditFile_NotFoundGivesActionableError(t *testing.T) {
 func TestEditFile_NotFoundDistinguishesPastedPrefixFromUnwrittenText(t *testing.T) {
 	path := writeTestFile(t, "alpha\nbeta\n")
 
-	_, err := editCall(t, path, "2:6016e5\tgamma", "x", false)
+	_, err := editCall(t, path, "2\tgamma", "x", false)
 	if err == nil || !strings.Contains(err.Error(), "line-number prefix") {
 		t.Fatalf("pasted-prefix miss should point at the prefix: %v", err)
 	}

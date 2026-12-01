@@ -118,8 +118,8 @@ func TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor(t *testing.T) {
 		{
 			name:     "interactive_full_with_delegation",
 			build:    buildGoldenInteractiveWithDelegation,
-			wantLen:  5642,
-			wantHash: "0b9cde438aedbc81b007b7ebc140cccf6c25e3896710ad46530af491115871f1",
+			wantLen:  5206,
+			wantHash: "e070f6469c0deb87afeb2ec66526e49a24e4b28314fa055f1db990df28815875",
 		},
 		{
 			name:     "nonInteractive_bash_only",
@@ -130,8 +130,8 @@ func TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor(t *testing.T) {
 		{
 			name:     "all_gates_on",
 			build:    buildGoldenAllGatesOn,
-			wantLen:  6414,
-			wantHash: "e9a9fe59ef73a40337d584f5091e824ea506a24ff58bc0bf208cd641cfb39dbc",
+			wantLen:  5978,
+			wantHash: "10b9b00a96c0c77aa5f6a834f0701ad4dfb744be04d7d62fdb294a0022075a1d",
 		},
 	}
 	for _, c := range cases {

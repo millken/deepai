@@ -58,10 +58,8 @@ func TestT3_DescriptionsStillFunctional(t *testing.T) {
 		"read_file":  "Read",
 		"write_file": "Write",
 		"edit_file":  "Replace",
-		"list_dir":   "directory",
 		"glob":       "glob",
 		"grep":       "regex",
-		"find":       "find",
 		"code_map":   "structure",
 	}
 	byName := map[string]string{}

@@ -151,24 +151,6 @@ func TestReadFile_LimitZeroStillOutlines(t *testing.T) {
 	}
 }
 
-func TestListDir_DoesNotFoldAmbiguousNames(t *testing.T) {
-	// build/dist/target often hold hand-written sources; folding them hides real
-	// work. Only unambiguous dependency/VCS/cache dirs fold.
-	root := t.TempDir()
-	for _, d := range []string{"build", "dist", "target"} {
-		os.MkdirAll(filepath.Join(root, d), 0755)
-	}
-	res, err := ListDirHandler(context.Background(), models.ToolCall{
-		ID: "ls", Name: "list_dir", Arguments: map[string]any{"path": root},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if strings.Contains(res.Content, "omitted") {
-		t.Errorf("build/dist/target must not be folded, got: %s", res.Content)
-	}
-}
-
 func TestGrep_DefaultCapIs50(t *testing.T) {
 	files := map[string]string{}
 	for i := 0; i < 60; i++ {
@@ -183,76 +165,5 @@ func TestGrep_DefaultCapIs50(t *testing.T) {
 	}
 	if !contains(res.Content, "results capped at 50") {
 		t.Errorf("grep default cap should be 50, got tail: %s", res.Content[len(res.Content)-80:])
-	}
-}
-
-func TestFind_DefaultCapIs50(t *testing.T) {
-	files := map[string]string{}
-	for i := 0; i < 60; i++ {
-		files[fmt.Sprintf("f%02d.go", i)] = "x"
-	}
-	root := createTestTree(t, files)
-	res, err := FindHandler(context.Background(), models.ToolCall{
-		ID: "f", Name: "find", Arguments: map[string]any{"path": root, "name": "*.go"},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !contains(res.Content, "results capped at 50") {
-		t.Errorf("find default cap should be 50, got tail: %s", res.Content[len(res.Content)-80:])
-	}
-}
-
-func TestListDir_FoldsGeneratedDirs(t *testing.T) {
-	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, "vendor", "dep"), 0755)
-	os.WriteFile(filepath.Join(root, "vendor", "a.go"), []byte("x"), 0644)
-	os.MkdirAll(filepath.Join(root, "src"), 0755)
-	os.WriteFile(filepath.Join(root, "main.go"), []byte("package main"), 0644)
-
-	res, err := ListDirHandler(context.Background(), models.ToolCall{
-		ID: "ls", Name: "list_dir", Arguments: map[string]any{"path": root},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// vendor folded to a marker; normal entries untouched.
-	if !strings.Contains(res.Content, "[vendor/ (") || !strings.Contains(res.Content, "omitted") {
-		t.Errorf("vendor should be folded, got: %s", res.Content)
-	}
-	if !strings.Contains(res.Content, "expand_dirs=true") {
-		t.Errorf("fold marker should carry recovery hint, got: %s", res.Content)
-	}
-	if !strings.Contains(res.Content, "main.go") || !strings.Contains(res.Content, "src") {
-		t.Errorf("non-folded entries should still appear, got: %s", res.Content)
-	}
-	// Structured data must stay complete (vendor present).
-	entries, _ := res.Data["entries"].([]dirEntry)
-	foundVendor := false
-	for _, e := range entries {
-		if e.Name == "vendor" {
-			foundVendor = true
-		}
-	}
-	if !foundVendor {
-		t.Errorf("Data[entries] must remain complete including vendor, got: %+v", entries)
-	}
-}
-
-func TestListDir_ExpandDirsShowsThem(t *testing.T) {
-	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, "node_modules"), 0755)
-
-	res, err := ListDirHandler(context.Background(), models.ToolCall{
-		ID: "ls", Name: "list_dir", Arguments: map[string]any{"path": root, "expand_dirs": true},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if strings.Contains(res.Content, "omitted") {
-		t.Errorf("expand_dirs=true should not fold, got: %s", res.Content)
-	}
-	if !strings.Contains(res.Content, "node_modules") {
-		t.Errorf("expand_dirs=true should show node_modules normally, got: %s", res.Content)
 	}
 }
