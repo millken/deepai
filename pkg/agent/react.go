@@ -537,13 +537,16 @@ func cloneRegistryWithPresentFileTool(base *tools.Registry, presentFiles *tools.
 // unconditional skill catalog, delegation), so the prompt never describes a
 // tool the model cannot call this turn, and no mid-Run tool_search load can
 // rewrite BuildSystemPrompt and break the per-Run prefix cache. Names absent
-// from the base registry (skill/task/enter_plan_mode are registered
-// conditionally) are skipped by RestrictTo. Only run_code, behind its own
-// switch, is left for tool_search.
+// from the base registry (skill/task/enter_plan_mode/run_code are registered
+// conditionally) are skipped by RestrictTo, so listing them costs nothing
+// where they are not registered. run_code is listed rather than left to
+// tool_search because nothing motivates a model to search for it: the system
+// prompt never mentions it and RunCodeDescription is its only discoverability
+// path — an orchestration optimisation, not a missing capability.
 var coreToolNames = []string{
 	"bash", "read_file", "edit_file", "write_file", "glob", "grep", "find", "list_dir",
 	"code_map", "recall_output", "ask_clarification", "present_file", "enter_plan_mode",
-	"todo_write", "skill", "task",
+	"todo_write", "skill", "task", "run_code",
 }
 
 // narrowToCoreTools returns a fresh registry holding only coreToolNames from
