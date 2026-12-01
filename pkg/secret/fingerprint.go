@@ -3,8 +3,6 @@ package secret
 import (
 	"sort"
 	"strings"
-
-	"github.com/jaypipes/ghw"
 )
 
 // Mode identifies which tier of binding material a sealed value was created
@@ -166,28 +164,10 @@ type diskInfo struct {
 	Removable bool
 }
 
-// listDisks enumerates block devices. Replaced in tests so the fingerprint
-// logic can be exercised without real hardware.
-var listDisks = ghwListDisks
-
-// ghwListDisks reads block devices through ghw, which handles the platform
-// differences itself: sysfs/udev on Linux, ioreg on macOS, WMI on Windows.
-// None of those paths need root or admin. Only Block() is called, so ghw's
-// ethtool shellout (a network-subsystem path) never runs.
-func ghwListDisks() []diskInfo {
-	info, err := ghw.Block()
-	if err != nil {
-		return nil
-	}
-	out := make([]diskInfo, 0, len(info.Disks))
-	for _, d := range info.Disks {
-		if d == nil {
-			continue
-		}
-		out = append(out, diskInfo{Serial: d.SerialNumber, Removable: d.IsRemovable})
-	}
-	return out
-}
+// listDisks enumerates block devices. Defaults to nil (relying on the native
+// OS machine ID tier in machineid_*.go without pulling in heavy hardware
+// enumeration dependencies); replaced in tests.
+var listDisks = func() []diskInfo { return nil }
 
 // diskSources returns one binding source per fixed disk with a usable
 // serial number, sorted so wrap order is stable across runs.
