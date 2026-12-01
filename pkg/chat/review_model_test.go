@@ -26,20 +26,6 @@ func TestReviewModel_PassedToTheImplementationReviewer(t *testing.T) {
 	}
 }
 
-func TestReviewModel_PassedToTheDesignReviewer(t *testing.T) {
-	fake := &fakeTaskTool{content: designPassJSON()}
-	r, _, _ := newDesignRepl(t, fake, []string{"# plan"})
-	r.cfg.ReviewModel = "reviewer-alias"
-	m, _ := createMission(r.cfg.WorkDir, "brief")
-	r.mission = m
-
-	r.runDesignPhase(context.Background())
-
-	if got := fake.args["model"]; got != "reviewer-alias" {
-		t.Fatalf("task model = %v, want the configured reviewer alias", got)
-	}
-}
-
 // Unset is the default and must stay invisible: no model argument at all, so
 // the agent-type profile's own model: (and then the main model) still decide,
 // exactly as before this knob existed.
@@ -115,21 +101,6 @@ func TestReviewStatus_ReportsTheReviewerModel(t *testing.T) {
 	r.handleReviewCommand(context.Background(), "status")
 	if !strings.Contains(ui.lastInfo(), "reviewer-alias") {
 		t.Errorf("status = %q, want the reviewer model named", ui.lastInfo())
-	}
-}
-
-// The mission's own status line reports it too: a mission spends two kinds of
-// reviewer, and whether they are the implementer's own model is exactly the
-// thing a reader of that output wants to know.
-func TestMissionStatus_ReportsTheReviewerModel(t *testing.T) {
-	dir := t.TempDir()
-	r, _ := newMissionRepl(t, dir)
-	r.cfg.ReviewModel = "reviewer-alias"
-	m, _ := createMission(dir, "b")
-	r.mission = m
-
-	if got := r.missionStatusText(); !strings.Contains(got, "reviewer-alias") {
-		t.Fatalf("/mission status = %q, want the reviewer model named", got)
 	}
 }
 

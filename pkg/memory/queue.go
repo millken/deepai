@@ -357,20 +357,6 @@ func (q *UpdateQueue) execute(ctx context.Context, job updateJob) {
 		if err := q.svc.UpdateWith(ctx, job.sessionID, job.messages, job.ext); err != nil {
 			q.svc.logger.Warn("async preference update failed", "session", job.sessionID, "err", err)
 		}
-
-	case jobRefine:
-		// One timeout budget covers BOTH the gate call and the extraction it
-		// gates. Shrinking it starves the extraction after the gate is paid for.
-		ctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		ctx = withCapturedFlushVersion(ctx, job)
-		q.svc.runRefineGateJob(ctx, job)
-
-	case jobRefineApproved:
-		ctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		ctx = withCapturedFlushVersion(ctx, job)
-		q.svc.runRefineApprovedJob(ctx, job)
 	}
 }
 

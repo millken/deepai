@@ -629,18 +629,6 @@ func (r *ChatRepl) dispatchReview(parentCtx context.Context, initialRequest stri
 	// list, which is where a deletion belongs anyway; they just cannot be
 	// attached as content.
 	contextFiles := readableFiles(scope)
-	// Inside a mission the review's anchor is the CHARTER, not the latest
-	// thing anyone said (§5.3/D1): brief + acceptance + scope + the locked
-	// plan. That is also what makes rule 3a in the correctness reviewer'"'"'s
-	// prompt active — it opens the fault_layer="design" door only when a
-	// locked charter is actually present in the message, so a plain /review
-	// is unaffected.
-	var charter *Charter
-	var lockedPlan string
-	if r.mission != nil && r.mission.state.Phase == missionPhaseImplement {
-		charter = r.mission.charter
-		lockedPlan = r.mission.lockedPlan()
-	}
 	// Degradation rung (b): when the full-text bundle would blow the
 	// subagent context cap (a hard task failure, not a truncation), drop
 	// context_files and let the read-only reviewer pull what it needs.
@@ -653,8 +641,6 @@ func (r *ChatRepl) dispatchReview(parentCtx context.Context, initialRequest stri
 		scope:          relToWorkDir(r.cfg.WorkDir, scope),
 		bundled:        contextFiles != nil,
 		prev:           prev,
-		charter:        charter,
-		lockedPlan:     lockedPlan,
 	}, contextFiles, snap)
 }
 
@@ -869,37 +855,17 @@ type reviewPromptInput struct {
 	bundled bool
 	// prev is the previous round's failing verdict; nil on a first review.
 	prev *agent.ReviewResult
-	// charter/lockedPlan are set only for a mission's implementation review.
-	// They replace "whatever the user last said" with the thing the change
-	// is actually contracted to do, and they are what activates the
-	// correctness reviewer's conditional rule 3a.
-	charter    *Charter
-	lockedPlan string
 	// maxToolCalls/timeout are the reviewer's real operating budget. Told to
 	// it explicitly: a reviewer that does not know it is on a clock browses
 	// until the clock kills it, which loses the entire review.
 	maxToolCalls int
 	timeout      time.Duration
-	// prNumber/prRound switch the prompt into PR mode: the diff came from
-	// `gh pr diff` (the change is already pushed), and the round line tells
-	// the reviewer where it sits in the PR loop's review→fix→re-review
-	// cycle. prNumber > 0 is the mode switch; prRound is 1-based.
-	prNumber int
-	prRound  int
-	// missionRound is the 1-based implementation review round inside a /mission
-	// (0 for ordinary /review or post-edit gate). Rounds >= 2 enter convergence
-	// mode so fix rounds close the loop instead of widening scope on minor nits.
+	// prNumber/prRound switch the prompt into PR mode if needed.
+	prNumber     int
+	prRound      int
 	missionRound int
-	// incremental marks a re-review reading only the delta since the prior
-	// review (PR commits since sinceSHA, or mission fix-round delta files) —
-	// the human second-reviewer's approach: verify previous findings against
-	// the delta and check the delta itself without re-reading untouched files.
-	incremental bool
-	sinceSHA    string
-	// externalComments are PR comments this loop did not post. Empty on a
-	// local review. Shown so a defect someone already named is in front of
-	// the reviewer before a pass can close the loop.
-	externalComments []prComment
+	incremental  bool
+	sinceSHA     string
 	// preflight holds deterministic build/vet/test results run by the host
 	// before invoking the LLM reviewer, so the reviewer does not waste tool
 	// calls or minutes re-running compilation and test suites.
@@ -937,12 +903,8 @@ func buildReviewPrompt(in reviewPromptInput) string {
 	} else {
 		b.WriteString("Adversarially review the code changes below.\n\n")
 	}
-	if in.charter != nil {
-		b.WriteString(renderCharterForReview(in.charter, in.lockedPlan))
-	} else {
-		b.WriteString("## Original task (verbatim user request)\n\n")
-		b.WriteString(in.initialRequest)
-	}
+	b.WriteString("## Original task (verbatim user request)\n\n")
+	b.WriteString(in.initialRequest)
 	// Full PR reviews only. Keep the scope anchored to the diff: only verify
 	// a claim gap when the PR description explicitly asserts a concrete file
 	// or behavior that is conspicuously absent from the diff — never sweep
@@ -969,9 +931,6 @@ func buildReviewPrompt(in reviewPromptInput) string {
 		b.WriteString("\n## Host pre-flight checks (already executed — do NOT re-run these commands)\n\n")
 		b.WriteString(in.preflight)
 		b.WriteString("\n")
-	}
-	if block := reviewCommentsBlock(in.externalComments); block != "" {
-		b.WriteString(block)
 	}
 	if in.prev != nil && len(in.prev.Issues) > 0 {
 		// A re-review's job is narrower than a first review: check the fixes.
@@ -1256,7 +1215,7 @@ func (r *ChatRepl) lastUserRequest() string {
 			if m.Role != models.RoleHuman {
 				continue
 			}
-			if strings.HasPrefix(m.Content, "[adversarial-review") || strings.HasPrefix(m.Content, missionMessagePrefix) {
+			if strings.HasPrefix(m.Content, "[adversarial-review") {
 				continue
 			}
 			if strings.TrimSpace(m.Content) != "" {
@@ -1350,45 +1309,6 @@ func relToWorkDir(workDir string, paths []string) []string {
 	}
 	return out
 }
-
-// renderCharterForReview is the review prompt's charter block. The
-// fault_layer sentence is repeated here on purpose (R1): the system prompt's
-// rule 3a states the exception, and this restates it right beside the
-// charter it applies to, because rule 3 immediately above it says in plain
-// language that anything outside the diff is out of scope — which is exactly
-// what "the plan chose the wrong interface" looks like.
-func renderCharterForReview(c *Charter, lockedPlan string) string {
-	var b strings.Builder
-	b.WriteString("## Locked charter (the stated task — this outranks anything else in the conversation)\n\n")
-	b.WriteString("### Original brief (verbatim user request)\n\n")
-	b.WriteString(strings.TrimSpace(c.Brief))
-	b.WriteString("\n\n### Acceptance criteria the change must satisfy\n\n")
-	for i, a := range c.Acceptance {
-		fmt.Fprintf(&b, "%d. %s\n", i+1, a)
-	}
-	b.WriteString("\n### In-scope files\n\n")
-	for _, f := range c.ScopeFiles {
-		b.WriteString("- " + f + "\n")
-	}
-	if plan := strings.TrimSpace(lockedPlan); plan != "" {
-		b.WriteString("\n### The plan being implemented\n\n")
-		if len(plan) > reviewCharterPlanCap {
-			b.WriteString(plan[:reviewCharterPlanCap])
-			b.WriteString("\n(plan truncated)\n")
-		} else {
-			b.WriteString(plan)
-			b.WriteString("\n")
-		}
-	}
-	b.WriteString("\nJudge the change against BOTH the brief and the plan. If the change faithfully implements the plan but the plan cannot satisfy the brief — wrong interface, a file that must change but is not in scope, an acceptance criterion that cannot hold in this codebase — report that with fault_layer=\"design\" and name the charter clause that cannot hold. That is in scope here, and it is the only way the plan itself can be corrected.\n")
-	return b.String()
-}
-
-// reviewCharterPlanCap bounds the locked plan inside the review prompt. The
-// plan is already capped at 64KiB by write_plan; this keeps the charter
-// block from crowding out the diff, which is what the reviewer is actually
-// there to read.
-const reviewCharterPlanCap = 24 << 10
 
 // validateReviewModel resolves the configured reviewer alias once, at
 // startup, and drops it if the registry does not know it.
