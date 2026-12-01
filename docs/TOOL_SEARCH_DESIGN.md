@@ -110,7 +110,7 @@ New(cfg):
 - **必须在 Clone 之后**：Clone 产生副本后 `a.tools` 与闭包里的 `loaded` 分离，搜索命中全部注册进孤儿对象。症状 `Loaded 1 of 1` 但 `a.tools.Get(...) == nil`。
 - **必须在 `enterPlanMode()` 之前**：`PlanMode: true` 构造（REPL `/plan`、跨轮延续、`/mission` 设计阶段）时，`enterPlanMode` 把 `a.fullTools = a.tools` 存为 fullTools、再按 `planToolNames` 收窄。若收窄在其后，`allTools` 只剩 10 个 plan 工具（`bash`/MCP 全丢），`write_plan`/`exit_plan_mode` 被 `coreToolNames` 裁掉，而 `exitPlanMode` 还原回**未收窄**全量。顺序正确时 fullTools 存的就是核心集，进出 plan mode 都在核心集语义上。`TestToolSearch_PlanModeStartKeepsPlanToolsAndCoreOnExit` 钉住。
 
-`enter_plan_mode`/`skill`/`task` 列入 `coreToolNames` 但按条件注册（交互式 / `skillReg.Count() > 0` / 主代理），`RestrictTo` 只保留 base 中**存在**的名字——未注册时自然为空，不需要手动补注册。
+`enter_plan_mode`/`skill`/`task`/`run_code` 列入 `coreToolNames` 但按条件注册（交互式 / `skillReg.Count() > 0` / 主代理 / `runCodeEnabled()`），`RestrictTo` 只保留 base 中**存在**的名字——未注册时自然为空，不需要手动补注册。
 
 ### 4.2 生命周期
 
@@ -124,7 +124,7 @@ New(cfg):
 ```
 bash read_file edit_file write_file glob grep find list_dir
 code_map recall_output ask_clarification present_file enter_plan_mode
-todo_write skill task
+todo_write skill task run_code
 ```
 
 选取标准：**system prompt 点名的 + 每轮几乎必用的**。`skill`/`todo_write`/`task` 三把编排工具是评审 #70 High-2 补进的——它们与 prompt 直接绑定：
@@ -230,10 +230,10 @@ todo_write skill task
 ## 修订记录
 
 
-- 2026-12-01 v2（PR #70 评审响应，6 条全修）：**High-1** 收窄必须在 `enterPlanMode()` 之前——`PlanMode: true` 构造会把 `write_plan`/`exit_plan_mode` 裁掉、`allTools` 困在只读集、退出还原成未收窄全量（§4.1，新增 `PlanModeStartKeepsPlanToolsAndCoreOnExit`）；**High-2** `skill`/`todo_write`/`task` 入核心集——三者与 prompt 直接绑定，纠偏 v1「task 按开关注册」的错误表述（§4.3）；**Medium-3** 已加载名随 `SessionCarry` 跨轮保留 + 加载时失效 token 锚点，v1「不跨 Run 持久」的设计被评审推翻（§4.2，新增 `LoadedNamesCarryAcrossRuns`）；**Low-4** `unicode.IsSpace` 切词、纯分隔符报错、零命中无 group 时省略尾巴；**Low-5** `config.yaml` `tool_search: true` 桥接；**Low-6** 缩进/注释截断/重复断言。
-
 - 2026-12-01 v5（#70 复审备忘落地）：**`run_code` 入核心集**，推翻 v2「刻意留给搜索路径」的设计。理由：run_code 是编排优化而非缺失能力，system prompt 零提及、`RunCodeDescription` 是唯一可发现性来源，模型没有动机 `tool_search("run_code")`——与 tool_search 叠加时调用率会掉零。按开关注册，`RestrictTo` 对未注册名自动跳过：默认关闭零成本，显式开启立即可见。新增 `RunCodeRidesCoreSet` 钉住两态。
 
 - 2026-12-01 v4（PR #71 评审响应，2 Medium + 1 Low 全修）：OR 语义的两处副作用被 #70 的 `SessionCarry.loadedTools` 持久化放大。**M1** 泛词/停用词假命中——`groupsContain` 跳过内部标签 `builtin`（`in`/`ui` 子串命中全部内置 +2）；`normalizeTerms` 去重、丢单字符与英文虚词（`parse a pdf` 的 `a` 子串命中每个 name +3）、多词时丢泛限定词 `mcp`（schema 示例 `"mcp github"` 无 GitHub 时给全部 MCP 工具 +2，灌满 8 槽永久进 carry；单搜 `mcp` 保留枚举）。**M2** 1 分尾噪凑满上限——`trimTailNoise`：最高分 ≥4 时丢 `score×2 < max` 的 description 擦边项，单词查询（max ≤3）保留兜底；c2 实测 `"web search"` 15 命中加载前 8 → 只加载 ≥3 分的 4 个。**L3** 设计稿 §9 `ZeroHitWithoutGroupsOmitsHint` 行被误覆盖已恢复；`TabAndNewlineSplitTerms` 改用 `"docx\tfigma\nweb"` 真正验证切词（OR 下原用例只靠首词即可通过）。新增 5 用例钉住。
 - 2026-12-01 v3（Phase 2 实测纠偏）：**匹配语义 AND → OR**。4 case × 2 臂实测：输入 token −54.9%（判据 ≥25% 大胜）、完成率 4/4、但 6 次 tool_search 调用 **3 次零命中**——全是多词查询，`"web fetch search navigate url"` 这类天然表达在 AND 下必然撞墙。v1「宁可零命中让模型细化」的假设被实测推翻。§3 输入行与 §9 测试表同步。
+- 2026-12-01 v2（PR #70 评审响应，6 条全修）：**High-1** 收窄必须在 `enterPlanMode()` 之前——`PlanMode: true` 构造会把 `write_plan`/`exit_plan_mode` 裁掉、`allTools` 困在只读集、退出还原成未收窄全量（§4.1，新增 `PlanModeStartKeepsPlanToolsAndCoreOnExit`）；**High-2** `skill`/`todo_write`/`task` 入核心集——三者与 prompt 直接绑定，纠偏 v1「task 按开关注册」的错误表述（§4.3）；**Medium-3** 已加载名随 `SessionCarry` 跨轮保留 + 加载时失效 token 锚点，v1「不跨 Run 持久」的设计被评审推翻（§4.2，新增 `LoadedNamesCarryAcrossRuns`）；**Low-4** `unicode.IsSpace` 切词、纯分隔符报错、零命中无 group 时省略尾巴；**Low-5** `config.yaml` `tool_search: true` 桥接；**Low-6** 缩进/注释截断/重复断言。
+
 - 2026-12-01 v1：实现期两处实测纠偏记入正文——§4.1 收窄必须在 Clone 之后（T13），§5 gate 必须独立于 task 块。
