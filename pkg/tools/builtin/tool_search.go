@@ -127,6 +127,12 @@ func rankToolMatches(candidates []models.Tool, terms []string) []models.Tool {
 	return out
 }
 
+// toolMatchScore is OR over terms with weighted ranking: any term hitting
+// name (3) / group (2) / description (1) makes the tool a candidate, and more
+// terms hitting ranks it higher. Phase 2 live testing showed models write
+// multi-word queries by nature ("web fetch search navigate url") and the
+// previous AND semantics zero-hit 50% of all tool_search calls — the
+// "narrow the query" instruction was never followed.
 func toolMatchScore(t models.Tool, terms []string) int {
 	name := strings.ToLower(t.Name)
 	desc := strings.ToLower(t.Description)
@@ -140,7 +146,7 @@ func toolMatchScore(t models.Tool, terms []string) int {
 		case strings.Contains(desc, term):
 			score++
 		default:
-			return 0
+			continue
 		}
 	}
 	return score

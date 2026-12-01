@@ -75,7 +75,7 @@ tool_search("github")  →  下一轮 schema 带 mcp__github__*  →  run_code �
 | 项 | 值 | 理由 |
 |---|---|---|
 | 名称 | `tool_search` | 与 T8 的 skill 加载、Claude Code 同名工具对齐，模型有先验 |
-| 输入 | `query: string`（必填） | 按空白 / 逗号 / 斜杠切成词；**所有词都必须命中**（AND），部分命中不加载——宁可零命中让模型细化，不可把一堆模糊命中塞进下一轮 schema |
+| 输入 | `query: string`（必填） | 按空白 / 逗号 / 斜杠切成词；**OR 语义**：任一词命中即候选，命中词数越多排越前（Phase 2 实测推翻了 v1 的 AND 设计：模型天然写多词查询 `"web fetch search navigate url"`，AND 让 50% 的调用零命中，「细化查询」提示从未被遵循） |
 | 匹配 | 对 name / Groups / description 做大小写不敏感子串匹配；单词得分 name=3 > group=2 > description=1，总分排序 | name 命中几乎一定是目标；description 命中噪声大，仅作兜底 |
 | 候选 | `all.List()` 减去 `loaded.List()` | 已加载的工具不重复出现、不重复加载（T2：Register 重名报错） |
 | 加载 | 命中项 `Register` 进 `loaded`，每次最多 `ToolSearchMaxLoad = 8` 个 | 防一次 `"mcp"` 把几十个 MCP 工具全拉回；超出只列名，提示细化 |
@@ -191,11 +191,12 @@ todo_write skill task
 | `pkg/tools/builtin/tool_search_test.go` | `LoadsMatchesAndSkipsLoaded` | 已加载项不重复出现；二次搜索零命中 |
 | | `NameOutranksDescription` | name 命中排 description 命中之前 |
 | | `CapsLoadsPerCall` | 11 命中只加载 8，其余列名 |
-| | `AllTermsMustHit` | AND 语义：部分命中不加载 |
+| | `PartialTermsStillHit` | OR 语义：部分词命中仍加载，未命中词不拉无关工具（Phase 2） |
+| | `MoreTermsHitRanksHigher` | 多词查询命中多的工具排前，钉 c4 实测查询 `"web fetch search navigate url"`（Phase 2） |
 | | `ZeroHitListsUnloadedGroups` | 零命中给 group 锚点 |
 | | `RequiresQuery` | 空查询报错 |
-| | `ZeroHitWithoutGroupsOmitsHint` | 剩余仅 builtin 组时零命中省略 groups 尾巴（Low-4） |
-| | `TabAndNewlineSplitTerms` | `unicode.IsSpace` 切词：tab 分隔的两个词 AND 匹配（Low-4） |
+| | `TabAndNewlineSplitTerms` | `unicode.IsSpace` 切词：tab 分隔的两个词均参与匹配（Low-4） |
+| | `TabAndNewlineSplitTerms` | `unicode.IsSpace` 切词：tab 分隔的两个词均参与匹配（Low-4） |
 | | `OnLoadReceivesLoadedNames` | onLoad 收到加载名列表，零命中不触发（Medium-3 的钩子） |
 | `pkg/agent/toolsearch_test.go` | `NarrowsToCoreSet` | `a.tools` 只含核心集 + tool_search；`allTools` 含全部 + plan tools；进程级 base 零污染 |
 | | `OffLeavesRegistryWhole` | 默认关：所有现有调用方看到的就是它注册的 |
@@ -222,4 +223,6 @@ todo_write skill task
 
 
 - 2026-12-01 v2（PR #70 评审响应，6 条全修）：**High-1** 收窄必须在 `enterPlanMode()` 之前——`PlanMode: true` 构造会把 `write_plan`/`exit_plan_mode` 裁掉、`allTools` 困在只读集、退出还原成未收窄全量（§4.1，新增 `PlanModeStartKeepsPlanToolsAndCoreOnExit`）；**High-2** `skill`/`todo_write`/`task` 入核心集——三者与 prompt 直接绑定，纠偏 v1「task 按开关注册」的错误表述（§4.3）；**Medium-3** 已加载名随 `SessionCarry` 跨轮保留 + 加载时失效 token 锚点，v1「不跨 Run 持久」的设计被评审推翻（§4.2，新增 `LoadedNamesCarryAcrossRuns`）；**Low-4** `unicode.IsSpace` 切词、纯分隔符报错、零命中无 group 时省略尾巴；**Low-5** `config.yaml` `tool_search: true` 桥接；**Low-6** 缩进/注释截断/重复断言。
+
+- 2026-12-01 v3（Phase 2 实测纠偏）：**匹配语义 AND → OR**。4 case × 2 臂实测：输入 token −54.9%（判据 ≥25% 大胜）、完成率 4/4、但 6 次 tool_search 调用 **3 次零命中**——全是多词查询，`"web fetch search navigate url"` 这类天然表达在 AND 下必然撞墙。v1「宁可零命中让模型细化」的假设被实测推翻。§3 输入行与 §9 测试表同步。
 - 2026-12-01 v1：实现期两处实测纠偏记入正文——§4.1 收窄必须在 Clone 之后（T13），§5 gate 必须独立于 task 块。

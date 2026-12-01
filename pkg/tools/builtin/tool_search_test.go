@@ -100,7 +100,7 @@ func TestToolSearch_CapsLoadsPerCall(t *testing.T) {
 	}
 }
 
-func TestToolSearch_AllTermsMustHit(t *testing.T) {
+func TestToolSearch_PartialTermsStillHit(t *testing.T) {
 	all := regWithTools(
 		stubTool("docx_read", "Read a .docx", "builtin", "document"),
 		stubTool("web_search", "Search the web", "builtin", "web"),
@@ -110,8 +110,34 @@ func TestToolSearch_AllTermsMustHit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tool_search: %v", err)
 	}
-	if loaded.Get("docx_read") != nil || !strings.Contains(out, "No unloaded tool matched") {
-		t.Fatalf("partial term match must not load: %q", out)
+	if loaded.Get("docx_read") == nil || !strings.Contains(out, "docx_read") {
+		t.Fatalf("any term hitting must load (OR semantics): %q", out)
+	}
+	if loaded.Get("web_search") != nil {
+		t.Fatalf("a term matching nothing must not pull unrelated tools: %q", out)
+	}
+}
+
+// TestToolSearch_MoreTermsHitRanksHigher pins Phase 2's live finding: models
+// write multi-word queries ("web fetch search navigate url" zero-hit twice
+// under the old AND semantics). Under OR, tools matching more terms rank
+// first so the intended one lands inside the 8-load cap.
+func TestToolSearch_MoreTermsHitRanksHigher(t *testing.T) {
+	all := regWithTools(
+		stubTool("playwright__browser_navigate", "Navigate to a URL", "mcp", "playwright"),
+		stubTool("web_search", "Search the web", "builtin", "web"),
+		stubTool("web_fetch", "Fetch a web page URL", "builtin", "web"),
+	)
+	loaded := tools.NewRegistry()
+	out, err := runToolSearch(t, all, loaded, "web fetch search navigate url")
+	if err != nil {
+		t.Fatalf("tool_search: %v", err)
+	}
+	if !strings.Contains(out, "Loaded 3 of 3 matching tools\n- web_fetch:") {
+		t.Fatalf("web_fetch (fetch+url+web) must rank first: %q", out)
+	}
+	if !strings.Contains(out, "- web_search:") || !strings.Contains(out, "- playwright__browser_navigate:") {
+		t.Fatalf("single-term hits must still load under OR: %q", out)
 	}
 }
 
