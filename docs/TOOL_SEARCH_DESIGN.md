@@ -1,9 +1,8 @@
 # tool_search：工具按需加载 — 设计稿
 
-> 状态：**已实现**（2026-12-01），默认关，`DEEPAI_TOOL_SEARCH=1` 开启，仅 CLI 主代理。六包回归绿。A/B 基线待真实模型跑出（判据同 run_code Phase 3）。
+> 状态：**已实现**（2026-12-01），默认关，`DEEPAI_TOOL_SEARCH=1` 或 `config.yaml` `tool_search: true` 开启，仅 CLI 主代理。PR #70 评审 6 条已修（2 High / 1 Medium / 3 Low），六包回归绿。A/B 基线待真实模型跑出（判据同 run_code Phase 3）。
 > 目标：新增一个 `tool_search` 工具，让主代理每轮只携带**核心工具集**的 schema，其余工具由模型**按需搜索加载**——与 run_code（§1.3）配合，一个砍「每轮重发的 schema」，一个砍「中间结果进上下文」，两者正交叠加。
-> 不在本文范围：向量/语义检索（v1 词级匹配）、跨 Run 持久化加载态、子代理 / eval / bot 接入（§7）。
-> 体例与背景：比照 `docs/RUN_CODE_DESIGN.md`；两份文档的 F/T 表都是「对码核实的事实」，任何一条变化都要回来改本文。
+> 不在本文范围：向量/语义检索（v1 词级匹配）、子代理 / eval / bot 接入（§7）。
 
 ---
 
@@ -99,19 +98,25 @@ New(cfg):
     if !NonInteractive:
         a.tools = a.tools.Clone()        // ← plan tools 的隔离克隆
         registerPlanTools()              // enter_plan_mode 进 a.tools
-    if cfg.ToolSearch:                   // ← 必须在 Clone 之后
+    if cfg.ToolSearch:                   // ← 必须在 Clone 之后、PlanMode 之前
         a.allTools = a.tools             // 全量：含 plan tools
-        a.tools = narrowToCoreTools(a.allTools)
+        a.tools = a.narrowToCoreTools()  // 核心集 + 回放 carry.loadedTools
+    if !NonInteractive && cfg.PlanMode:
+        enterPlanMode()                  // fullTools 存下的是核心集
 ```
 
-`narrowToCoreTools` 返回 `base.RestrictTo(coreToolNames)` 再 `Register(ToolSearchTool(base, loaded))`——闭包捕获的 `loaded` **就是**返回值本身。若在 Clone 之前收窄，Clone 产生副本后 `a.tools` 与闭包里的 `loaded` 分离，搜索命中全部注册进孤儿对象。实现期实测踩中：`Loaded 1 of 1` 但 `a.tools.Get(...) == nil`。
+`narrowToCoreTools` 是 Agent 方法：返回 `a.allTools.RestrictTo(coreToolNames)` 再 `Register(ToolSearchTool(a.allTools, loaded, onLoad))`——闭包捕获的 `loaded` **就是**返回值本身。两条顺序约束都是评审 #70 实测踩出来的：
 
-`enter_plan_mode` 列入 `coreToolNames`，但 `RestrictTo` 只保留 base 中**存在**的名字——NonInteractive / DisableEnterPlan 时 base 没有它，自然为空，不需要手动补注册。
+- **必须在 Clone 之后**：Clone 产生副本后 `a.tools` 与闭包里的 `loaded` 分离，搜索命中全部注册进孤儿对象。症状 `Loaded 1 of 1` 但 `a.tools.Get(...) == nil`。
+- **必须在 `enterPlanMode()` 之前**：`PlanMode: true` 构造（REPL `/plan`、跨轮延续、`/mission` 设计阶段）时，`enterPlanMode` 把 `a.fullTools = a.tools` 存为 fullTools、再按 `planToolNames` 收窄。若收窄在其后，`allTools` 只剩 10 个 plan 工具（`bash`/MCP 全丢），`write_plan`/`exit_plan_mode` 被 `coreToolNames` 裁掉，而 `exitPlanMode` 还原回**未收窄**全量。顺序正确时 fullTools 存的就是核心集，进出 plan mode 都在核心集语义上。`TestToolSearch_PlanModeStartKeepsPlanToolsAndCoreOnExit` 钉住。
+
+`enter_plan_mode`/`skill`/`task` 列入 `coreToolNames` 但按条件注册（交互式 / `skillReg.Count() > 0` / 主代理），`RestrictTo` 只保留 base 中**存在**的名字——未注册时自然为空，不需要手动补注册。
 
 ### 4.2 生命周期
 
-- **跨轮持久、不跨 Run**：REPL 每轮新建 Agent（T13），`a.tools` 自然回到核心集；同一 Run 内多轮累加。
-- **plan mode**：`enterPlanMode` 从 `a.tools`（已加载集）按 `planToolNames` 收窄，`exitPlanMode` 还原回已加载集而非全量；`planToolNames` 是精确白名单、不含 `tool_search` → plan mode 下自动禁用（只读探索，合理）。`a.allTools` 全程不动。
+- **跨 Run 持久（评审 #70 Medium-3）**：REPL 每条用户消息新建 Agent，`a.tools` 会回到核心集，但会话历史仍保留上一轮 `Loaded N of M matching tools`——模型看到「已加载」证据却调不到，要么踩 `not found`，要么每轮重搜（直接冲击「轮数不升」判据）。解法与 `todos` 同款：`SessionCarry.loadedTools []string` 镜像每次加载，`New()` 收窄后按名从 `allTools` 回放进 `a.tools`；`/clear` 替换整个 carry 自然重置。`TestToolSearch_LoadedNamesCarryAcrossRuns` 钉住。
+- **token 锚点随加载失效**：`estimateContextTokens` 的 `lastInputTokens` 锚点假设 schema 集不变；加载后 schema 变大，锚点会低估；跨轮重置后锚点仍含已卸载 schema，会高估并误触发压缩。`onLoad` 回调里 `setTokenAnchor(0, 0)`（与 compaction 同一失效语义），下一次成功请求重建。
+- **plan mode**：`enterPlanMode` 从 `a.tools`（已加载集）按 `planToolNames` 收窄，`exitPlanMode` 还原回已加载集（核心集 ∪ carry 回放）而非全量；`planToolNames` 是精确白名单、不含 `tool_search` → plan mode 下自动禁用（只读探索，合理）。`a.allTools` 全程不动。
 - **进程级注册表不可变**：`narrowToCoreTools` 返回新 Registry，`cfg.Tools` 零污染（`TestToolSearch_NarrowsToCoreSet` 钉住）。
 
 ### 4.3 核心集（D1）
@@ -119,9 +124,16 @@ New(cfg):
 ```
 bash read_file edit_file write_file glob grep find list_dir
 code_map recall_output ask_clarification present_file enter_plan_mode
+todo_write skill task
 ```
 
-选取标准：**system prompt 点名的 + 每轮几乎必用的**。`run_code` 与 `task` 刻意不在核心集——它们按开关注册、不是每个部署都有，让 `tool_search` 的匹配自然处理「有没有」比在核心集里写死更稳。
+选取标准：**system prompt 点名的 + 每轮几乎必用的**。`skill`/`todo_write`/`task` 三把编排工具是评审 #70 High-2 补进的——它们与 prompt 直接绑定：
+
+- `skill`：REPL 无条件把 `SkillRegistry.Descriptions()`（含磁盘绝对路径）拼进 system prompt，没有 `Get("skill")` gate。缺它而有 `read_file` 时，模型会直接读 `SKILL.md`，绕过 `skill` 工具的 `IsFork()` 隔离边界与 `activeSkill` 追踪。
+- `todo_write`：`hasTodoTool(a.tools)` 为 false 时 `todoUsagePrompt` 不注入，M5 规划静默失效；且 `a.todos` 经 carry 跨轮，下一轮 `formatTodoNote(hasTodoTool(a.tools), a.todos)` 返回空串，进行中的清单被藏掉。
+- `task`：主代理**无条件**注册（`chat.go:440`，并非按开关——本文 v1 的表述有误）。不在核心集时 `renderDelegationPrompt` 不注入，主代理看不到子代理目录；且中途搜出 `task`/`todo_write` 会在下一轮改写 `BuildSystemPrompt()`，打碎 M4-2 的同 Run 前缀缓存。这也是为什么**凡是影响 prompt 段落的工具都必须在核心集**。
+
+只有 `run_code` 刻意留在搜索路径——它按开关注册、无 prompt 段落依赖。
 
 ---
 
@@ -141,11 +153,9 @@ code_map recall_output ask_clarification present_file enter_plan_mode
 
 | 情形 | 行为 |
 |---|---|
-| `query` 空 / 全空白 | handler 返回 error（`query is required`），走工具层失败 |
-| 零命中 | **正常完成**，Content 为 `No unloaded tool matched. Unloaded groups: document, web, ...` |
-| 命中数 > 8 | 前 8 个加载，剩余只列名，`Not loaded (refine the query to load a specific one):` |
-| `Register` 失败 | 仅在 `loaded` 已有同名时发生——候选集已排除已加载项，理论不可达；若发生返回 error 不吞 |
-| 所有工具都已加载 | 候选集为空 → 零命中分支，group 清单也为空 |
+| `query` 空 / 全空白 / 纯分隔符（`,,///`） | handler 返回 error（`query is required`），走工具层失败 |
+| 零命中，有非 builtin 的未加载 group | **正常完成**，`No unloaded tool matched. Unloaded groups: document, web, ...` |
+| 零命中，剩余未加载工具仅有 `builtin` 组或已全部加载 | **正常完成**，`No unloaded tool matched.`（省略 groups 尾巴，不留悬空前缀） |
 
 ---
 
@@ -153,7 +163,7 @@ code_map recall_output ask_clarification present_file enter_plan_mode
 
 | 入口 | 是否接入 | 机制 |
 |---|---|---|
-| CLI 主代理 | ✅ 唯一接入点 | `DEEPAI_TOOL_SEARCH=1` → `chat.go` `toolSearchEnabled()` → `ReplConfig.ToolSearch` → `agentCfg.ToolSearch` → `New()` 收窄 |
+| CLI 主代理 | ✅ 唯一接入点 | `DEEPAI_TOOL_SEARCH=1` 或 `config.yaml` `tool_search: true`（`setup.go` `applyTokenEfficiencyEnv` 桥接，env 优先，与 `run_code` 同款）→ `chat.go` `toolSearchEnabled()` → `ReplConfig.ToolSearch` → `agentCfg.ToolSearch` → `New()` 收窄 |
 | 子代理 | ❌ | `SubagentExecutor` 从不设 `ToolSearch`；且 T6 的零匹配硬失败与「搜索发现」冲突 |
 | eval harness | ❌ | 候选集 4–5 个无 token 压力；T7 名集断言不破 |
 | bot | ❌ | `cmd/deepai-bot/runtime.go` 不设 `ToolSearch`，与 run_code 同款策略 |
@@ -184,11 +194,17 @@ code_map recall_output ask_clarification present_file enter_plan_mode
 | | `AllTermsMustHit` | AND 语义：部分命中不加载 |
 | | `ZeroHitListsUnloadedGroups` | 零命中给 group 锚点 |
 | | `RequiresQuery` | 空查询报错 |
+| | `ZeroHitWithoutGroupsOmitsHint` | 剩余仅 builtin 组时零命中省略 groups 尾巴（Low-4） |
+| | `TabAndNewlineSplitTerms` | `unicode.IsSpace` 切词：tab 分隔的两个词 AND 匹配（Low-4） |
+| | `OnLoadReceivesLoadedNames` | onLoad 收到加载名列表，零命中不触发（Medium-3 的钩子） |
 | `pkg/agent/toolsearch_test.go` | `NarrowsToCoreSet` | `a.tools` 只含核心集 + tool_search；`allTools` 含全部 + plan tools；进程级 base 零污染 |
 | | `OffLeavesRegistryWhole` | 默认关：所有现有调用方看到的就是它注册的 |
 | | `LoadedToolJoinsNextRequest` | 端到端：搜到 → `a.tools` 有 → 下轮 schema 有（R5） |
 | | `PromptFollowsRegistration` | 引导句 gate 在工具注册上，不在开关上（§5） |
 | | `PlanModeDropsSearchAndRestoresLoaded` | plan mode 隐藏 tool_search，退出还原已加载集而非全量 |
+| | `PlanModeStartKeepsPlanToolsAndCoreOnExit` | `PlanMode: true` 构造：write_plan/exit_plan_mode 存活，allTools 保全量，退出回核心集（High-1） |
+| | `LoadedNamesCarryAcrossRuns` | 加载镜像到 carry + 锚点失效；下一 Run 回放进 a.tools 且不重复；plan mode 退出也回放（Medium-3） |
+| `pkg/commands/setup_test.go` | `ApplyTokenEfficiencyEnv_ToolSearch` | `tool_search: true` 桥接 env，env 优先，默认不设（Low-5） |
 
 回归：`go build ./... && go vet ./...`，`go test ./pkg/tools/... ./pkg/agent/... ./pkg/runcode/... ./pkg/chat/... ./pkg/commands/...`。
 
@@ -204,4 +220,6 @@ code_map recall_output ask_clarification present_file enter_plan_mode
 
 ## 修订记录
 
+
+- 2026-12-01 v2（PR #70 评审响应，6 条全修）：**High-1** 收窄必须在 `enterPlanMode()` 之前——`PlanMode: true` 构造会把 `write_plan`/`exit_plan_mode` 裁掉、`allTools` 困在只读集、退出还原成未收窄全量（§4.1，新增 `PlanModeStartKeepsPlanToolsAndCoreOnExit`）；**High-2** `skill`/`todo_write`/`task` 入核心集——三者与 prompt 直接绑定，纠偏 v1「task 按开关注册」的错误表述（§4.3）；**Medium-3** 已加载名随 `SessionCarry` 跨轮保留 + 加载时失效 token 锚点，v1「不跨 Run 持久」的设计被评审推翻（§4.2，新增 `LoadedNamesCarryAcrossRuns`）；**Low-4** `unicode.IsSpace` 切词、纯分隔符报错、零命中无 group 时省略尾巴；**Low-5** `config.yaml` `tool_search: true` 桥接；**Low-6** 缩进/注释截断/重复断言。
 - 2026-12-01 v1：实现期两处实测纠偏记入正文——§4.1 收窄必须在 Clone 之后（T13），§5 gate 必须独立于 task 块。

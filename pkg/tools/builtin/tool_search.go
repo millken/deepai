@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/tools"
@@ -15,10 +16,14 @@ const ToolSearchMaxLoad = 8
 type toolSearchDeps struct {
 	all    *tools.Registry
 	loaded *tools.Registry
+	onLoad func(names []string)
 }
 
-func ToolSearchTool(all, loaded *tools.Registry) models.Tool {
-	deps := toolSearchDeps{all: all, loaded: loaded}
+// ToolSearchTool binds tool_search to the (all, loaded) registry pair. onLoad,
+// when non-nil, receives the names loaded by a call so the owner can mirror
+// them onto its session and invalidate its token anchor.
+func ToolSearchTool(all, loaded *tools.Registry, onLoad func(names []string)) models.Tool {
+	deps := toolSearchDeps{all: all, loaded: loaded, onLoad: onLoad}
 	return models.Tool{
 		Name: "tool_search",
 		Description: "Find and load tools on demand by keyword. Only a core set of tools is loaded by default; " +
@@ -55,18 +60,24 @@ func (d toolSearchDeps) handler(ctx context.Context, call models.ToolCall) (mode
 		}
 	}
 
-	terms := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return r == ' ' || r == ',' || r == '/' })
+	terms := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
+		return unicode.IsSpace(r) || r == ',' || r == '/'
+	})
+	if len(terms) == 0 {
+		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("query is required")
+	}
 	matches := rankToolMatches(candidates, terms)
 	if len(matches) == 0 {
-		return models.ToolResult{
-			CallID:   call.ID,
-			ToolName: call.Name,
-			Content:  "No unloaded tool matched. Unloaded groups: " + strings.Join(unloadedGroups(candidates), ", "),
-		}, nil
+		content := "No unloaded tool matched."
+		if groups := unloadedGroups(candidates); len(groups) > 0 {
+			content += " Unloaded groups: " + strings.Join(groups, ", ")
+		}
+		return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: content}, nil
 	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Loaded %d of %d matching tools", min(len(matches), ToolSearchMaxLoad), len(matches))
+	var loaded []string
 	for i, t := range matches {
 		if i == ToolSearchMaxLoad {
 			b.WriteString("\nNot loaded (refine the query to load a specific one):")
@@ -78,8 +89,12 @@ func (d toolSearchDeps) handler(ctx context.Context, call models.ToolCall) (mode
 		if err := d.loaded.Register(t); err != nil {
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("load %s: %w", t.Name, err)
 		}
+		loaded = append(loaded, t.Name)
 		desc, _, _ := strings.Cut(t.Description, ". ")
 		fmt.Fprintf(&b, "\n- %s: %s", t.Name, desc)
+	}
+	if d.onLoad != nil && len(loaded) > 0 {
+		d.onLoad(loaded)
 	}
 	return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: b.String()}, nil
 }

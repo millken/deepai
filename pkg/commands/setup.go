@@ -62,6 +62,11 @@ type Config struct {
 	// when set, takes precedence.
 	RunCode bool `yaml:"run_code,omitempty"`
 
+	// ToolSearch narrows the CLI main agent to a core tool set and loads the
+	// rest through tool_search (docs/TOOL_SEARCH_DESIGN.md). Opt-in, default
+	// off; main agent only. DEEPAI_TOOL_SEARCH, when set, takes precedence.
+	ToolSearch bool `yaml:"tool_search,omitempty"`
+
 	// MemoryAutoRefineDisabled turns off the auto-refine review gate. The field is
 	// named for the disabled state on purpose: a plain bool cannot express a
 	// default of true, since an absent key and an explicit false both unmarshal
@@ -211,6 +216,9 @@ func applyTokenEfficiencyEnv(cfg Config) {
 	}
 	if cfg.RunCode && os.Getenv("DEEPAI_RUN_CODE") == "" {
 		os.Setenv("DEEPAI_RUN_CODE", "1")
+	}
+	if cfg.ToolSearch && os.Getenv("DEEPAI_TOOL_SEARCH") == "" {
+		os.Setenv("DEEPAI_TOOL_SEARCH", "1")
 	}
 }
 

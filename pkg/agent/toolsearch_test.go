@@ -63,7 +63,6 @@ func TestToolSearch_NarrowsToCoreSet(t *testing.T) {
 	}
 	if a.allTools == nil || len(a.allTools.List()) != 6 || a.allTools.Get("enter_plan_mode") == nil {
 		t.Fatalf("allTools must keep all 5 base tools plus enter_plan_mode, got %v", tsNames(a.allTools))
-		t.Fatalf("allTools must keep all 5 tools, got %v", a.allTools)
 	}
 	if len(base.List()) != 5 || base.Get("tool_search") != nil {
 		t.Fatalf("shared base registry was mutated: %v", tsNames(base))
@@ -146,5 +145,85 @@ func TestToolSearch_PlanModeDropsSearchAndRestoresLoaded(t *testing.T) {
 	}
 	if a.allTools.Get("srv__whoami") == nil {
 		t.Fatal("allTools must survive plan mode")
+	}
+}
+
+// TestToolSearch_PlanModeStartKeepsPlanToolsAndCoreOnExit pins the review's
+// High-1 path: with PlanMode:true the narrowing must run BEFORE
+// enterPlanMode, so fullTools saves the core set (not the unrestricted
+// registry) and write_plan/exit_plan_mode survive in plan mode. Exiting
+// restores the core set — tool_search included — never the full one.
+func TestToolSearch_PlanModeStartKeepsPlanToolsAndCoreOnExit(t *testing.T) {
+	base := tsRegistry(
+		tsStubTool("bash", "sh", "builtin"),
+		tsStubTool("read_file", "read", "builtin"),
+		tsStubTool("srv__whoami", "return the user handle", "mcp", "srv"),
+	)
+	a := New(AgentConfig{LLMProvider: &captureProvider{}, Tools: base, Model: "m", ToolSearch: true, PlanMode: true})
+	if !a.IsPlanMode() {
+		t.Fatal("precondition: agent must start in plan mode")
+	}
+	for _, want := range []string{"read_file", "write_plan", "exit_plan_mode"} {
+		if a.tools.Get(want) == nil {
+			t.Errorf("plan mode must keep %s: %v", want, tsNames(a.tools))
+		}
+	}
+	if a.tools.Get("tool_search") != nil || a.tools.Get("srv__whoami") != nil {
+		t.Errorf("plan mode must hide tool_search and unloaded tools: %v", tsNames(a.tools))
+	}
+	if a.allTools == nil || a.allTools.Get("srv__whoami") == nil || a.allTools.Get("bash") == nil {
+		t.Fatalf("allTools must hold the unrestricted set, got %v", tsNames(a.allTools))
+	}
+
+	a.exitPlanMode()
+	for _, want := range []string{"bash", "tool_search", "enter_plan_mode"} {
+		if a.tools.Get(want) == nil {
+			t.Errorf("exit must restore core set with %s: %v", want, tsNames(a.tools))
+		}
+	}
+	if a.tools.Get("srv__whoami") != nil {
+		t.Errorf("exit must not leak unloaded tools: %v", tsNames(a.tools))
+	}
+}
+
+// TestToolSearch_LoadedNamesCarryAcrossRuns pins the review's Medium-3
+// contract: the REPL builds a fresh Agent per user turn, so searched-in
+// names must ride SessionCarry like todos do. A load in turn 1 lands on the
+// carry and invalidates the token anchor; turn 2's New() replays them into
+// a.tools, and a PlanMode:true turn 2 restores them (not the bare core) on
+// exit.
+func TestToolSearch_LoadedNamesCarryAcrossRuns(t *testing.T) {
+	base := tsRegistry(
+		tsStubTool("bash", "sh", "builtin"),
+		tsStubTool("srv__whoami", "return the user handle", "mcp", "srv"),
+	)
+	carry := NewSessionCarry()
+	t1 := New(AgentConfig{LLMProvider: &captureProvider{}, Tools: base, Model: "m", ToolSearch: true, Session: carry})
+	t1.setTokenAnchor(1234, 2)
+	if a := t1.runOneTool(context.Background(), "s", models.ToolCall{ID: "1", Name: "tool_search", Arguments: map[string]any{"query": "whoami"}}); a.Status == models.CallStatusFailed {
+		t.Fatalf("turn 1 tool_search failed: %s", a.Error)
+	}
+	if len(carry.loadedTools) != 1 || carry.loadedTools[0] != "srv__whoami" {
+		t.Fatalf("carry must mirror the load: %v", carry.loadedTools)
+	}
+	if t1.lastInputTokens != 0 || carry.lastInputTokens != 0 {
+		t.Fatalf("a load must invalidate the token anchor: agent=%d carry=%d", t1.lastInputTokens, carry.lastInputTokens)
+	}
+
+	t2 := New(AgentConfig{LLMProvider: &captureProvider{}, Tools: base, Model: "m", ToolSearch: true, Session: carry})
+	if t2.tools.Get("srv__whoami") == nil {
+		t.Fatalf("turn 2 must replay carried names into a.tools: %v", tsNames(t2.tools))
+	}
+	if res := t2.runOneTool(context.Background(), "s", models.ToolCall{ID: "2", Name: "tool_search", Arguments: map[string]any{"query": "whoami"}}); res.Status != models.CallStatusFailed && !strings.Contains(res.Content, "No unloaded tool matched") {
+		t.Fatalf("replayed tool must not be re-searchable: %q", res.Content)
+	}
+	if len(carry.loadedTools) != 1 {
+		t.Fatalf("replay must not duplicate the carry: %v", carry.loadedTools)
+	}
+
+	t3 := New(AgentConfig{LLMProvider: &captureProvider{}, Tools: base, Model: "m", ToolSearch: true, Session: carry, PlanMode: true})
+	t3.exitPlanMode()
+	if t3.tools.Get("srv__whoami") == nil {
+		t.Fatalf("plan-mode exit must restore carried names, not the bare core: %v", tsNames(t3.tools))
 	}
 }

@@ -30,8 +30,7 @@ func stubTool(name, desc string, groups ...string) models.Tool {
 
 func runToolSearch(t *testing.T, all, loaded *tools.Registry, query string) (string, error) {
 	t.Helper()
-	ts := ToolSearchTool(all, loaded)
-	res, err := ts.Handler(context.Background(), models.ToolCall{ID: "1", Name: "tool_search", Arguments: map[string]any{"query": query}})
+	res, err := ToolSearchTool(all, loaded, nil).Handler(context.Background(), models.ToolCall{ID: "1", Name: "tool_search", Arguments: map[string]any{"query": query}})
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +132,53 @@ func TestToolSearch_ZeroHitListsUnloadedGroups(t *testing.T) {
 
 func TestToolSearch_RequiresQuery(t *testing.T) {
 	r := tools.NewRegistry()
+
 	if _, err := runToolSearch(t, r, r, "  "); err == nil {
 		t.Fatal("blank query must error")
+	}
+	if _, err := runToolSearch(t, r, r, ",,///"); err == nil {
+		t.Fatal("separator-only query must error, not fall through to zero hit")
+	}
+}
+
+// TestToolSearch_SeparatorOnlyQueryErrors and the empty-groups case below
+// are the review's Low-4 edges.
+func TestToolSearch_ZeroHitWithoutGroupsOmitsHint(t *testing.T) {
+	all := regWithTools(stubTool("figma", "x", "builtin"), stubTool("bash", "y", "builtin"))
+	out, err := runToolSearch(t, all, regWithTools(stubTool("bash", "y", "builtin")), "nonexistent")
+	if err != nil {
+		t.Fatalf("tool_search: %v", err)
+	}
+	if out != "No unloaded tool matched." {
+		t.Fatalf("builtin-only leftovers must omit the groups hint: %q", out)
+	}
+}
+
+func TestToolSearch_TabAndNewlineSplitTerms(t *testing.T) {
+	all := regWithTools(stubTool("docx_read", "Read a .docx", "builtin", "document"), stubTool("web_search", "Search the web", "builtin", "web"))
+	loaded := tools.NewRegistry()
+	if _, err := runToolSearch(t, all, loaded, "docx\tread"); err != nil {
+		t.Fatalf("tool_search: %v", err)
+	}
+	if loaded.Get("docx_read") == nil || loaded.Get("web_search") != nil {
+		t.Fatalf("tab-separated terms must AND-match only docx_read: %v", loaded.List())
+	}
+}
+
+func TestToolSearch_OnLoadReceivesLoadedNames(t *testing.T) {
+	all := regWithTools(stubTool("a_x", "x", "builtin"), stubTool("b_x", "y", "builtin"), stubTool("c", "z", "builtin"))
+	loaded := tools.NewRegistry()
+	var got []string
+	ts := ToolSearchTool(all, loaded, func(names []string) { got = append(got, names...) })
+	_, err := ts.Handler(context.Background(), models.ToolCall{ID: "1", Name: "tool_search", Arguments: map[string]any{"query": "_x"}})
+	if err != nil {
+		t.Fatalf("tool_search: %v", err)
+	}
+	if strings.Join(got, ",") != "a_x,b_x" {
+		t.Fatalf("onLoad = %v, want [a_x b_x]", got)
+	}
+	_, _ = ts.Handler(context.Background(), models.ToolCall{ID: "2", Name: "tool_search", Arguments: map[string]any{"query": "zzz"}})
+	if strings.Join(got, ",") != "a_x,b_x" {
+		t.Fatalf("onLoad must not fire on zero hit: %v", got)
 	}
 }
