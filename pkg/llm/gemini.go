@@ -157,7 +157,7 @@ func (p *GeminiProvider) buildConfig(req ChatRequest) *genai.GenerateContentConf
 			Parts: []*genai.Part{{Text: req.SystemPrompt}},
 		}
 	}
-	config.ThinkingConfig = mapGeminiThinkingConfig(req.Model, req.ReasoningEffort)
+	config.ThinkingConfig = mapGeminiThinkingConfig(req.Model, req.ReasoningEffort, req.MaxTokens)
 	if len(req.Tools) > 0 {
 		config.Tools = mapToolsToGemini(req.Tools)
 	}
@@ -525,7 +525,13 @@ var geminiBudgetModelRE = regexp.MustCompile(`gemini-2\.5`)
 // thinkingLevel request 400s), everything else gets ThinkingLevel. Models
 // that support neither (2.0-flash) reject the config and the
 // isGeminiThinkingError strip-retry path handles them.
-func mapGeminiThinkingConfig(model, effort string) *genai.ThinkingConfig {
+//
+// The budget is clamped below maxTokens (minus a 1024-token answer margin)
+// because 2.5 rejects thinkingBudget >= maxOutputTokens — and the agent sends
+// DefaultMaxOutputTokens (16384) on every request, which the high-effort
+// budget of 24576 would otherwise exceed. A maxTokens so small that no
+// compliant budget exists falls back to dynamic thinking (nil config).
+func mapGeminiThinkingConfig(model, effort string, maxTokens *int) *genai.ThinkingConfig {
 	level := mapThinkingLevel(effort)
 	if level == "" {
 		return nil
@@ -539,6 +545,14 @@ func mapGeminiThinkingConfig(model, effort string) *genai.ThinkingConfig {
 			budget = 8192
 		default:
 			budget = 24576
+		}
+		if maxTokens != nil {
+			if room := int32(*maxTokens) - 1024; budget > room {
+				budget = room
+			}
+			if budget < 128 {
+				return nil
+			}
 		}
 		return &genai.ThinkingConfig{ThinkingBudget: genai.Ptr(budget)}
 	}
