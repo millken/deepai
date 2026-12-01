@@ -324,6 +324,9 @@ func compactAssistantMessage(msg models.Message) models.Message {
 				ID:     tc.ID,
 				Name:   tc.Name,
 				Status: tc.Status,
+				// Opaque Gemini signature — compacted history still gets sent
+				// back to the API, and a missing signature 400s the turn.
+				ThoughtSignature: tc.ThoughtSignature,
 			}
 			argsJSON, err := json.Marshal(tc.Arguments)
 			if err != nil || len(argsJSON) > compactToolCallArgsKeep {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,6 +32,14 @@ func NewGeminiProvider(apiKey, baseURL string, httpClient *http.Client) (*Gemini
 	cc := &genai.ClientConfig{
 		APIKey:  apiKey,
 		Backend: genai.BackendGeminiAPI,
+		// retryHTTPRequest is a single shot when RetryOptions is nil, which
+		// would leave Chat (summaries, memory, commit messages) firing exactly
+		// once on 429/5xx. 4 attempts = 3 retries, matching the anthropic and
+		// openai SDK defaults. Stream disables this per-request (see Stream):
+		// its own retry loop owns backoff and heartbeats.
+		HTTPOptions: genai.HTTPOptions{
+			RetryOptions: &genai.HTTPRetryOptions{Attempts: genai.Ptr(int32(4))},
+		},
 	}
 	if baseURL != "" {
 		cc.HTTPOptions.BaseURL = baseURL
@@ -49,7 +58,10 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 	if err := req.Validate(); err != nil {
 		return ChatResponse{}, err
 	}
-	contents := mapMessagesToGemini(req.Messages)
+	contents, err := mapMessagesToGemini(req.Messages)
+	if err != nil {
+		return ChatResponse{}, err
+	}
 	config := p.buildConfig(req)
 	resp, err := p.client.Models.GenerateContent(ctx, req.Model, contents, config)
 	if err != nil && isGeminiThinkingError(err) && config.ThinkingConfig != nil {
@@ -59,6 +71,9 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (ChatRespons
 	if err != nil {
 		return ChatResponse{}, err
 	}
+	if err := geminiResponseError(resp); err != nil {
+		return ChatResponse{}, err
+	}
 	return p.mapResponse(resp, req.Model), nil
 }
 
@@ -66,8 +81,16 @@ func (p *GeminiProvider) Stream(ctx context.Context, req ChatRequest) (<-chan St
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	contents := mapMessagesToGemini(req.Messages)
+	contents, err := mapMessagesToGemini(req.Messages)
+	if err != nil {
+		return nil, err
+	}
 	config := p.buildConfig(req)
+	// The client-level SDK retry serves Chat; disabled per-request here so
+	// the provider's own retry loop (backoff inside heartbeatDuring) stays
+	// the only retry layer — mirroring anthropic/openai's WithMaxRetries(0)
+	// on streaming calls.
+	config.HTTPOptions = &genai.HTTPOptions{RetryOptions: &genai.HTTPRetryOptions{Attempts: genai.Ptr(int32(1))}}
 
 	ch := make(chan StreamChunk, 128)
 	go func() {
@@ -134,9 +157,7 @@ func (p *GeminiProvider) buildConfig(req ChatRequest) *genai.GenerateContentConf
 			Parts: []*genai.Part{{Text: req.SystemPrompt}},
 		}
 	}
-	if level := mapThinkingLevel(req.ReasoningEffort); level != "" {
-		config.ThinkingConfig = &genai.ThinkingConfig{ThinkingLevel: level}
-	}
+	config.ThinkingConfig = mapGeminiThinkingConfig(req.Model, req.ReasoningEffort)
 	if len(req.Tools) > 0 {
 		config.Tools = mapToolsToGemini(req.Tools)
 	}
@@ -174,6 +195,13 @@ func (p *GeminiProvider) consumeStream(
 		}
 		if resp == nil {
 			continue
+		}
+		// promptFeedback arrives on the first chunk when the prompt itself was
+		// blocked — no candidates will follow. Surface it instead of ending
+		// with an empty "success" Done chunk.
+		if geminiPromptBlocked(resp) {
+			ch <- StreamChunk{Err: fmt.Errorf("gemini: prompt blocked: %s", resp.PromptFeedback.BlockReason), Done: true}
+			return false, false
 		}
 		if u := resp.UsageMetadata; u != nil && (u.PromptTokenCount > 0 || u.CandidatesTokenCount > 0) {
 			lastUsage = &Usage{
@@ -220,6 +248,11 @@ func (p *GeminiProvider) consumeStream(
 					ID:        part.FunctionCall.ID,
 					Name:      part.FunctionCall.Name,
 					Arguments: part.FunctionCall.Args,
+					// The signature rides on the Part next to functionCall and
+					// must be echoed back on the next request containing this
+					// call, or Gemini 400s the turn — see
+					// models.ToolCall.ThoughtSignature.
+					ThoughtSignature: part.ThoughtSignature,
 				}
 				toolCalls = append(toolCalls, tc)
 				// Intermediate emission is gated on a non-empty ID: downstream
@@ -235,6 +268,14 @@ func (p *GeminiProvider) consumeStream(
 				}
 			}
 		}
+	}
+	// A safety-family finish with zero user-visible output (no text, no tool
+	// calls — thinking-only turns included) is a block, not a completion.
+	// Partial output + SAFETY stays a normal Done with Stop set: the agent
+	// already streamed the text, and failing the turn would discard it.
+	if contentBuf.Len() == 0 && len(toolCalls) == 0 && isGeminiSafetyStop(stopReason) {
+		ch <- StreamChunk{Err: fmt.Errorf("gemini: response blocked by safety filters (%s)", stopReason), Done: true}
+		return false, false
 	}
 	msg := models.Message{Role: models.RoleAI, Content: contentBuf.String(), ToolCalls: toolCalls}
 	ch <- StreamChunk{Model: model, Message: &msg, ToolCalls: toolCalls, Usage: lastUsage, Stop: stopReason, Done: true}
@@ -261,9 +302,10 @@ func (p *GeminiProvider) mapResponse(resp *genai.GenerateContentResponse, model 
 				content += part.Text
 			case part.FunctionCall != nil:
 				toolCalls = append(toolCalls, models.ToolCall{
-					ID:        part.FunctionCall.ID,
-					Name:      part.FunctionCall.Name,
-					Arguments: part.FunctionCall.Args,
+					ID:               part.FunctionCall.ID,
+					Name:             part.FunctionCall.Name,
+					Arguments:        part.FunctionCall.Args,
+					ThoughtSignature: part.ThoughtSignature,
 				})
 			}
 		}
@@ -287,7 +329,7 @@ func (p *GeminiProvider) mapResponse(resp *genai.GenerateContentResponse, model 
 
 // --- message mapping ---
 
-func mapMessagesToGemini(msgs []models.Message) []*genai.Content {
+func mapMessagesToGemini(msgs []models.Message) ([]*genai.Content, error) {
 	var result []*genai.Content
 	for _, m := range msgs {
 		switch m.Role {
@@ -298,14 +340,17 @@ func mapMessagesToGemini(msgs []models.Message) []*genai.Content {
 					parts = append(parts, &genai.Part{Text: content})
 				}
 				for _, img := range m.Images {
-					// genai.Blob wants raw bytes; models.MessageImage stores
-					// base64. Undecodable data is skipped rather than failing
-					// the whole request over one attachment.
-					if data, err := base64.StdEncoding.DecodeString(img.Base64); err == nil {
-						parts = append(parts, &genai.Part{
-							InlineData: &genai.Blob{MIMEType: img.MimeType, Data: data},
-						})
+					data, err := base64.StdEncoding.DecodeString(img.Base64)
+					if err != nil {
+						// A skipped image with empty text would leave a parts-less
+						// Content, which the API rejects outright — and even with
+						// text, silently dropping an attachment the user sent hides
+						// the corruption. Fail the request instead.
+						return nil, fmt.Errorf("gemini: undecodable image attachment (%s): %w", img.MimeType, err)
 					}
+					parts = append(parts, &genai.Part{
+						InlineData: &genai.Blob{MIMEType: img.MimeType, Data: data},
+					})
 				}
 				result = appendOrMergeGeminiUser(result, &genai.Content{Role: genai.RoleUser, Parts: parts})
 			} else {
@@ -326,6 +371,10 @@ func mapMessagesToGemini(msgs []models.Message) []*genai.Content {
 				}
 				parts = append(parts, &genai.Part{
 					FunctionCall: &genai.FunctionCall{ID: tc.ID, Name: tc.Name, Args: args},
+					// Echoed verbatim: Gemini 400s the turn when a thinking
+					// model's function call comes back without its signature —
+					// see models.ToolCall.ThoughtSignature.
+					ThoughtSignature: tc.ThoughtSignature,
 				})
 			}
 			if len(parts) == 0 {
@@ -360,7 +409,7 @@ func mapMessagesToGemini(msgs []models.Message) []*genai.Content {
 			}
 		}
 	}
-	return result
+	return result, nil
 }
 
 // appendOrMergeGeminiUser merges consecutive user-role contents (RoleTool
@@ -466,6 +515,36 @@ func mapThinkingLevel(effort string) genai.ThinkingLevel {
 	}
 }
 
+// geminiBudgetModelRE matches models that predate ThinkingLevel and only
+// accept ThinkingBudget — the 2.5 generation (setup.go's defaults, and the
+// model names users most commonly configure).
+var geminiBudgetModelRE = regexp.MustCompile(`gemini-2\.5`)
+
+// mapGeminiThinkingConfig maps ReasoningEffort onto the thinking control the model
+// generation understands: gemini-2.5 takes thinkingBudget only (a
+// thinkingLevel request 400s), everything else gets ThinkingLevel. Models
+// that support neither (2.0-flash) reject the config and the
+// isGeminiThinkingError strip-retry path handles them.
+func mapGeminiThinkingConfig(model, effort string) *genai.ThinkingConfig {
+	level := mapThinkingLevel(effort)
+	if level == "" {
+		return nil
+	}
+	if geminiBudgetModelRE.MatchString(strings.ToLower(model)) {
+		var budget int32
+		switch level {
+		case genai.ThinkingLevelMinimal, genai.ThinkingLevelLow:
+			budget = 1024
+		case genai.ThinkingLevelMedium:
+			budget = 8192
+		default:
+			budget = 24576
+		}
+		return &genai.ThinkingConfig{ThinkingBudget: genai.Ptr(budget)}
+	}
+	return &genai.ThinkingConfig{ThinkingLevel: level}
+}
+
 // --- error classification ---
 
 func isRetryableGeminiStreamErr(err error) bool {
@@ -495,4 +574,61 @@ func isGeminiThinkingError(err error) bool {
 	return strings.Contains(compact, "thinkingconfig") ||
 		strings.Contains(compact, "thinkinglevel") ||
 		strings.Contains(compact, "thinkingbudget")
+}
+
+// geminiPromptBlocked reports whether the response carries a prompt-level
+// block (PromptFeedback arrives on the first chunk, with no candidates).
+func geminiPromptBlocked(resp *genai.GenerateContentResponse) bool {
+	pf := resp.PromptFeedback
+	return pf != nil && pf.BlockReason != "" && pf.BlockReason != genai.BlockedReasonUnspecified
+}
+
+// isGeminiSafetyStop reports whether a (lowercased) stop reason belongs to
+// the safety/filter family — the model stopped because policy intervened,
+// not because it finished or hit max_tokens.
+func isGeminiSafetyStop(stop string) bool {
+	switch stop {
+	case "safety", "prohibited_content", "blocklist", "spii",
+		"recitation", "image_safety", "image_prohibited_content":
+		return true
+	}
+	return false
+}
+
+// geminiCandidateHasOutput reports whether the candidate produced anything
+// user-visible (non-thought text or a function call).
+func geminiCandidateHasOutput(cand *genai.Candidate) bool {
+	if cand == nil || cand.Content == nil {
+		return false
+	}
+	for _, part := range cand.Content.Parts {
+		if part == nil {
+			continue
+		}
+		if part.FunctionCall != nil || (part.Text != "" && !part.Thought) {
+			return true
+		}
+	}
+	return false
+}
+
+// geminiResponseError turns a candidate-less or safety-blocked non-stream
+// response into an error instead of the empty "success" (model-name-only
+// ChatResponse) the agent would otherwise report as "no tools, no output".
+func geminiResponseError(resp *genai.GenerateContentResponse) error {
+	if resp == nil {
+		return nil
+	}
+	if geminiPromptBlocked(resp) {
+		return fmt.Errorf("gemini: prompt blocked: %s", resp.PromptFeedback.BlockReason)
+	}
+	if len(resp.Candidates) == 0 || resp.Candidates[0] == nil {
+		return fmt.Errorf("gemini: response has no candidates")
+	}
+	cand := resp.Candidates[0]
+	stop := strings.ToLower(string(cand.FinishReason))
+	if isGeminiSafetyStop(stop) && !geminiCandidateHasOutput(cand) {
+		return fmt.Errorf("gemini: response blocked by safety filters (%s)", stop)
+	}
+	return nil
 }

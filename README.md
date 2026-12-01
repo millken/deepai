@@ -344,6 +344,8 @@ DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口�
 
 切换提供商只需修改 `config.yaml` 的 `provider` 字段或重新运行 `deepai setup provider`。
 
+> **gemini 协议迁移说明**：`gemini` 现在走 Gemini 原生协议（`generateContent`）。此前 `gemini` 走 OpenAI 兼容协议，且几乎只能在配了 `base_url` 指向 OpenAI 兼容网关时才能工作——这类配置请把 `provider` 改为 `openai-compat`（沿用原网关地址与 key），否则同样的配置会以原生协议打到网关上。直连官方 API 则无需 base URL；如需覆盖，`GEMINI_BASE_URL` 填 API origin（如 `https://xxx.googleapis.com/`，SDK 自动拼接 `/v1` 等版本段），不要带 `/v1beta` 之类的版本路径，否则会拼出 `/v1beta/v1/models/...`。
+
 ---
 
 ## 工具

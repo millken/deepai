@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/millken/deepai/pkg/models"
@@ -53,6 +55,7 @@ func TestBuildConfig_Gemini(t *testing.T) {
 	maxTok := 4096
 	temp := 0.7
 	req := ChatRequest{
+		Model:           "gemini-3-pro",
 		MaxTokens:       &maxTok,
 		Temperature:     &temp,
 		SystemPrompt:    "be terse",
@@ -77,6 +80,34 @@ func TestBuildConfig_Gemini(t *testing.T) {
 	}
 	if len(cfg.Tools) != 1 || len(cfg.Tools[0].FunctionDeclarations) != 1 {
 		t.Errorf("Tools = %+v, want one function declaration", cfg.Tools)
+	}
+}
+
+// The 2.5 generation (setup.go's defaults) only accepts thinkingBudget — a
+// thinkingLevel request 400s — so effort must map to a budget there.
+func TestBuildConfig_Gemini25ThinkingBudget(t *testing.T) {
+	p := &GeminiProvider{}
+	tests := []struct {
+		effort string
+		budget int32
+	}{
+		{"minimal", 1024},
+		{"low", 1024},
+		{"medium", 8192},
+		{"high", 24576},
+	}
+	for _, tt := range tests {
+		cfg := p.buildConfig(ChatRequest{Model: "gemini-2.5-pro", ReasoningEffort: tt.effort})
+		if cfg.ThinkingConfig == nil || cfg.ThinkingConfig.ThinkingBudget == nil || *cfg.ThinkingConfig.ThinkingBudget != tt.budget {
+			t.Errorf("buildConfig(gemini-2.5-pro, %q) = %+v, want budget %d", tt.effort, cfg.ThinkingConfig, tt.budget)
+		}
+		if cfg.ThinkingConfig != nil && cfg.ThinkingConfig.ThinkingLevel != "" {
+			t.Errorf("2.5 must not set ThinkingLevel (API rejects it), got %q", cfg.ThinkingConfig.ThinkingLevel)
+		}
+	}
+	cfg := p.buildConfig(ChatRequest{Model: "gemini-2.5-flash", ReasoningEffort: "high"})
+	if cfg.ThinkingConfig == nil || cfg.ThinkingConfig.ThinkingBudget == nil {
+		t.Errorf("gemini-2.5-flash must also map to budget, got %+v", cfg.ThinkingConfig)
 	}
 }
 
@@ -105,7 +136,10 @@ func TestMapMessagesToGemini_ToolResultMerged(t *testing.T) {
 		}},
 		{Role: models.RoleHuman, Content: "hint after tool"},
 	}
-	contents := mapMessagesToGemini(msgs)
+	contents, err := mapMessagesToGemini(msgs)
+	if err != nil {
+		t.Fatalf("mapMessagesToGemini: %v", err)
+	}
 	if len(contents) != 2 {
 		t.Fatalf("len(contents) = %d, want 2 (model + merged user)", len(contents))
 	}
@@ -140,7 +174,10 @@ func TestMapMessagesToGemini_FailedToolResultUsesErrorKey(t *testing.T) {
 			CallID: "call_2", ToolName: "grep", Status: models.CallStatusFailed,
 		}},
 	}
-	contents := mapMessagesToGemini(msgs)
+	contents, err := mapMessagesToGemini(msgs)
+	if err != nil {
+		t.Fatalf("mapMessagesToGemini: %v", err)
+	}
 	fr := contents[0].Parts[0].FunctionResponse
 	if fr == nil {
 		t.Fatal("expected FunctionResponse part")
@@ -160,7 +197,10 @@ func TestMapMessagesToGemini_Images(t *testing.T) {
 		Content: "look",
 		Images:  []models.MessageImage{{MimeType: "image/png", Base64: imgB64}},
 	}}
-	contents := mapMessagesToGemini(msgs)
+	contents, err := mapMessagesToGemini(msgs)
+	if err != nil {
+		t.Fatalf("mapMessagesToGemini: %v", err)
+	}
 	if len(contents) != 1 || len(contents[0].Parts) != 2 {
 		t.Fatalf("want 1 content with 2 parts, got %d/%d", len(contents), len(contents[0].Parts))
 	}
@@ -173,14 +213,14 @@ func TestMapMessagesToGemini_Images(t *testing.T) {
 	}
 }
 
-func TestMapMessagesToGemini_UndecodableImageSkipped(t *testing.T) {
+func TestMapMessagesToGemini_UndecodableImageFails(t *testing.T) {
 	msgs := []models.Message{{
 		Role:   models.RoleHuman,
 		Images: []models.MessageImage{{MimeType: "image/png", Base64: "!!not base64!!"}},
 	}}
-	contents := mapMessagesToGemini(msgs)
-	if len(contents) != 1 || len(contents[0].Parts) != 0 {
-		t.Fatalf("undecodable image should be skipped, got %d parts", len(contents[0].Parts))
+	_, err := mapMessagesToGemini(msgs)
+	if err == nil {
+		t.Fatal("undecodable image must fail the request, not be silently dropped")
 	}
 }
 
@@ -189,7 +229,10 @@ func TestMapMessagesToGemini_AssistantWithToolCalls(t *testing.T) {
 		Role:      models.RoleAI,
 		ToolCalls: []models.ToolCall{{ID: "c1", Name: "bash", Arguments: map[string]any{"cmd": "ls"}}},
 	}}
-	contents := mapMessagesToGemini(msgs)
+	contents, err := mapMessagesToGemini(msgs)
+	if err != nil {
+		t.Fatalf("mapMessagesToGemini: %v", err)
+	}
 	if len(contents) != 1 || contents[0].Role != genai.RoleModel {
 		t.Fatalf("want single model content, got %d", len(contents))
 	}
@@ -204,7 +247,10 @@ func TestMapMessagesToGemini_NilArgumentsEmptyMap(t *testing.T) {
 		Role:      models.RoleAI,
 		ToolCalls: []models.ToolCall{{ID: "c1", Name: "noop"}},
 	}}
-	contents := mapMessagesToGemini(msgs)
+	contents, err := mapMessagesToGemini(msgs)
+	if err != nil {
+		t.Fatalf("mapMessagesToGemini: %v", err)
+	}
 	fc := contents[0].Parts[0].FunctionCall
 	if fc.Args == nil {
 		t.Error("nil Arguments must become an empty map (wire never marshals null args)")
@@ -212,7 +258,10 @@ func TestMapMessagesToGemini_NilArgumentsEmptyMap(t *testing.T) {
 }
 
 func TestMapMessagesToGemini_EmptyAssistantPlaceholder(t *testing.T) {
-	contents := mapMessagesToGemini([]models.Message{{Role: models.RoleAI}})
+	contents, err := mapMessagesToGemini([]models.Message{{Role: models.RoleAI}})
+	if err != nil {
+		t.Fatalf("mapMessagesToGemini: %v", err)
+	}
 	parts := contents[0].Parts
 	if len(parts) != 1 || parts[0].Text != "(no response text)" {
 		t.Errorf("empty assistant must carry placeholder, got %+v", parts)
@@ -571,7 +620,14 @@ func TestGeminiConsumeStream_RetriesOn500(t *testing.T) {
 		fmt.Fprint(w, `{"error": {"code": 500, "message": "internal", "status": "INTERNAL"}}`)
 	})
 	ch := make(chan StreamChunk, 128)
-	retry, strip := p.consumeStream(context.Background(), ch, "gemini-2.5-pro", nil, &genai.GenerateContentConfig{}, true)
+	// Production Stream disables the client-level SDK retry per-request; a
+	// direct consumeStream test must do the same, or the 500 below is retried
+	// in HTTP with multi-second backoff before this provider's own loop ever
+	// sees it.
+	cfg := &genai.GenerateContentConfig{HTTPOptions: &genai.HTTPOptions{
+		RetryOptions: &genai.HTTPRetryOptions{Attempts: genai.Ptr(int32(1))},
+	}}
+	retry, strip := p.consumeStream(context.Background(), ch, "gemini-2.5-pro", nil, cfg, true)
 	if !retry || strip {
 		t.Fatalf("retry=%v strip=%v, want true/false for 500 before any emission", retry, strip)
 	}
@@ -659,6 +715,250 @@ func TestGeminiChat_ThinkingErrorRetriesWithoutConfig(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Errorf("calls = %d, want 2 (stripped ThinkingConfig retry)", calls)
+	}
+	if resp.Message.Content != "ok" {
+		t.Errorf("content = %q", resp.Message.Content)
+	}
+}
+
+// --- thought signature (must be echoed back or the next tool turn 400s) ---
+
+func TestMapMessagesToGemini_ThoughtSignatureEchoed(t *testing.T) {
+	msgs := []models.Message{{
+		Role: models.RoleAI,
+		ToolCalls: []models.ToolCall{{
+			ID: "c1", Name: "bash", Arguments: map[string]any{"cmd": "ls"},
+			ThoughtSignature: []byte("opaque-sig"),
+		}},
+	}}
+	contents, err := mapMessagesToGemini(msgs)
+	if err != nil {
+		t.Fatalf("mapMessagesToGemini: %v", err)
+	}
+	if got := string(contents[0].Parts[0].ThoughtSignature); got != "opaque-sig" {
+		t.Errorf("ThoughtSignature = %q, want opaque-sig echoed verbatim", got)
+	}
+}
+
+func TestGeminiConsumeStream_ThoughtSignatureCaptured(t *testing.T) {
+	sig := base64.StdEncoding.EncodeToString([]byte("sig-bytes"))
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		frame := map[string]any{
+			"candidates": []any{map[string]any{
+				"content": map[string]any{"role": "model", "parts": []any{map[string]any{
+					"functionCall":     map[string]any{"id": "call_1", "name": "bash", "args": map[string]any{"cmd": "ls"}},
+					"thoughtSignature": sig,
+				}}},
+			}},
+		}
+		geminiFrame(t, w, frame)
+		geminiFrame(t, w, geminiTextFrame("", "STOP"))
+	})
+	ch := make(chan StreamChunk, 128)
+	p.consumeStream(context.Background(), ch, "gemini-2.5-pro", nil, &genai.GenerateContentConfig{}, true)
+	var gotSig string
+	for _, c := range drainChunks(ch) {
+		for _, tc := range c.ToolCalls {
+			if string(tc.ThoughtSignature) != "" {
+				gotSig = string(tc.ThoughtSignature)
+			}
+		}
+	}
+	if gotSig != "sig-bytes" {
+		t.Errorf("ThoughtSignature = %q, want sig-bytes captured from wire", gotSig)
+	}
+}
+
+func TestGeminiChat_ThoughtSignatureCaptured(t *testing.T) {
+	sig := base64.StdEncoding.EncodeToString([]byte("chat-sig"))
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"id": "c1", "name": "bash", "args": {"cmd": "ls"}}, "thoughtSignature": %q}]}, "finishReason": "STOP"}]}`, sig)
+	})
+	resp, err := p.Chat(context.Background(), ChatRequest{
+		Model:    "gemini-2.5-pro",
+		Messages: []models.Message{{Role: models.RoleHuman, Content: "run ls"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if got := string(resp.Message.ToolCalls[0].ThoughtSignature); got != "chat-sig" {
+		t.Errorf("ThoughtSignature = %q, want chat-sig", got)
+	}
+}
+
+// TestGeminiChat_EchoesThoughtSignatureOnWire pins the exact hop the review
+// called missing: the tool-round REQUEST carrying the prior assistant
+// function call must include its thoughtSignature on the wire (the API 400s
+// the turn otherwise). The signed call arrives as stored history, mirroring
+// what the agent persists after capturing a signed function call.
+func TestGeminiChat_EchoesThoughtSignatureOnWire(t *testing.T) {
+	wantSig := base64.StdEncoding.EncodeToString([]byte("wire-sig"))
+	var gotSig string
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		var payload struct {
+			Contents []struct {
+				Role  string `json:"role"`
+				Parts []struct {
+					ThoughtSignature string `json:"thoughtSignature"`
+				} `json:"parts"`
+			} `json:"contents"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		for _, c := range payload.Contents {
+			if c.Role == "model" {
+				for _, part := range c.Parts {
+					if part.ThoughtSignature != "" {
+						gotSig = part.ThoughtSignature
+					}
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"candidates": [{"content": {"role": "model", "parts": [{"text": "done"}]}, "finishReason": "STOP"}]}`)
+	})
+	_, err := p.Chat(context.Background(), ChatRequest{
+		Model: "gemini-2.5-pro",
+		Messages: []models.Message{
+			{Role: models.RoleHuman, Content: "run ls"},
+			{Role: models.RoleAI, ToolCalls: []models.ToolCall{{
+				ID: "c1", Name: "bash", Arguments: map[string]any{"cmd": "ls"},
+				ThoughtSignature: []byte("wire-sig"),
+			}}},
+			{Role: models.RoleTool, Content: "ok", ToolResult: &models.ToolResult{
+				CallID: "c1", ToolName: "bash", Status: models.CallStatusCompleted,
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if gotSig != wantSig {
+		t.Errorf("wire thoughtSignature = %q, want %q — signature must survive onto the tool-round request", gotSig, wantSig)
+	}
+}
+
+// --- safety / prompt blocking must surface as errors, not empty success ---
+
+func TestGeminiConsumeStream_PromptBlockedSurfacesError(t *testing.T) {
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		geminiFrame(t, w, map[string]any{
+			"promptFeedback": map[string]any{"blockReason": "SAFETY"},
+		})
+	})
+	ch := make(chan StreamChunk, 128)
+	retry, _ := p.consumeStream(context.Background(), ch, "gemini-2.5-pro", nil, &genai.GenerateContentConfig{}, true)
+	if retry {
+		t.Fatal("prompt block must not be retried")
+	}
+	chunks := drainChunks(ch)
+	if len(chunks) != 1 || chunks[0].Err == nil || !chunks[0].Done {
+		t.Fatalf("want single Done chunk with Err, got %+v", chunks)
+	}
+}
+
+func TestGeminiConsumeStream_SafetyStopNoOutputIsError(t *testing.T) {
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		geminiFrame(t, w, geminiTextFrame("", "SAFETY"))
+	})
+	ch := make(chan StreamChunk, 128)
+	p.consumeStream(context.Background(), ch, "gemini-2.5-pro", nil, &genai.GenerateContentConfig{}, true)
+	chunks := drainChunks(ch)
+	if len(chunks) != 1 || chunks[0].Err == nil {
+		t.Fatalf("safety stop with no output must be an error, got %+v", chunks)
+	}
+}
+
+func TestGeminiConsumeStream_SafetyStopWithPartialOutputIsDone(t *testing.T) {
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		geminiFrame(t, w, geminiTextFrame("partial answer", "SAFETY"))
+	})
+	ch := make(chan StreamChunk, 128)
+	p.consumeStream(context.Background(), ch, "gemini-2.5-pro", nil, &genai.GenerateContentConfig{}, true)
+	chunks := drainChunks(ch)
+	last := chunks[len(chunks)-1]
+	if last.Err != nil || !last.Done || last.Stop != "safety" {
+		t.Fatalf("partial output + SAFETY must stay a normal Done with Stop set, got %+v", last)
+	}
+	if last.Message == nil || last.Message.Content != "partial answer" {
+		t.Errorf("partial content must be preserved, got %+v", last.Message)
+	}
+}
+
+func TestGeminiChat_PromptBlockedError(t *testing.T) {
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}`)
+	})
+	_, err := p.Chat(context.Background(), ChatRequest{
+		Model:    "gemini-2.5-pro",
+		Messages: []models.Message{{Role: models.RoleHuman, Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("prompt block must be an error, not an empty success")
+	}
+}
+
+func TestGeminiChat_NoCandidatesError(t *testing.T) {
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{}`)
+	})
+	_, err := p.Chat(context.Background(), ChatRequest{
+		Model:    "gemini-2.5-pro",
+		Messages: []models.Message{{Role: models.RoleHuman, Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("candidate-less response must be an error, not an empty success")
+	}
+}
+
+func TestGeminiChat_SafetyBlockedNoOutputError(t *testing.T) {
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"candidates": [{"content": {"role": "model", "parts": []}, "finishReason": "SAFETY"}]}`)
+	})
+	_, err := p.Chat(context.Background(), ChatRequest{
+		Model:    "gemini-2.5-pro",
+		Messages: []models.Message{{Role: models.RoleHuman, Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("safety block with no output must be an error")
+	}
+}
+
+// --- Chat retries transient failures via the client-level SDK retry ---
+
+func TestGeminiChat_RetriesOn429(t *testing.T) {
+	var calls atomic.Int32
+	p := newGeminiTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error": {"code": 429, "message": "quota exceeded", "status": "RESOURCE_EXHAUSTED"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}, "finishReason": "STOP"}]}`)
+	})
+	resp, err := p.Chat(context.Background(), ChatRequest{
+		Model:    "gemini-2.5-pro",
+		Messages: []models.Message{{Role: models.RoleHuman, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v (calls=%d)", err, calls.Load())
+	}
+	if got := calls.Load(); got < 2 {
+		t.Fatalf("calls = %d, want >= 2 (SDK retry on 429)", got)
 	}
 	if resp.Message.Content != "ok" {
 		t.Errorf("content = %q", resp.Message.Content)

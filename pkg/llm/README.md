@@ -43,6 +43,10 @@ API key 允许以 `pkg/secret` 的密封形式传入（来自 `.env`），`resol
 对明文是 no-op。未知 provider 或缺 key 不会让启动失败，而是得到一个 `UnavailableProvider`，在真正
 调用时才报错。
 
+gemini 原本走 openai 兼容协议，现改为原生协议：旧配置里 `gemini` + 指向 OpenAI 兼容网关的
+`base_url` 需改用 `openai-compat`。`GEMINI_BASE_URL` 是 API origin（SDK 自动拼版本段 `/v1`），
+不要带 `/v1beta` 等版本路径。
+
 ## 快速示例
 
 ```go

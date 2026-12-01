@@ -51,13 +51,20 @@ func (s CallStatus) Validate() error {
 
 // ToolCall represents a single invocation request for a tool.
 type ToolCall struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Arguments   map[string]any `json:"arguments,omitempty"`
-	Status      CallStatus     `json:"status"`
-	RequestedAt time.Time      `json:"requested_at,omitempty"`
-	StartedAt   time.Time      `json:"started_at,omitempty"`
-	CompletedAt time.Time      `json:"completed_at,omitempty"`
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments,omitempty"`
+	Status    CallStatus     `json:"status"`
+	// ThoughtSignature is an opaque per-call signature Gemini attaches to
+	// function calls from thinking models. It must be echoed back verbatim on
+	// the next request containing this call or the API rejects the turn with
+	// 400 (FinishReasonMissingThoughtSignature). Other providers leave it
+	// empty. Carried here — not in a provider-private struct — so it survives
+	// mergeToolCalls, compaction and the SQLite session store round-trip.
+	ThoughtSignature []byte    `json:"thought_signature,omitempty"`
+	RequestedAt      time.Time `json:"requested_at,omitempty"`
+	StartedAt        time.Time `json:"started_at,omitempty"`
+	CompletedAt      time.Time `json:"completed_at,omitempty"`
 }
 
 // Validate checks whether the tool call contains the minimum valid data.
