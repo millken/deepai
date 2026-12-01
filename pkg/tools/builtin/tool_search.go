@@ -60,9 +60,9 @@ func (d toolSearchDeps) handler(ctx context.Context, call models.ToolCall) (mode
 		}
 	}
 
-	terms := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
+	terms := normalizeTerms(strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
 		return unicode.IsSpace(r) || r == ',' || r == '/'
-	})
+	}))
 	if len(terms) == 0 {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("query is required")
 	}
@@ -107,11 +107,12 @@ func toolNameSet(r *tools.Registry) map[string]bool {
 	return names
 }
 
+type scored struct {
+	tool  models.Tool
+	score int
+}
+
 func rankToolMatches(candidates []models.Tool, terms []string) []models.Tool {
-	type scored struct {
-		tool  models.Tool
-		score int
-	}
 	var hits []scored
 	for _, t := range candidates {
 		s := toolMatchScore(t, terms)
@@ -120,11 +121,59 @@ func rankToolMatches(candidates []models.Tool, terms []string) []models.Tool {
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	hits = trimTailNoise(hits)
 	out := make([]models.Tool, 0, len(hits))
 	for _, h := range hits {
 		out = append(out, h.tool)
 	}
 	return out
+}
+
+// stopWords and the single-char rule keep OR semantics from turning
+// stop-word substrings ("a"/"to"/"in" inside "parse a pdf") into +3 name
+// hits on every tool; duplicate terms would otherwise double-count.
+var toolSearchStopWords = map[string]bool{
+	"a": true, "an": true, "the": true, "to": true, "in": true, "on": true,
+	"of": true, "for": true, "or": true, "and": true, "with": true, "from": true,
+	"by": true, "at": true, "is": true, "as": true,
+}
+
+// normalizeTerms dedupes and drops stop words, single characters, and — only
+// in a multi-word query — the generic qualifier "mcp": every MCP tool carries
+// Groups ["mcp", server], so "mcp github" with no GitHub server would score
+// every MCP tool +2 and load 8 unrelated ones into the carried session.
+// Searching "mcp" alone stays a valid way to enumerate MCP tools.
+func normalizeTerms(raw []string) []string {
+	seen := make(map[string]bool, len(raw))
+	multi := len(raw) > 1
+	var out []string
+	for _, t := range raw {
+		if len([]rune(t)) < 2 || toolSearchStopWords[t] || seen[t] {
+			continue
+		}
+		if multi && t == "mcp" {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+// trimTailNoise drops weak tail hits once a clear main hit exists: when the
+// top score is a multi-term or name+group hit (>= 4), single description
+// grazes (score*2 < max) are noise that would only fill the 8-load cap and
+// ride the carried session forever. Single-keyword queries (max <= 3) keep
+// their description fallback intact.
+func trimTailNoise(hits []scored) []scored {
+	if len(hits) < 2 || hits[0].score < 4 {
+		return hits
+	}
+	cut := 1
+	for cut < len(hits) && hits[cut].score*2 >= hits[0].score {
+		cut++
+	}
+	return hits[:cut]
 }
 
 // toolMatchScore is OR over terms with weighted ranking: any term hitting
@@ -154,6 +203,11 @@ func toolMatchScore(t models.Tool, terms []string) int {
 
 func groupsContain(groups []string, term string) bool {
 	for _, g := range groups {
+		// "builtin" is an internal tag every built-in tool carries; matching it
+		// would let "in"/"ui" (substrings of builtin) score every built-in +2.
+		if g == "builtin" {
+			continue
+		}
 		if strings.Contains(strings.ToLower(g), term) {
 			return true
 		}

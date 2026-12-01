@@ -76,7 +76,7 @@ tool_search("github")  →  下一轮 schema 带 mcp__github__*  →  run_code �
 |---|---|---|
 | 名称 | `tool_search` | 与 T8 的 skill 加载、Claude Code 同名工具对齐，模型有先验 |
 | 输入 | `query: string`（必填） | 按空白 / 逗号 / 斜杠切成词；**OR 语义**：任一词命中即候选，命中词数越多排越前（Phase 2 实测推翻了 v1 的 AND 设计：模型天然写多词查询 `"web fetch search navigate url"`，AND 让 50% 的调用零命中，「细化查询」提示从未被遵循） |
-| 匹配 | 对 name / Groups / description 做大小写不敏感子串匹配；单词得分 name=3 > group=2 > description=1，总分排序 | name 命中几乎一定是目标；description 命中噪声大，仅作兜底 |
+| 匹配 | 切词后 **`normalizeTerms`**：去重、丢单字符与英文虚词（a/an/the/to/in/on/of/for/or/and/with/from/by/at/is/as）、多词时丢泛限定词 `mcp`（单搜 `mcp` 保留）；`groupsContain` 跳过内部标签 `builtin`。对 name / Groups / description 做大小写不敏感子串匹配；单词得分 name=3 > group=2 > description=1，总分排序后 **`trimTailNoise`**：最高分 ≥4 时丢掉 `score×2 < max` 的尾项 | OR 下停用词/单字符会子串命中每个 name（+3），`builtin` 标签让 `in`/`ui` 命中全部内置（+2），`mcp` 让缺目标的 `"mcp github"` 加载 8 个无关 MCP 工具——三者都会借 #70 的 carry 持久化变成整场会话污染；尾噪截断防 1 分 description 擦边凑满 8 槽（#71 评审 M1/M2） |
 | 候选 | `all.List()` 减去 `loaded.List()` | 已加载的工具不重复出现、不重复加载（T2：Register 重名报错） |
 | 加载 | 命中项 `Register` 进 `loaded`，每次最多 `ToolSearchMaxLoad = 8` 个 | 防一次 `"mcp"` 把几十个 MCP 工具全拉回；超出只列名，提示细化 |
 | 输出 | `Loaded N of M matching tools` + 每项 `name: 首句 description`；零命中返回**未加载工具的 group 清单** | 零命中时给模型一个「有哪些类别」的锚点，而不是空手 |
@@ -156,6 +156,9 @@ todo_write skill task
 | `query` 空 / 全空白 / 纯分隔符（`,,///`） | handler 返回 error（`query is required`），走工具层失败 |
 | 零命中，有非 builtin 的未加载 group | **正常完成**，`No unloaded tool matched. Unloaded groups: document, web, ...` |
 | 零命中，剩余未加载工具仅有 `builtin` 组或已全部加载 | **正常完成**，`No unloaded tool matched.`（省略 groups 尾巴，不留悬空前缀） |
+| `query` 全是虚词/单字符（`a to in`） | `normalizeTerms` 后 `terms` 为空 → 同 `query is required` |
+| 多词查询含泛词 `mcp` 但目标缺失（`mcp github` 无 GitHub） | 零命中——`mcp` 在多词时被丢弃，让模型确认「不存在」而非加载 8 个无关 MCP 工具 |
+| 多词查询有明确主命中（max ≥ 4） | 1 分 description 擦边被 `trimTailNoise` 截掉，不占 8 槽、不进 carry；单词查询（max ≤ 3）保留 description 兜底 |
 
 ---
 
@@ -195,8 +198,12 @@ todo_write skill task
 | | `MoreTermsHitRanksHigher` | 多词查询命中多的工具排前，钉 c4 实测查询 `"web fetch search navigate url"`（Phase 2） |
 | | `ZeroHitListsUnloadedGroups` | 零命中给 group 锚点 |
 | | `RequiresQuery` | 空查询报错 |
-| | `TabAndNewlineSplitTerms` | `unicode.IsSpace` 切词：tab 分隔的两个词均参与匹配（Low-4） |
-| | `TabAndNewlineSplitTerms` | `unicode.IsSpace` 切词：tab 分隔的两个词均参与匹配（Low-4） |
+| | `ZeroHitWithoutGroupsOmitsHint` | 剩余仅 builtin 组时零命中省略 groups 尾巴（Low-4） |
+| | `TabAndNewlineSplitTerms` | `unicode.IsSpace` 切词：tab/newline 分隔的三个词各自命中对应工具（Low-4，#71 后改为真正验证切词） |
+| | `GenericMcpQualifierIgnoredInMultiWordQuery` | 多词查询丢泛限定词 mcp："mcp github" 无 GitHub 时零命中；单搜 "mcp" 仍可枚举（#71 M1） |
+| | `BuiltinGroupAndStopWordsDoNotHit` | builtin 组标签与停用词/单字符不产生假命中（#71 M1） |
+| | `DuplicateTermsDoNotDoubleCount` | 重复词去重不计双分（#71 M1） |
+| | `TailNoiseTrimmedBehindClearHit` | max≥4 时 1 分 description 擦边被截断；单词查询保留兜底（#71 M2） |
 | | `OnLoadReceivesLoadedNames` | onLoad 收到加载名列表，零命中不触发（Medium-3 的钩子） |
 | `pkg/agent/toolsearch_test.go` | `NarrowsToCoreSet` | `a.tools` 只含核心集 + tool_search；`allTools` 含全部 + plan tools；进程级 base 零污染 |
 | | `OffLeavesRegistryWhole` | 默认关：所有现有调用方看到的就是它注册的 |
@@ -224,5 +231,6 @@ todo_write skill task
 
 - 2026-12-01 v2（PR #70 评审响应，6 条全修）：**High-1** 收窄必须在 `enterPlanMode()` 之前——`PlanMode: true` 构造会把 `write_plan`/`exit_plan_mode` 裁掉、`allTools` 困在只读集、退出还原成未收窄全量（§4.1，新增 `PlanModeStartKeepsPlanToolsAndCoreOnExit`）；**High-2** `skill`/`todo_write`/`task` 入核心集——三者与 prompt 直接绑定，纠偏 v1「task 按开关注册」的错误表述（§4.3）；**Medium-3** 已加载名随 `SessionCarry` 跨轮保留 + 加载时失效 token 锚点，v1「不跨 Run 持久」的设计被评审推翻（§4.2，新增 `LoadedNamesCarryAcrossRuns`）；**Low-4** `unicode.IsSpace` 切词、纯分隔符报错、零命中无 group 时省略尾巴；**Low-5** `config.yaml` `tool_search: true` 桥接；**Low-6** 缩进/注释截断/重复断言。
 
+- 2026-12-01 v4（PR #71 评审响应，2 Medium + 1 Low 全修）：OR 语义的两处副作用被 #70 的 `SessionCarry.loadedTools` 持久化放大。**M1** 泛词/停用词假命中——`groupsContain` 跳过内部标签 `builtin`（`in`/`ui` 子串命中全部内置 +2）；`normalizeTerms` 去重、丢单字符与英文虚词（`parse a pdf` 的 `a` 子串命中每个 name +3）、多词时丢泛限定词 `mcp`（schema 示例 `"mcp github"` 无 GitHub 时给全部 MCP 工具 +2，灌满 8 槽永久进 carry；单搜 `mcp` 保留枚举）。**M2** 1 分尾噪凑满上限——`trimTailNoise`：最高分 ≥4 时丢 `score×2 < max` 的 description 擦边项，单词查询（max ≤3）保留兜底；c2 实测 `"web search"` 15 命中加载前 8 → 只加载 ≥3 分的 4 个。**L3** 设计稿 §9 `ZeroHitWithoutGroupsOmitsHint` 行被误覆盖已恢复；`TabAndNewlineSplitTerms` 改用 `"docx\tfigma\nweb"` 真正验证切词（OR 下原用例只靠首词即可通过）。新增 5 用例钉住。
 - 2026-12-01 v3（Phase 2 实测纠偏）：**匹配语义 AND → OR**。4 case × 2 臂实测：输入 token −54.9%（判据 ≥25% 大胜）、完成率 4/4、但 6 次 tool_search 调用 **3 次零命中**——全是多词查询，`"web fetch search navigate url"` 这类天然表达在 AND 下必然撞墙。v1「宁可零命中让模型细化」的假设被实测推翻。§3 输入行与 §9 测试表同步。
 - 2026-12-01 v1：实现期两处实测纠偏记入正文——§4.1 收窄必须在 Clone 之后（T13），§5 gate 必须独立于 task 块。
