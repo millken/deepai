@@ -69,8 +69,8 @@ type ChatRequest struct {
 	SystemPrompt    string           `json:"system_prompt,omitempty"`
 	// ImageDetail controls the vision detail level for OpenAI-compatible
 	// providers. "low" (default) uses a single tile (~170 tokens); "high" uses
-	// multiple tiles for finer detail. Anthropic ignores this field (it uses
-	// automatic rescaling).
+	// multiple tiles for finer detail. Anthropic and Gemini ignore this field
+	// (they use automatic rescaling).
 	ImageDetail string            `json:"image_detail,omitempty"`
 	OnChunk     func(StreamChunk) `json:"-"`
 }

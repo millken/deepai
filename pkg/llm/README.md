@@ -1,7 +1,8 @@
 # llm 包
 
-`llm` 定义与后端语言模型交互的抽象接口，并自带两个手写的 HTTP provider——不依赖任何第三方 LLM SDK
-（早前的 eino / litellm 封装已移除）。
+`llm` 定义与后端语言模型交互的抽象接口，并自带三个 provider 实现：anthropic 与 openai 兼容两个手写
+HTTP provider（不依赖第三方 LLM SDK，早前的 eino / litellm 封装已移除），以及基于官方
+`google.golang.org/genai` SDK 的 gemini 原生 provider。
 
 ## 结构
 
@@ -9,6 +10,7 @@
 |---|---|
 | `provider.go` | `LLMProvider` 接口与跨 provider 的请求/响应类型 |
 | `anthropic.go` | Anthropic Messages API（原生请求格式与 SSE 事件流） |
+| `gemini.go` | Gemini GenerateContent API（官方 genai SDK，原生请求格式） |
 | `openai_compat.go` | OpenAI 兼容格式，覆盖其余全部 provider |
 | `http.go` | 共用的 HTTP 客户端、超时、重试 |
 | `stream_trace.go` | `DEEPAI_STREAM_TRACE_FILE` 下把原始 SSE 落盘，用于排流式问题 |
@@ -33,8 +35,9 @@
 | name | API key | base URL 覆盖 | kind |
 |---|---|---|---|
 | `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL` | anthropic |
+| `gemini` | `GEMINI_API_KEY` | `GEMINI_BASE_URL` | gemini |
 | `openai` / `openai-compat` | `OPENAI_API_KEY` | `OPENAI_BASE_URL` | openai |
-| `qwen` / `gemini` / `groq` / `ollama` / `glm` / `bedrock` / `deepseek` | `<NAME>_API_KEY` | — | openai |
+| `qwen` / `groq` / `ollama` / `glm` / `bedrock` / `deepseek` | `<NAME>_API_KEY` | — | openai |
 
 API key 允许以 `pkg/secret` 的密封形式传入（来自 `.env`），`resolveConfig` 里统一 `secret.Reveal`；
 对明文是 no-op。未知 provider 或缺 key 不会让启动失败，而是得到一个 `UnavailableProvider`，在真正

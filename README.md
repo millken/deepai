@@ -327,7 +327,7 @@ deepai plugin remove <name>      # 移除插件
 
 ## LLM 提供商
 
-DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口（`Chat` / `Stream`）。底层分为两种协议实现：`anthropic` 原生协议与 `openai` 兼容协议。
+DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口（`Chat` / `Stream`）。底层分为三种协议实现：`anthropic` 原生协议、`openai` 兼容协议与 `gemini` 原生协议。
 
 | 提供商 | API Key 环境变量 | 协议 | 备注 |
 |--------|------------------|------|------|
@@ -335,7 +335,7 @@ DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口�
 | `anthropic` | `ANTHROPIC_API_KEY` | anthropic | 支持 `ANTHROPIC_BASE_URL` |
 | `qwen` | `QWEN_API_KEY` | openai | 通义千问 |
 | `deepseek` | `DEEPSEEK_API_KEY` | openai | DeepSeek |
-| `gemini` | `GEMINI_API_KEY` | openai | Google Gemini |
+| `gemini` | `GEMINI_API_KEY` | gemini | Google Gemini，支持 `GEMINI_BASE_URL` |
 | `groq` | `GROQ_API_KEY` | openai | Groq |
 | `glm` | `GLM_API_KEY` | openai | 智谱 GLM |
 | `ollama` | `OLLAMA_API_KEY` | openai | 本地 Ollama |
