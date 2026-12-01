@@ -51,7 +51,7 @@ func TestGlobHandler_RecursiveSubdirAndDirectoryListing(t *testing.T) {
 		t.Fatalf("sub/**/*.go got %v, want %v", got, want)
 	}
 
-	// 2. Pure directory listing ({root: dir}) must exclude .git, node_modules, vendor.
+	// 2. Pure directory listing ({root: dir}) must hide dotfiles (.git) while keeping top-level vendor/ and normal entries.
 	res, err = GlobHandler(context.Background(), models.ToolCall{
 		ID:        "g2",
 		Name:      "glob",
@@ -64,7 +64,12 @@ func TestGlobHandler_RecursiveSubdirAndDirectoryListing(t *testing.T) {
 	if err := json.Unmarshal([]byte(res.Content), &got); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	wantDir := []string{filepath.Join(dir, "root.go"), filepath.Join(dir, "sub")}
+	wantDir := []string{
+		filepath.Join(dir, "node_modules"),
+		filepath.Join(dir, "root.go"),
+		filepath.Join(dir, "sub"),
+		filepath.Join(dir, "vendor"),
+	}
 	slices.Sort(got)
 	slices.Sort(wantDir)
 	if !slices.Equal(got, wantDir) {

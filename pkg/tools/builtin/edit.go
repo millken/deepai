@@ -57,16 +57,14 @@ func EditFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 		}
 	}
 
-	// Multi-hunk mode dispatches first (HASHLINE_EDIT_DESIGN §17.2 D5): each
-	// hunk carries its own new_string, so the top-level key checks below do
-	// not apply; every other top-level locator argument is ignored.
+	// Multi-hunk mode dispatches first: each hunk carries its own old_string
+	// and new_string, so the top-level key checks below do not apply.
 	if editsRaw, hasEdits := args["edits"]; hasEdits {
 		return editByHunks(ctx, call, path, displayPath, editsRaw)
 	}
 
-	// A missing key is not an empty string: in hash mode "" means "delete the
-	// range", so a model that forgot new_string must get an error, not a
-	// silent deletion.
+	// A missing key is not an empty string: an explicit "" deletes old_string,
+	// so a model that forgot new_string must get an error, not a silent deletion.
 	newRaw, hasNew := args["new_string"]
 	newStr, newIsString := newRaw.(string)
 	if !hasNew || !newIsString {

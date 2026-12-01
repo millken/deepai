@@ -358,7 +358,7 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		} else {
 			for _, e := range entries {
 				name := e.Name()
-				if globSkipDir(name) || strings.HasPrefix(name, ".") {
+				if strings.HasPrefix(name, ".") {
 					continue
 				}
 				matches = append(matches, filepath.Join(root, name))
