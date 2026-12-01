@@ -88,6 +88,40 @@ func TestApplyTokenEfficiencyEnv_RunCode(t *testing.T) {
 	})
 }
 
+// tool_search: true bridges to DEEPAI_TOOL_SEARCH=1 the same way run_code
+// does (env wins, false/absent must not set it).
+func TestApplyTokenEfficiencyEnv_ToolSearch(t *testing.T) {
+	t.Run("config enables", func(t *testing.T) {
+		t.Setenv("DEEPAI_TOOL_SEARCH", "")
+		os.Unsetenv("DEEPAI_TOOL_SEARCH")
+
+		applyTokenEfficiencyEnv(Config{ToolSearch: true})
+
+		if got := os.Getenv("DEEPAI_TOOL_SEARCH"); got != "1" {
+			t.Errorf("DEEPAI_TOOL_SEARCH = %q, want 1", got)
+		}
+	})
+	t.Run("env wins over config", func(t *testing.T) {
+		t.Setenv("DEEPAI_TOOL_SEARCH", "0")
+
+		applyTokenEfficiencyEnv(Config{ToolSearch: true})
+
+		if got := os.Getenv("DEEPAI_TOOL_SEARCH"); got != "0" {
+			t.Errorf("env should win: DEEPAI_TOOL_SEARCH = %q", got)
+		}
+	})
+	t.Run("default off", func(t *testing.T) {
+		t.Setenv("DEEPAI_TOOL_SEARCH", "")
+		os.Unsetenv("DEEPAI_TOOL_SEARCH")
+
+		applyTokenEfficiencyEnv(Config{})
+
+		if _, set := os.LookupEnv("DEEPAI_TOOL_SEARCH"); set {
+			t.Error("false config must not set DEEPAI_TOOL_SEARCH")
+		}
+	})
+}
+
 // run_code YAML field round-trips through LoadConfig.
 func TestConfig_RunCodeYAML(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")

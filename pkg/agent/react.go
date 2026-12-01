@@ -254,6 +254,12 @@ type Agent struct {
 	// session and is unchanged on disk. Rides the carried session when one
 	// exists so reads survive the per-turn Agent churn; otherwise per-Run.
 	readTracker *tools.ReadTracker
+
+	// allTools is the unrestricted registry a.tools was narrowed from when
+	// AgentConfig.ToolSearch is on: a.tools then holds only the core set plus
+	// whatever tool_search has loaded so far, while this keeps the full set
+	// tool_search searches. nil when ToolSearch is off (a.tools IS the set).
+	allTools *tools.Registry
 }
 
 func New(cfg AgentConfig) *Agent {
@@ -389,6 +395,16 @@ func New(cfg AgentConfig) *Agent {
 			a.registerPlanTools()
 		}
 
+		// After the plan-tools Clone above, and before a PlanMode start: the
+		// closure narrowToCoreTools binds must capture a.tools itself (a Clone
+		// would orphan it), and enterPlanMode must narrow the already-core set
+		// so a PlanMode:true start saves the core set as fullTools, not the
+		// unrestricted registry.
+		if cfg.ToolSearch {
+			a.allTools = a.tools
+			a.tools = a.narrowToCoreTools()
+		}
+
 		// Start in plan mode if requested (e.g. user typed /plan).
 		if cfg.PlanMode {
 			a.enterPlanMode()
@@ -514,6 +530,46 @@ func cloneRegistryWithPresentFileTool(base *tools.Registry, presentFiles *tools.
 	}
 	_ = cloned.Register(tools.PresentFileTool(presentFiles))
 	return cloned
+}
+
+// coreToolNames is what a ToolSearch agent carries in every request: every
+// tool the system prompt names explicitly (file-op rule, todo guidance, the
+// unconditional skill catalog, delegation), so the prompt never describes a
+// tool the model cannot call this turn, and no mid-Run tool_search load can
+// rewrite BuildSystemPrompt and break the per-Run prefix cache. Names absent
+// from the base registry (skill/task/enter_plan_mode are registered
+// conditionally) are skipped by RestrictTo. Only run_code, behind its own
+// switch, is left for tool_search.
+var coreToolNames = []string{
+	"bash", "read_file", "edit_file", "write_file", "glob", "grep", "find", "list_dir",
+	"code_map", "recall_output", "ask_clarification", "present_file", "enter_plan_mode",
+	"todo_write", "skill", "task",
+}
+
+// narrowToCoreTools returns a fresh registry holding only coreToolNames from
+// a.allTools plus tool_search bound to (a.allTools, the new registry), and
+// replays the names a carried session already loaded. base itself is
+// untouched — the REPL shares it across turns. onLoad mirrors every new
+// load back onto the carry and invalidates the token anchor: the anchor's
+// provider count was taken against the previous schema set, and the next
+// estimate would otherwise miss the added schema bytes (or, across a user
+// turn, still count unloaded ones).
+func (a *Agent) narrowToCoreTools() *tools.Registry {
+	loaded := a.allTools.RestrictTo(coreToolNames)
+	_ = loaded.Register(builtin.ToolSearchTool(a.allTools, loaded, func(names []string) {
+		if a.session != nil {
+			a.session.loadedTools = append(a.session.loadedTools, names...)
+		}
+		a.setTokenAnchor(0, 0)
+	}))
+	if a.session != nil {
+		for _, name := range a.session.loadedTools {
+			if t := a.allTools.Get(name); t != nil {
+				_ = loaded.Register(*t)
+			}
+		}
+	}
+	return loaded
 }
 
 func (a *Agent) Events() <-chan AgentEvent {

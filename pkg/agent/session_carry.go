@@ -55,6 +55,13 @@ type SessionCarry struct {
 	// is processed (react.go, alongside the "skill" case) and read back by
 	// New() at the start of the next Run sharing this carry.
 	todos []builtin.TodoItem
+	// loadedTools carries the tool_search-loaded names across Runs, like
+	// todos above: the REPL builds a fresh Agent per user turn, and without
+	// this the next turn's a.tools resets to the core set while the history
+	// still shows "Loaded N of M matching tools" — the model would either
+	// call a now-missing tool or spend a re-search round trip. /clear replaces
+	// the whole carry and drops it.
+	loadedTools []string
 
 	// lastInputTokens/lastTokenCountMsgs mirror Agent's own token-count
 	// anchor (see estimateContextTokens's doc comment) across Runs.

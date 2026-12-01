@@ -377,6 +377,7 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 		SessionSummaryDisabled: cfg.SessionSummaryDisabled,
 		SessionSummaryModel:    strings.TrimSpace(cfg.SessionSummaryModel),
 		ToolOffloadBytes:       cfg.ToolOffloadBytes,
+		ToolSearch:             toolSearchEnabled(),
 		MemoryExtractor:        memExtractor,
 		PreferenceExtractor:    prefExtractor,
 		SessionRepo:            sessStore,
@@ -483,6 +484,17 @@ func registerChatTools(registry *tools.Registry, modelRegistry *llm.ModelRegistr
 // DEEPAI_* toggles resolve: any non-empty truthy value enables.
 func runCodeEnabled() bool {
 	v := strings.TrimSpace(os.Getenv("DEEPAI_RUN_CODE"))
+	switch strings.ToLower(v) {
+	case "", "0", "false", "no", "off":
+		return false
+	}
+	return true
+}
+
+// toolSearchEnabled resolves the DEEPAI_TOOL_SEARCH gate the same way
+// runCodeEnabled does.
+func toolSearchEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("DEEPAI_TOOL_SEARCH"))
 	switch strings.ToLower(v) {
 	case "", "0", "false", "no", "off":
 		return false
