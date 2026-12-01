@@ -410,14 +410,6 @@ func displayVirtualPath(ctx context.Context, path string) string {
 	if virtual := displayVirtualUserDataPath(ctx, path); virtual != "" {
 		return virtual
 	}
-	threadID := tools.ThreadIDFromContext(ctx)
-	if threadID != "" {
-		if root, err := tools.ACPWorkspaceDir(threadID); err == nil {
-			if virtual := displayVirtualPathFromRoot(path, root, "/mnt/acp-workspace"); virtual != "" {
-				return virtual
-			}
-		}
-	}
 	return path
 }
 

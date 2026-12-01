@@ -27,9 +27,9 @@ func TestMain(m *testing.M) {
 
 var mcpExamplePath = sync.OnceValue(func() string {
 	bin := filepath.Join(os.TempDir(), "deepai-mcp-example-test")
-	out, err := exec.Command("go", "build", "-o", bin, "../../cmd/mcp-example").CombinedOutput()
+	out, err := exec.Command("go", "build", "-o", bin, "./testdata/mockserver").CombinedOutput()
 	if err != nil {
-		panic(fmt.Sprintf("pre-build cmd/mcp-example: %v: %s", err, out))
+		panic(fmt.Sprintf("pre-build mockserver: %v: %s", err, out))
 	}
 	return bin
 })

@@ -456,15 +456,12 @@ func registerTools(registry *tools.Registry, modelReg *llm.ModelRegistry, defaul
 	all := []models.Tool{
 		builtin.BashTool(),
 		builtin.CIWaitTool(),
-		builtin.FigmaTool(),
 		clarification.AskClarificationToolWithMode(cfg.IsAutonomous()),
 		tools.TaskTool(agent.NewSubagentPool(subExecutor, subagentTimeout), agentOpts),
-		tools.GitAutoCommitTool(defaultProvider),
 	}
 	all = append(all, builtin.FileTools()...)
 	all = append(all, builtin.RecallOutputTool(agent.DefaultOffloadDir()))
 	all = append(all, builtin.WebTools()...)
-	all = append(all, builtin.DocxTools()...)
 	all = append(all, builtin.TodoWriteTool())
 	for _, t := range all {
 		if err := registry.Register(t); err != nil {

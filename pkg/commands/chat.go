@@ -414,10 +414,9 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 // registerChatTools returns the subagent pool so the REPL can cancel a single
 // task from the UI; the pool is created here because this is where the tool
 // registry is assembled.
-func registerChatTools(registry *tools.Registry, modelRegistry *llm.ModelRegistry, defaultProvider llm.LLMProvider, autonomous bool, workDir string, contextWindow int, temperature *float64, pluginAgentDirs []string, agentOpts []tools.AgentOption, skillReg *skill.Registry, instructions string, subagentTimeout time.Duration) *subagent.Pool {
+func registerChatTools(registry *tools.Registry, modelRegistry *llm.ModelRegistry, _ llm.LLMProvider, autonomous bool, workDir string, contextWindow int, temperature *float64, pluginAgentDirs []string, agentOpts []tools.AgentOption, skillReg *skill.Registry, instructions string, subagentTimeout time.Duration) *subagent.Pool {
 	mustRegisterTool(registry, builtin.BashTool())
 	mustRegisterTool(registry, builtin.CIWaitTool())
-	mustRegisterTool(registry, builtin.FigmaTool())
 	mustRegisterTool(registry, clarification.AskClarificationToolWithMode(autonomous))
 
 	// Subagent tools. pluginAgentDirs is the same slice EnumerateAgents used, so
@@ -439,16 +438,12 @@ func registerChatTools(registry *tools.Registry, modelRegistry *llm.ModelRegistr
 	// subagent_timeout in config.yaml, is what turns the wrap-up on.
 	subPool := agent.NewSubagentPool(subExecutor, subagentTimeout)
 	mustRegisterTool(registry, tools.TaskTool(subPool, agentOpts))
-	mustRegisterTool(registry, tools.GitAutoCommitTool(defaultProvider))
 
 	for _, tool := range builtin.FileTools() {
 		mustRegisterTool(registry, tool)
 	}
 	mustRegisterTool(registry, builtin.RecallOutputTool(agent.DefaultOffloadDir()))
 	for _, tool := range builtin.WebTools() {
-		mustRegisterTool(registry, tool)
-	}
-	for _, tool := range builtin.DocxTools() {
 		mustRegisterTool(registry, tool)
 	}
 	// todo_write reaches the main interactive agent through this registry,

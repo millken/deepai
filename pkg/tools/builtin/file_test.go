@@ -81,35 +81,6 @@ func TestWriteFileHandlerWritesToResolvedVirtualPath(t *testing.T) {
 	}
 }
 
-func TestReadFileHandlerResolvesACPWorkspaceVirtualPath(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("DEEPAI_DATA_ROOT", root)
-
-	threadID := "thread-read-acp"
-	target := filepath.Join(root, "threads", threadID, "acp-workspace", "out", "report.txt")
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(target, []byte("from acp"), 0o644); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-
-	ctx := tools.WithThreadID(context.Background(), threadID)
-	result, err := ReadFileHandler(ctx, models.ToolCall{
-		ID:   "call-acp-read",
-		Name: "read_file",
-		Arguments: map[string]any{
-			"path": "/mnt/acp-workspace/out/report.txt",
-		},
-	})
-	if err != nil {
-		t.Fatalf("ReadFileHandler() error = %v", err)
-	}
-	if want := numberedFileText("from acp"); result.Content != want {
-		t.Fatalf("content=%q want %q", result.Content, want)
-	}
-}
-
 func TestReadFileHandler_PathAliases(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "alias.txt")
 	if err := os.WriteFile(path, []byte("alias-content"), 0o644); err != nil {
@@ -332,21 +303,16 @@ func TestResolveWritablePath_MatchesReadableForVirtualPaths(t *testing.T) {
 	t.Setenv("DEEPAI_DATA_ROOT", t.TempDir())
 	ctx := tools.WithThreadID(context.Background(), "thread-x")
 
-	// Writes must resolve virtual prefixes the same way reads do; previously
-	// resolveWritablePath only handled /mnt/user-data, so /mnt/acp-workspace
-	// writes leaked to a literal host path while reads went to the thread dir.
 	for _, p := range []string{
 		"/mnt/user-data/out.txt",
-		"/mnt/acp-workspace/result.txt",
 		"/some/real/path.go",
 	} {
 		if w, r := resolveWritablePath(ctx, p), resolveReadablePath(ctx, p); w != r {
 			t.Fatalf("resolve mismatch for %q: write=%q read=%q", p, w, r)
 		}
 	}
-	// And the acp-workspace write must NOT stay the literal virtual path.
-	if got := resolveWritablePath(ctx, "/mnt/acp-workspace/result.txt"); strings.HasPrefix(got, "/mnt/") {
-		t.Fatalf("acp-workspace write not resolved: %q", got)
+	if got := resolveWritablePath(ctx, "/mnt/user-data/out.txt"); strings.HasPrefix(got, "/mnt/") {
+		t.Fatalf("user-data write not resolved: %q", got)
 	}
 }
 
