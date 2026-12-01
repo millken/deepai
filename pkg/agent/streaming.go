@@ -257,6 +257,14 @@ func mergeToolCalls(existing, incoming []models.ToolCall) []models.ToolCall {
 				if call.Status != "" {
 					existing[idx].Status = call.Status
 				}
+				// Gemini's per-call thought signature rides on whichever chunk
+				// carries it — often only the final Done chunk, after the ID'd
+				// intermediate chunk already landed here. The signature must
+				// survive the merge: it is echoed back on the next request or
+				// Gemini rejects the turn with 400.
+				if len(existing[idx].ThoughtSignature) == 0 {
+					existing[idx].ThoughtSignature = call.ThoughtSignature
+				}
 				continue
 			}
 			indexByID[call.ID] = len(existing)

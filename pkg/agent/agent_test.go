@@ -1915,6 +1915,31 @@ func TestMergeToolCalls_EmptyIDsDoNotCollide(t *testing.T) {
 	}
 }
 
+// TestMergeToolCalls_ThoughtSignatureSurvivesMerge pins the Gemini thought
+// signature contract at the merge layer: the signature often arrives only on
+// the final Done chunk, after the ID'd intermediate chunk already landed —
+// the merge must adopt it, or the next tool request 400s the turn.
+func TestMergeToolCalls_ThoughtSignatureSurvivesMerge(t *testing.T) {
+	merged := mergeToolCalls(
+		[]models.ToolCall{{ID: "x", Name: "bash", Arguments: map[string]any{"cmd": "ls"}}},
+		[]models.ToolCall{{ID: "x", ThoughtSignature: []byte("sig")}},
+	)
+	if len(merged) != 1 {
+		t.Fatalf("same-ID calls should merge into 1, got %d", len(merged))
+	}
+	if string(merged[0].ThoughtSignature) != "sig" {
+		t.Fatalf("merge dropped the thought signature: %+v", merged[0])
+	}
+	// An existing signature is not clobbered by a later empty one.
+	merged = mergeToolCalls(
+		[]models.ToolCall{{ID: "x", Name: "bash", ThoughtSignature: []byte("keep")}},
+		[]models.ToolCall{{ID: "x"}},
+	)
+	if string(merged[0].ThoughtSignature) != "keep" {
+		t.Fatalf("existing thought signature was clobbered: %+v", merged[0])
+	}
+}
+
 type modelCaptureProvider struct {
 	mu    sync.Mutex
 	model string

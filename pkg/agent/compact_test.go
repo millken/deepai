@@ -471,3 +471,28 @@ func TestCompactOnOverflow_MeasuresAgedViewNotCanonicalBytes(t *testing.T) {
 			"estimate (%d); it is measuring canonical bytes instead of the aged view", beforeTokens, rawCanonicalEstimate)
 	}
 }
+
+// TestCompactAssistantMessage_ThoughtSignaturePreserved pins the Gemini
+// thought signature contract at the compaction layer: compacted history is
+// still sent back to the API, and a missing signature 400s the turn.
+func TestCompactAssistantMessage_ThoughtSignaturePreserved(t *testing.T) {
+	msg := models.Message{
+		ID:        "a1",
+		SessionID: "s1",
+		Role:      models.RoleAI,
+		ToolCalls: []models.ToolCall{{
+			ID:               "c1",
+			Name:             "bash",
+			Status:           models.CallStatusCompleted,
+			Arguments:        map[string]any{"cmd": "ls"},
+			ThoughtSignature: []byte("sig-must-survive"),
+		}},
+	}
+	out := compactAssistantMessage(msg)
+	if len(out.ToolCalls) != 1 {
+		t.Fatalf("want 1 tool call, got %d", len(out.ToolCalls))
+	}
+	if string(out.ToolCalls[0].ThoughtSignature) != "sig-must-survive" {
+		t.Fatalf("compaction dropped the thought signature: %+v", out.ToolCalls[0])
+	}
+}

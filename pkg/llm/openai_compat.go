@@ -19,7 +19,7 @@ import (
 )
 
 // OpenAICompatProvider implements LLMProvider using the official openai-go SDK.
-// It covers all OpenAI-compatible providers (openai, qwen, gemini, groq, ollama, glm, bedrock, deepseek, openai-compat).
+// It covers all OpenAI-compatible providers (openai, qwen, groq, ollama, glm, bedrock, deepseek, openai-compat).
 type OpenAICompatProvider struct {
 	provider string
 	client   openai.Client

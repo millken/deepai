@@ -22,14 +22,14 @@ type ProviderConfig struct {
 type providerDef struct {
 	apiKeyVar  string
 	baseURLVar string
-	kind       string // "anthropic" or "openai"
+	kind       string // "anthropic", "openai" or "gemini"
 }
 
 var providerDefs = map[string]providerDef{
 	"openai":        {"OPENAI_API_KEY", "OPENAI_BASE_URL", "openai"},
 	"anthropic":     {"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "anthropic"},
 	"qwen":          {"QWEN_API_KEY", "", "openai"},
-	"gemini":        {"GEMINI_API_KEY", "", "openai"},
+	"gemini":        {"GEMINI_API_KEY", "GEMINI_BASE_URL", "gemini"},
 	"groq":          {"GROQ_API_KEY", "", "openai"},
 	"ollama":        {"OLLAMA_API_KEY", "", "openai"},
 	"glm":           {"GLM_API_KEY", "", "openai"},
@@ -94,6 +94,8 @@ func buildProvider(name string, cfg resolvedConfig) (LLMProvider, error) {
 		return NewAnthropicProvider(cfg.apiKey, cfg.baseURL, cfg.httpClient)
 	case "openai":
 		return NewOpenAICompatProvider(name, cfg.apiKey, cfg.baseURL, cfg.httpClient)
+	case "gemini":
+		return NewGeminiProvider(cfg.apiKey, cfg.baseURL, cfg.httpClient)
 	default:
 		return nil, fmt.Errorf("unknown provider kind %q", cfg.kind)
 	}

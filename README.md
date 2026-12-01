@@ -327,7 +327,7 @@ deepai plugin remove <name>      # 移除插件
 
 ## LLM 提供商
 
-DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口（`Chat` / `Stream`）。底层分为两种协议实现：`anthropic` 原生协议与 `openai` 兼容协议。
+DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口（`Chat` / `Stream`）。底层分为三种协议实现：`anthropic` 原生协议、`openai` 兼容协议与 `gemini` 原生协议。
 
 | 提供商 | API Key 环境变量 | 协议 | 备注 |
 |--------|------------------|------|------|
@@ -335,7 +335,7 @@ DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口�
 | `anthropic` | `ANTHROPIC_API_KEY` | anthropic | 支持 `ANTHROPIC_BASE_URL` |
 | `qwen` | `QWEN_API_KEY` | openai | 通义千问 |
 | `deepseek` | `DEEPSEEK_API_KEY` | openai | DeepSeek |
-| `gemini` | `GEMINI_API_KEY` | openai | Google Gemini |
+| `gemini` | `GEMINI_API_KEY` | gemini | Google Gemini，支持 `GEMINI_BASE_URL` |
 | `groq` | `GROQ_API_KEY` | openai | Groq |
 | `glm` | `GLM_API_KEY` | openai | 智谱 GLM |
 | `ollama` | `OLLAMA_API_KEY` | openai | 本地 Ollama |
@@ -343,6 +343,8 @@ DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口�
 | `openai-compat` | `OPENAI_API_KEY` | openai | 任意 OpenAI 兼容网关 |
 
 切换提供商只需修改 `config.yaml` 的 `provider` 字段或重新运行 `deepai setup provider`。
+
+> **gemini 协议迁移说明**：`gemini` 现在走 Gemini 原生协议（`generateContent`）。此前 `gemini` 走 OpenAI 兼容协议，且几乎只能在配了 `base_url` 指向 OpenAI 兼容网关时才能工作——这类配置请把 `provider` 改为 `openai-compat`（沿用原网关地址与 key），否则同样的配置会以原生协议打到网关上。直连官方 API 则无需 base URL；如需覆盖，`GEMINI_BASE_URL` 填 API origin（如 `https://xxx.googleapis.com/`，SDK 自动拼接 `/v1` 等版本段），不要带 `/v1beta` 之类的版本路径，否则会拼出 `/v1beta/v1/models/...`。
 
 ---
 

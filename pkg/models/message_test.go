@@ -404,3 +404,32 @@ func TestCallStatus_Validate(t *testing.T) {
 		})
 	}
 }
+
+// TestToolCall_ThoughtSignatureJSONRoundTrip pins the SQLite session-store
+// contract: the tool_calls column persists models.ToolCall as JSON verbatim,
+// so the Gemini signature must survive a marshal/unmarshal cycle or a
+// restarted session loses it and the next tool request 400s.
+func TestToolCall_ThoughtSignatureJSONRoundTrip(t *testing.T) {
+	msg := Message{
+		ID:        "m1",
+		SessionID: "s1",
+		Role:      RoleAI,
+		ToolCalls: []ToolCall{{
+			ID:               "c1",
+			Name:             "bash",
+			Arguments:        map[string]any{"cmd": "ls"},
+			ThoughtSignature: []byte("opaque-sig"),
+		}},
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded Message
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got := string(decoded.ToolCalls[0].ThoughtSignature); got != "opaque-sig" {
+		t.Fatalf("thought signature did not survive JSON round-trip: %q", got)
+	}
+}
