@@ -279,6 +279,10 @@ func stampTrackedFileFresh(ctx context.Context, path string) {
 	}
 }
 
+func globSkipDir(name string) bool {
+	return name == ".git" || name == "node_modules" || name == "vendor"
+}
+
 func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, error) {
 	args := call.Arguments
 	pattern, _ := args["pattern"].(string)
@@ -288,7 +292,8 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 			root = p
 		}
 	}
-	if strings.TrimSpace(pattern) == "" {
+	dirListing := strings.TrimSpace(pattern) == ""
+	if dirListing {
 		if strings.TrimSpace(root) == "" {
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("pattern or root is required")
 		}
@@ -305,29 +310,60 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	var matches []string
 	var err error
 	if strings.Contains(pattern, "**") {
-		baseRoot := root
+		slashed := filepath.ToSlash(pattern)
+		before, after, _ := strings.Cut(slashed, "**")
+		baseRoot := filepath.FromSlash(strings.TrimSuffix(before, "/"))
 		if baseRoot == "" {
 			baseRoot = "."
 		}
-		suffix := strings.TrimPrefix(strings.TrimPrefix(pattern, baseRoot), string(filepath.Separator))
-		suffix = strings.TrimPrefix(suffix, "**/")
+		suffix := strings.TrimPrefix(after, "/")
+		if suffix == "" {
+			suffix = "*"
+		}
+		suffixSegs := strings.Count(suffix, "/")
 		err = filepath.WalkDir(baseRoot, func(p string, d os.DirEntry, werr error) error {
 			if werr != nil {
 				return nil
 			}
 			if d.IsDir() {
-				name := d.Name()
-				if p != baseRoot && (name == ".git" || name == "node_modules" || name == "vendor") {
+				if p != baseRoot && (globSkipDir(d.Name()) || strings.HasPrefix(d.Name(), ".")) {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			ok, merr := filepath.Match(suffix, filepath.Base(p))
-			if merr == nil && ok {
+			if suffixSegs == 0 {
+				if ok, merr := filepath.Match(suffix, filepath.Base(p)); merr == nil && ok {
+					matches = append(matches, p)
+				}
+				return nil
+			}
+			rel, rerr := filepath.Rel(baseRoot, p)
+			if rerr != nil {
+				return nil
+			}
+			parts := strings.Split(filepath.ToSlash(rel), "/")
+			if len(parts) <= suffixSegs {
+				return nil
+			}
+			tail := strings.Join(parts[len(parts)-(suffixSegs+1):], "/")
+			if ok, merr := filepath.Match(suffix, tail); merr == nil && ok {
 				matches = append(matches, p)
 			}
 			return nil
 		})
+	} else if dirListing {
+		entries, rerr := os.ReadDir(root)
+		if rerr != nil {
+			err = rerr
+		} else {
+			for _, e := range entries {
+				name := e.Name()
+				if globSkipDir(name) || strings.HasPrefix(name, ".") {
+					continue
+				}
+				matches = append(matches, filepath.Join(root, name))
+			}
+		}
 	} else {
 		matches, err = filepath.Glob(pattern)
 	}

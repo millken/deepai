@@ -23,8 +23,6 @@ const (
 	EventTurnStart        Kind = "turn_start"
 	EventTurnEnd          Kind = "turn_end"
 	EventAsk              Kind = "ask"
-	EventMissionEnd       Kind = "mission_end"
-	EventPRAwaitingMerge  Kind = "pr_awaiting_merge"
 	EventIdle             Kind = "idle"
 	EventSessionEnd       Kind = "session_end"
 	EventScheduleRunEnd   Kind = "schedule_run_end"

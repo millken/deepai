@@ -437,4 +437,3 @@ func parseDBTime(value float64) time.Time {
 	}
 	return time.Unix(int64(value), 0).UTC()
 }
-

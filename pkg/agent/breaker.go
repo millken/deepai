@@ -467,8 +467,7 @@ func extractPathFromArgs(toolName string, args map[string]any) string {
 		"read_file":  true,
 		"edit_file":  true,
 		"write_file": true,
-		"list_dir":   true,
-		"find":       true,
+		"glob":       true,
 		"code_map":   true,
 	}
 

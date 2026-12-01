@@ -483,29 +483,6 @@ func subagentMaxTokens() *int {
 	return &n
 }
 
-// defaultRefineInterval is the auto-refine gate cadence when config says
-// nothing. It matches the extraction cadence it replaces, so enabling the gate
-// changes what a checkpoint costs, not how often one happens.
-const defaultRefineInterval = 5
-
-// resolveRefineInterval maps a config value to a usable cadence: absent (0)
-// takes the default, negative disables auto-refine, positive is used as is.
-//
-// The zero case matters. Most config files never mention this key, so reading
-// the field directly would hand the REPL an interval of 0. Guarding on
-// "interval > 0" would then schedule neither a gated refine nor a fallback
-// extraction, and memory would quietly stop being written.
-func resolveRefineInterval(turns int) int {
-	switch {
-	case turns == 0:
-		return defaultRefineInterval
-	case turns < 0:
-		return 0
-	default:
-		return turns
-	}
-}
-
 // resolveRequestTimeout converts a config value (in minutes) to a duration.
 // 0 means unlimited — the agent run is bounded only by context cancellation.
 func resolveRequestTimeout(minutes int) time.Duration {

@@ -16,7 +16,7 @@ import (
 func TestBuiltinOutputSchemaMounting(t *testing.T) {
 	noSchemaWant := []AgentType{
 		AgentTypeGeneral, AgentTypeCoder, AgentTypeBash, AgentTypeFrontend,
-		AgentTypeUIDesigner, AgentTypeNews, AgentTypeDocEditor,
+		AgentTypeUIDesigner, AgentTypeNews,
 		AgentTypeArchitect, AgentTypeProductManager, AgentTypeResearch, AgentTypeAnalyst,
 	}
 	for _, at := range noSchemaWant {

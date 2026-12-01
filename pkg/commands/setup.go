@@ -25,9 +25,6 @@ import (
 // can load configuration without importing CLI/TUI packages.
 type Config = config.Config
 
-// ScheduleYAML is the `schedule:` section of ~/.deepai/config.yaml.
-type ScheduleYAML = config.ScheduleYAML
-
 func applyTokenEfficiencyEnv(cfg Config) {
 	config.ApplyTokenEfficiencyEnv(cfg)
 }

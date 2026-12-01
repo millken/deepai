@@ -80,7 +80,7 @@ func TestMergeConfig(t *testing.T) {
 		// default — an absent tools: key there is conservative, not wide-open.
 		nonBuiltinBase := AgentTypeConfig{Type: AgentType("custom")}
 		result := mergeConfig(nonBuiltinBase, &AgentTypeConfig{}, false)
-		want := []string{"read_file", "list_dir", "glob", "grep", "find"}
+		want := []string{"read_file", "glob", "grep"}
 		if len(result.DefaultTools) != len(want) {
 			t.Fatalf("DefaultTools = %v, want %v", result.DefaultTools, want)
 		}
@@ -531,7 +531,7 @@ func TestResolveAgentTypeConfig_CustomTypeYAMLNoToolsGetsReadOnlyFallback(t *tes
 	}
 
 	cfg := resolveAgentTypeConfig("my-reviewer", dir)
-	want := []string{"read_file", "list_dir", "glob", "grep", "find"}
+	want := []string{"read_file", "glob", "grep"}
 	if len(cfg.DefaultTools) != len(want) {
 		t.Fatalf("DefaultTools = %v, want %v", cfg.DefaultTools, want)
 	}

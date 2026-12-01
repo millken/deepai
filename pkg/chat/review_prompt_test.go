@@ -122,50 +122,6 @@ func TestReviewGate_PrevVerdictLifecycle(t *testing.T) {
 	}
 }
 
-func TestBuildReviewPrompt_PRMode(t *testing.T) {
-	p := buildReviewPrompt(reviewPromptInput{
-		initialRequest: "ledger export", diff: "d",
-		scope:    []string{"internal/ledger.go"},
-		prNumber: 42, prRound: 2, maxToolCalls: 20, timeout: time.Minute,
-	})
-	for _, want := range []string{
-		"PR #42, review round 2",
-		"already pushed",
-		"report a previously reported issue ONLY if you can still construct",
-	} {
-		if !strings.Contains(p, want) {
-			t.Fatalf("PR-mode prompt missing %q:\n%s", want, p)
-		}
-	}
-	if strings.HasPrefix(p, "Adversarially review the code changes below.\n") {
-		t.Fatalf("PR mode must replace the local-mode header:\n%.120s", p)
-	}
-	if !strings.Contains(p, "## PR claim") || !strings.Contains(p, "1–2 targeted lookups max") {
-		t.Fatalf("a full PR review must carry the bounded PR-claim check:\n%s", p)
-	}
-	if !strings.Contains(p, "If host pre-flight checks already ran") {
-		t.Fatalf("the budget closer must guide full PR reviews on pre-flight checks:\n%s", p)
-	}
-
-	local := buildReviewPrompt(reviewPromptInput{initialRequest: "r", diff: "d"})
-	if !strings.HasPrefix(local, "Adversarially review the code changes below.") {
-		t.Fatalf("local mode (prNumber=0) header changed:\n%.120s", local)
-	}
-}
-
-func TestBuildReviewPrompt_PRModeComposesWithPrevIssues(t *testing.T) {
-	prev := &agent.ReviewResult{
-		Verdict: "fail",
-		Issues:  []agent.Issue{{Severity: "high", File: "a.go", Line: 3, Message: "off by one", Scenario: "empty slice panics"}},
-	}
-	p := buildReviewPrompt(reviewPromptInput{
-		diff: "d", prev: prev, prNumber: 7, prRound: 3,
-	})
-	if !strings.Contains(p, "PR #7, review round 3") || !strings.Contains(p, "off by one") {
-		t.Fatalf("PR mode must still carry previous issues for re-review:\n%s", p)
-	}
-}
-
 func TestScaleReviewToolBudget(t *testing.T) {
 	cases := []struct {
 		configured, files, want int
@@ -203,47 +159,5 @@ func TestReviewGateDispatchesScaledBudget(t *testing.T) {
 	}
 	if got := fake.args["max_tool_calls"]; got != 28 {
 		t.Fatalf("max_tool_calls = %v, want 28 (2×14 files)", got)
-	}
-}
-
-// Round 2+ is the PR loop's convergence phase: round 1 already did the broad
-// pass; later rounds verify fixes and raise new issues only if critical/high.
-func TestBuildReviewPrompt_PRRound2IsConvergence(t *testing.T) {
-	late := buildReviewPrompt(reviewPromptInput{
-		initialRequest: "req", diff: "d",
-		prNumber: 7, prRound: 2,
-	})
-	for _, want := range []string{
-		"Convergence round",
-		"only if it is critical or high",
-		"do NOT block approval on new minor/low findings",
-	} {
-		if !strings.Contains(late, want) {
-			t.Errorf("round-2+ prompt missing %q:\n%s", want, late)
-		}
-	}
-
-	first := buildReviewPrompt(reviewPromptInput{
-		initialRequest: "req", diff: "d",
-		prNumber: 7, prRound: 1,
-	})
-	if strings.Contains(first, "Convergence round") {
-		t.Fatalf("round 1 keeps the ordinary charter — findings are not yet throttled:\n%s", first)
-	}
-
-	inc := buildReviewPrompt(reviewPromptInput{
-		initialRequest: "req", diff: "d",
-		prNumber: 7, prRound: 3, incremental: true, sinceSHA: "abc123",
-	})
-	if !strings.Contains(inc, "Convergence round") {
-		t.Fatalf("an incremental late round must carry the convergence discipline too:\n%s", inc)
-	}
-
-	local := buildReviewPrompt(reviewPromptInput{
-		initialRequest: "req", diff: "d",
-		prev: &agent.ReviewResult{Verdict: "fail", Issues: []agent.Issue{{Severity: "high", File: "a.go", Line: 1, Message: "m", Scenario: "s"}}},
-	})
-	if strings.Contains(local, "Convergence round") {
-		t.Fatalf("local re-reviews have their own 2-round cap — no PR convergence language:\n%s", local)
 	}
 }

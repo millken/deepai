@@ -13,15 +13,13 @@ import (
 	"github.com/millken/deepai/pkg/tools"
 )
 
-// EditFileHandler replaces text in a file, in one of two modes. Hash mode
-// (start_hash/end_hash copied from read_file's "N:hhhhhh" prefixes) replaces
-// an inclusive line range without restating the old text — see hashline.go.
-// old_string mode replaces an exact substring; to make it tolerant of common
-// AI failure modes (tab vs space, CRLF vs LF, collapsed whitespace runs,
-// pasted-back line numbers), the handler retries with normalized matching
-// when the literal match fails. Optional start_line/end_line confine the
-// search — and therefore the uniqueness check and replace_all — to a line
-// window, which is the cheap way to disambiguate short repeated snippets.
+// EditFileHandler replaces text in a file via exact/normalized old_string
+// matching or atomic multi-hunk edits[] (see edit_hunks.go). To make it
+// tolerant of common AI failure modes (tab vs space, CRLF vs LF, collapsed
+// whitespace runs, pasted-back line numbers), the handler retries with
+// normalized matching when the literal match fails. Optional start_line/end_line
+// confine the search — and therefore the uniqueness check and replace_all — to a
+// line window, which is the cheap way to disambiguate short repeated snippets.
 func EditFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, error) {
 	args := call.Arguments
 	path, _ := args["path"].(string)
@@ -33,11 +31,9 @@ func EditFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 	displayPath := strings.TrimSpace(path)
 	path = resolveWritablePath(ctx, path)
 
-	// The read gate runs before mode dispatch so every edit mode (hash range,
-	// insert-after, hunks, old_string) is covered. Session telemetry shows the
-	// dominant edit_file failure is editing a file never read (or changed
-	// since) in this session: old_string retyped from memory, invented hashes.
-	// No tracker in ctx (standalone handler calls) keeps legacy behavior.
+	// The read gate runs before mode dispatch so every edit mode (edits[]
+	// hunks and old_string) is covered. No tracker in ctx (standalone handler
+	// calls) keeps legacy behavior.
 	if tracker := tools.ReadTrackerFromContext(ctx); tracker != nil {
 		if err := tracker.CheckEdit(path); err != nil {
 			var stale *tools.StaleReadError
@@ -330,14 +326,9 @@ func looksLineNumbered(s string) bool {
 	return false
 }
 
-// splitLineNumberPrefix parses "<spaces><digits><TAB><rest>" or the hashline
-// form "<spaces><digits>:<6 hex><TAB><rest>", returning the parsed number and
-// the remainder. The TAB is required: a space separator would make ordinary
-// numbered prose ("1. step") look like a transcript. Recognizing the hash
-// form here — rather than only in stripLineNumberPrefixes — matters because
-// looksLineNumbered shares this parser: it must flag a pasted-back hashline
-// transcript whose numbering no longer strips cleanly, or that new_string
-// would be written to the file verbatim, prefixes and all.
+// splitLineNumberPrefix parses "<spaces><digits><TAB><rest>", returning the
+// parsed number and the remainder. The TAB is required so ordinary numbered
+// prose ("1. step") is not mistaken for a read_file transcript.
 func splitLineNumberPrefix(line string) (num int, rest string, ok bool) {
 	i := 0
 	for i < len(line) && line[i] == ' ' {

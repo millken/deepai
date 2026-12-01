@@ -721,28 +721,7 @@ func (r *ChatRepl) runReview(parentCtx context.Context, in reviewPromptInput, co
 	if timeout <= 0 {
 		timeout = DefaultReviewTimeout
 	}
-	// Budget: a re-review is scoped to the delta — 2×delta files plus 1×
-	// previous issues to verify, floored at 8 and capped at 16 (unless
-	// review_max_tool_calls overrides). Tighter bounds keep incremental passes
-	// under 2–3 minutes.
-	if in.incremental {
-		n := 2 * len(in.scope)
-		if in.prev != nil {
-			n += len(in.prev.Issues)
-		}
-		if floor := 8; n < floor {
-			n = floor
-		}
-		if ceiling := 16; n > ceiling {
-			n = ceiling
-		}
-		if configured := r.cfg.ReviewMaxToolCalls; configured > 0 && configured > n {
-			n = configured
-		}
-		in.maxToolCalls = n
-	} else {
-		in.maxToolCalls = r.scaleReviewToolBudget(len(in.scope))
-	}
+	in.maxToolCalls = r.scaleReviewToolBudget(len(in.scope))
 	in.timeout = timeout
 
 	effort := strings.TrimSpace(r.cfg.ReviewReasoningEffort)
@@ -855,21 +834,9 @@ type reviewPromptInput struct {
 	bundled bool
 	// prev is the previous round's failing verdict; nil on a first review.
 	prev *agent.ReviewResult
-	// maxToolCalls/timeout are the reviewer's real operating budget. Told to
-	// it explicitly: a reviewer that does not know it is on a clock browses
-	// until the clock kills it, which loses the entire review.
+	// maxToolCalls/timeout are the reviewer's real operating budget.
 	maxToolCalls int
 	timeout      time.Duration
-	// prNumber/prRound switch the prompt into PR mode if needed.
-	prNumber     int
-	prRound      int
-	missionRound int
-	incremental  bool
-	sinceSHA     string
-	// preflight holds deterministic build/vet/test results run by the host
-	// before invoking the LLM reviewer, so the reviewer does not waste tool
-	// calls or minutes re-running compilation and test suites.
-	preflight string
 }
 
 // buildReviewPrompt assembles the reviewer's seed message. Deliberately
@@ -878,43 +845,9 @@ type reviewPromptInput struct {
 // the change itself, or the review machinery's own previous output.
 func buildReviewPrompt(in reviewPromptInput) string {
 	var b strings.Builder
-	if in.prNumber > 0 {
-		if in.incremental {
-			fmt.Fprintf(&b, "Adversarially review the code changes below: PR #%d, re-review round %d. You are the second reviewer. The diff below contains ONLY the commits pushed since %s — the fix commits answering the previous review. Judge like a human second pass: for each previously reported issue, decide from the delta whether it still holds — report it again ONLY if the failure scenario survives the fix. Then review the delta itself for defects the fixes introduced. Stay inside the delta: read a file only when an issue's fix cannot be judged from the diff alone, and then only the lines around the relevant hunk. Re-reading files or exploring beyond the delta wastes the review.\n\n", in.prNumber, in.prRound, in.sinceSHA)
-		} else {
-			fmt.Fprintf(&b, "Adversarially review the code changes below: PR #%d, review round %d. The change is already pushed; the diff is the PR's current diff. "+
-				"The same defects may have been reported before — re-report a previously reported issue ONLY if you can still construct its failure scenario against the current code. "+
-				"A clean verdict here closes the PR's review loop, so spend the budget to actually verify, not to browse.\n\n", in.prNumber, in.prRound)
-		}
-		// Round 2+ is the convergence phase: round 1 already did the broad
-		// pass; every later round verifies fixes and checks only critical/high
-		// regressions so the loop converges in 2–3 rounds instead of dragging
-		// on for an hour over minor nits.
-		if in.prRound >= 2 {
-			b.WriteString("Convergence round: your job now is to close the loop, not to widen it. Verify whether each previously reported issue is actually fixed, and stop there. Raise a NEW issue only if it is critical or high — do NOT block approval on new minor/low findings (if you mention a minor note in the summary while all blocking issues are resolved, still output verdict \"pass\").\n\n")
-		}
-	} else if in.missionRound >= 2 {
-		if in.incremental {
-			fmt.Fprintf(&b, "Adversarially review the code changes below: mission implementation re-review round %d. The diff below is scoped ONLY to the files touched in the fix round and previously flagged files. Verify whether each previously reported issue is actually fixed, and check the fix diff itself for regressions. Stay inside this delta — do NOT re-read untouched files from earlier rounds.\n\n", in.missionRound)
-		} else {
-			fmt.Fprintf(&b, "Adversarially review the code changes below: mission implementation re-review round %d.\n\n", in.missionRound)
-		}
-		b.WriteString("Convergence round: your job now is to close the loop, not to widen it. Verify whether each previously reported issue is actually fixed, and stop there. Raise a NEW issue only if it is critical or high — do NOT block approval on new minor/low findings (if you mention a minor note in the summary while all blocking issues are resolved, still output verdict \"pass\").\n\n")
-	} else {
-		b.WriteString("Adversarially review the code changes below.\n\n")
-	}
+	b.WriteString("Adversarially review the code changes below.\n\n")
 	b.WriteString("## Original task (verbatim user request)\n\n")
 	b.WriteString(in.initialRequest)
-	// Full PR reviews only. Keep the scope anchored to the diff: only verify
-	// a claim gap when the PR description explicitly asserts a concrete file
-	// or behavior that is conspicuously absent from the diff — never sweep
-	// unrelated modules.
-	if in.prNumber > 0 && !in.incremental {
-		b.WriteString("\n\n## PR claim\n\n")
-		b.WriteString("The original task above is what this pull request claims to do. " +
-			"Only if the claim explicitly names an entry or case that the diff omitted, check that specific target (1–2 targeted lookups max) and report a concrete failure scenario. " +
-			"Do NOT explore unrelated siblings or pre-existing code outside the diff.\n")
-	}
 	if len(in.scope) > 0 {
 		b.WriteString("\n\n## Files changed\n\n")
 		for _, f := range in.scope {
@@ -927,16 +860,8 @@ func buildReviewPrompt(in reviewPromptInput) string {
 	if !in.bundled {
 		b.WriteString("\n(Full file contents are NOT attached — read what you need with read_file, preferring line ranges around the hunks above.)\n")
 	}
-	if in.preflight != "" {
-		b.WriteString("\n## Host pre-flight checks (already executed — do NOT re-run these commands)\n\n")
-		b.WriteString(in.preflight)
-		b.WriteString("\n")
-	}
 	if in.prev != nil && len(in.prev.Issues) > 0 {
 		// A re-review's job is narrower than a first review: check the fixes.
-		// Without this the next reviewer starts from zero, which both wastes
-		// its budget re-deriving the same findings and lets it drift onto new
-		// nitpicks while the reported defect goes unverified.
 		b.WriteString("\n## Previously reported on this change (round now being re-reviewed)\n\n")
 		writeIssueList(&b, in.prev.Issues)
 		b.WriteString("\nThe implementer has since either fixed each of these or argued it is not a real problem. " +
@@ -952,9 +877,6 @@ func buildReviewPrompt(in reviewPromptInput) string {
 			fmt.Fprintf(&b, "- %s of wall clock for the whole review. Running out kills the review and your findings are lost, so emit your verdict while you still have room.\n", in.timeout)
 		}
 		b.WriteString("- Reason from the diff and attached files first; spend tool calls only on questions they cannot settle.\n")
-		if (in.prNumber > 0 && !in.incremental) || in.preflight != "" {
-			b.WriteString("- If host pre-flight checks already ran, trust them and do not re-run go vet/test unless testing a specific new reproduction.\n")
-		}
 	}
 	return b.String()
 }

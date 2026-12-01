@@ -33,9 +33,6 @@ type Config struct {
 	RunCode      bool   `yaml:"run_code,omitempty"`
 	ToolSearch   bool   `yaml:"tool_search,omitempty"`
 
-	MemoryAutoRefineDisabled bool `yaml:"memory_auto_refine_disabled,omitempty"`
-	MemoryRefineInterval     int  `yaml:"memory_refine_interval,omitempty"`
-
 	SessionKeepTurns       int    `yaml:"session_keep_turns,omitempty"`
 	SessionSummaryDisabled bool   `yaml:"session_summary_disabled,omitempty"`
 	SessionSummaryModel    string `yaml:"session_summary_model,omitempty"`
@@ -48,36 +45,12 @@ type Config struct {
 	ReviewModel           string `yaml:"review_model,omitempty"`
 	ReviewReasoningEffort string `yaml:"review_reasoning_effort,omitempty"`
 
-	PRReviewAutoDisabled bool   `yaml:"pr_review_auto_disabled,omitempty"`
-	PRAutoMerge          bool   `yaml:"pr_auto_merge,omitempty"`
-	PRReviewRounds       int    `yaml:"pr_review_rounds,omitempty"`
-	PRReviewMinSeverity  string `yaml:"pr_review_min_severity,omitempty"`
-
-	MissionOnPlan          bool `yaml:"mission_on_plan,omitempty"`
-	SubagentTimeoutMinutes int  `yaml:"subagent_timeout,omitempty"`
+	SubagentTimeoutMinutes int `yaml:"subagent_timeout,omitempty"`
 
 	Notifications []hook.NotificationConfig `yaml:"notifications,omitempty"`
 	Control       *hook.ControlConfig       `yaml:"control,omitempty"`
 
-	Models   []llm.ModelDef `yaml:"models,omitempty"`
-	Schedule ScheduleYAML   `yaml:"schedule,omitempty"`
-}
-
-// ScheduleYAML is the `schedule:` section of ~/.deepai/config.yaml.
-type ScheduleYAML struct {
-	Enabled               *bool  `yaml:"enabled,omitempty"`
-	Timezone              string `yaml:"timezone,omitempty"`
-	Confirm               string `yaml:"confirm,omitempty"`
-	ConfirmTimeout        string `yaml:"confirm_timeout,omitempty"`
-	AllowNested           bool   `yaml:"allow_nested,omitempty"`
-	MinInterval           string `yaml:"min_interval,omitempty"`
-	MaxSchedules          int    `yaml:"max_schedules,omitempty"`
-	MaxConcurrentRuns     int    `yaml:"max_concurrent_runs,omitempty"`
-	MaxRunsPerDay         int    `yaml:"max_runs_per_day,omitempty"`
-	RunHistory            int    `yaml:"run_history,omitempty"`
-	DefaultTimeout        string `yaml:"default_timeout,omitempty"`
-	DefaultAnswerTimeout  string `yaml:"default_answer_timeout,omitempty"`
-	DefaultMaxAutoAnswers int    `yaml:"default_max_auto_answers,omitempty"`
+	Models []llm.ModelDef `yaml:"models,omitempty"`
 }
 
 // IsAutonomous reports whether the configured mode skips user prompts.

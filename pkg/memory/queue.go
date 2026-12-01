@@ -30,8 +30,6 @@ const (
 	jobIncrementSuspect             // atomic suspect count bump (negative feedback)
 	jobUpdateScopeWithSkill         // user-scope update + skill usage combined
 	jobPreferenceUpdate             // preference extraction with dedup key "pref:"
-	jobRefine                       // auto-refine: run the gate, then extract this scope
-	jobRefineApproved               // auto-refine: extract this scope using another job's verdict
 )
 
 // updateJob represents a pending async memory operation.
@@ -45,8 +43,6 @@ type updateJob struct {
 	factIDs    []string
 	scope      Scope
 	turnID     int    // turn number for dedup key
-	pairID     string // ties the two scopes of one refine together (jobRefine*)
-	pairQueued bool   // jobRefine only: a jobRefineApproved will claim the verdict
 	seq        uint64 // monotonic sequence for dedup
 
 	flushVersion    uint64 // flush version captured at submit (update jobs)

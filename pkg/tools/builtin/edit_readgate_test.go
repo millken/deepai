@@ -38,17 +38,22 @@ func TestEditReadGate_BlocksUnreadFile(t *testing.T) {
 	}
 }
 
-func TestEditReadGate_HashModeAlsoGated(t *testing.T) {
+func TestEditReadGate_EditsArrayAlsoGated(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.txt")
 	if err := os.WriteFile(path, []byte("alpha\nbeta\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err := EditFileHandler(gateCtx(t), models.ToolCall{
 		ID: "e", Name: "edit_file",
-		Arguments: map[string]any{"path": path, "start_hash": "1:abc123", "end_hash": "1:abc123", "new_string": "x"},
+		Arguments: map[string]any{
+			"path": path,
+			"edits": []any{
+				map[string]any{"old_string": "alpha", "new_string": "ALPHA"},
+			},
+		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "has not been read") {
-		t.Fatalf("want unread gate error ahead of hash resolution, got %v", err)
+		t.Fatalf("want unread gate error ahead of edits[] resolution, got %v", err)
 	}
 }
 

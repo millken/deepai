@@ -199,7 +199,7 @@ func mergeConfig(base AgentTypeConfig, override *AgentTypeConfig, baseIsBuiltin 
 	// custom/unknown type has no builtin profile to default to unrestricted —
 	// an absent tools: key there falls back to a conservative read-only set.
 	if !baseIsBuiltin && len(result.DefaultTools) == 0 {
-		result.DefaultTools = []string{"read_file", "list_dir", "glob", "grep", "find"}
+		result.DefaultTools = []string{"read_file", "glob", "grep"}
 	}
 	return result
 }

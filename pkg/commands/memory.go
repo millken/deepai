@@ -402,5 +402,4 @@ func renderConsolidationPlan(groups []memory.ConsolidationGroup, targetKey strin
 		}
 	}
 	return b.String()
-	return b.String()
 }
