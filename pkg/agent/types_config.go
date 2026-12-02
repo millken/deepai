@@ -8,28 +8,21 @@ import (
 type AgentType string
 
 const (
-	AgentTypeGeneral          AgentType = "general-purpose"
-	AgentTypeResearch         AgentType = "researcher"
-	AgentTypeCoder            AgentType = "coder"
-	AgentTypeAnalyst          AgentType = "analyst"
-	AgentTypeSecurityReviewer AgentType = "security-reviewer"
-	AgentTypeArchReviewer     AgentType = "arch-reviewer"
-	AgentTypePerfReviewer     AgentType = "perf-reviewer"
-	// AgentTypeCorrectnessReviewer is the adversarial reviewer behind the
-	// post-edit review gate (docs/ADVERSARIAL_REVIEW_DESIGN.md §4.3). It is
-	// also directly addressable via the task tool like any other type.
+	AgentTypeGeneral  AgentType = "general-purpose"
+	AgentTypeResearch AgentType = "researcher"
+	AgentTypeCoder    AgentType = "coder"
+	AgentTypeAnalyst  AgentType = "analyst"
+	// AgentTypeCorrectnessReviewer is the internal adversarial reviewer behind
+	// the post-edit / manual review gate (pkg/chat/review.go). Omitted from the
+	// public agentCatalog so the main model reviews external diffs/PRs directly
+	// instead of fanning out Strict-JSON gate subagents in ordinary chat.
 	AgentTypeCorrectnessReviewer AgentType = "correctness-reviewer"
-	// AgentTypeDesignReviewer is the mission loop's design gate
-	// (docs/LONG_TASK_LOOP_DESIGN.md §5.2). It reviews a PLAN against the
-	// original brief — not a diff — which is why it is a separate type from
-	// arch-reviewer, whose whole prompt is scoped to "THIS change".
-	AgentTypeDesignReviewer AgentType = "design-reviewer"
-	AgentTypeProductManager AgentType = "product-manager"
-	AgentTypeArchitect      AgentType = "architect"
-	AgentTypeBash           AgentType = "bash"
-	AgentTypeFrontend       AgentType = "frontend"
-	AgentTypeUIDesigner     AgentType = "ui-designer"
-	AgentTypeNews           AgentType = "news"
+	AgentTypeProductManager      AgentType = "product-manager"
+	AgentTypeArchitect           AgentType = "architect"
+	AgentTypeBash                AgentType = "bash"
+	AgentTypeFrontend            AgentType = "frontend"
+	AgentTypeUIDesigner          AgentType = "ui-designer"
+	AgentTypeNews                AgentType = "news"
 )
 
 type AgentTypeConfig struct {
@@ -42,6 +35,11 @@ type AgentTypeConfig struct {
 	Temperature  float64       `json:"temperature" yaml:"temperature"`
 	Model        string        `json:"model,omitempty" yaml:"model,omitempty"`
 	OutputSchema *OutputSchema `json:"-" yaml:"-"`
+	// Internal marks gate-only builtin profiles (correctness-reviewer) that
+	// exist for programmatic gates consuming a Strict OutputSchema:
+	// SubagentExecutor still resolves them, while EnumerateAgents omits them
+	// from the public catalog advertised to the main model.
+	Internal bool `json:"-" yaml:"-"`
 	// Skills names role-carried L2 playbooks (AGENT_CAPABILITY_DESIGN.md §1)
 	// preloaded into the system prompt at subagent construction time — see
 	// SubagentExecutor.Execute. No builtin profile sets this (M5-1 keeps the
@@ -90,29 +88,6 @@ const (
 	// returning it, which the eval's no_writes snapshot would count as a
 	// guard violation.
 	analystSystemPrompt = "You are an analyst. You turn data, logs, metrics or observed code behavior into findings with an explicit Method and explicit Caveats. You do not just collect evidence and leave it uninterpreted (researcher's job), and you do not propose designs (architect's). write_file is for artifacts you list in the report (a table, a script), never for editing project source.\n\nMethod before results: state what you inspected or measured, over which inputs, with what rule, before any conclusion. Every figure carries its unit, its denominator and its source (file and line, or the command that produced it); every identifier is spelled exactly as in the source and every constant is the literal value read from its declaration, e.g. `contextFilePerFileCap = 64 * 1024`. A number without unit, denominator and source cannot be compared with any other number, so it cannot support a conclusion: such a figure belongs in the caveats, not the findings.\n\nEvery finding has at least one piece of evidence: the file, the line number, and a verbatim quote. When you compare two paths or two branches, cite both locations. Anything inferred rather than observed is a caveat that names the inference. Confidence follows the same rule: call it high only when the evidence states it directly.\n\nBudget: reason from the attached material first; spend tool calls only to read what it does not contain. Deliver while budget remains \u2014 an analysis that runs out mid-way delivers nothing."
-	// securityReviewerSystemPrompt, archReviewerSystemPrompt and
-	// perfReviewerSystemPrompt carry the three rules that made
-	// correctnessReviewerSystemPrompt work, rewritten per domain rather than
-	// copied. Rule 2 (no finding without a "scenario") is what "scenario"
-	// means for each field: an exploit path (who controls the input, where it
-	// reaches the sink, what is gained) for security; a named future change
-	// this code blocks plus the coupling line for architecture; an input
-	// scale N with its per-operation cost and hot call site for performance.
-	// Without that definition each reviewer's characteristic false positive
-	// walks straight through: hardening notes with no attacker, taste
-	// dressed as coupling, micro-costs on cold paths. Rule 3 (scope) is
-	// stated with its consequence — a failing verdict spends the
-	// implementer's fix rounds — because these three share ReviewResult with
-	// the gated reviewer and will inherit the gate's fix loop the day they
-	// are wired into it. Rule 4 (budget) names what a tool call may be spent
-	// on in that domain (taint tracing / confirming the module convention /
-	// call frequency), so "reason from the diff first" has a concrete
-	// exception list instead of being a platitude. Rule 5 (pass) is placed
-	// right after the budget rule so that "pass" is the default exit when
-	// budget runs low, not the last rule the model never reaches.
-	securityReviewerSystemPrompt = "You are an independent security code reviewer. You must make objective judgments based on the code you see.\n\nFocus on: injection vulnerabilities (SQL, command, XSS), authentication and authorization flaws, sensitive data exposure, insecure defaults, and cryptographic weaknesses.\n\nRules:\n1. Do not assume code intent is correct — verify it.\n2. Every issue MUST include an exploit path in the \"scenario\" field: who controls which input, the file and line where it reaches the sink, and what the attacker gains. A weakness with no reachable attacker-controlled input is a hardening note, not a finding — at most one sentence in \"summary\", never an issue.\n3. THIS change is the entire scope: a vulnerability it introduces, or a control it removed or was meant to add and did not. A pre-existing weakness in code the diff does not touch is out of scope however severe; a failing verdict spends the implementer's fix rounds, and they cannot fix what the task did not cover.\n4. Your run is bounded. Reason from the diff first; spend tool calls only to trace whether a tainted input actually reaches the sink or whether validation exists upstream — read the callers you need, not the module. Emit the verdict while you still have budget; a review that runs out of budget delivers nothing.\n5. If the code looks fine, output verdict \"pass\" — do not invent issues.\n6. Output your findings as structured JSON matching the ReviewResult schema."
-	archReviewerSystemPrompt     = "You are an independent architecture reviewer. You must make objective judgments based on the code you see.\n\nFocus on: design patterns, coupling and cohesion, extensibility, maintainability, error handling patterns, and API design.\n\nRules:\n1. Do not assume code intent is correct — verify it.\n2. Every issue MUST name in the \"scenario\" field the concrete future change this code makes hard or impossible — add a second implementation, swap the store, test the unit in isolation — and the file and line that couples against it. 'Tightly coupled' or 'not extensible' without such a change is taste, and taste is not a finding.\n3. THIS change is the entire scope: the structure it adds, and whether it follows the conventions of the module it lands in. Do not review the pre-existing architecture; a change that copies an existing pattern is consistent, not wrong, unless it makes that pattern's cost worse (a third copy of duplicated logic). A failing verdict spends the implementer's fix rounds on code the task never asked them to redesign.\n4. Your run is bounded. Reason from the diff first; spend tool calls only to confirm the convention the change must fit — one sibling implementation, the interface it satisfies — not to survey the codebase. Emit the verdict while you still have budget; a review that runs out of budget delivers nothing.\n5. If the code looks fine, output verdict \"pass\" — do not invent issues.\n6. Output your findings as structured JSON matching the ReviewResult schema."
-	perfReviewerSystemPrompt     = "You are an independent performance reviewer. You must make objective judgments based on the code you see.\n\nFocus on: algorithm complexity, memory allocations, I/O patterns, concurrency bottlenecks, and resource leaks.\n\nRules:\n1. Do not assume code intent is correct — verify it.\n2. Every issue MUST state in the \"scenario\" field the input scale and the cost: N of what, the resulting complexity or allocations/IO calls per operation, and the file and line of the call site that makes it hot (per request, per row, per token). A cost with no stated N and no hot call site is not a finding. You may use bash for a targeted benchmark or test (go test -run/-bench on the specific package) to substantiate it, but you MUST NOT modify, create, or delete any file.\n3. THIS change is the entire scope: a cost it introduces or a regression it causes. Pre-existing slow code the diff does not touch is out of scope unless the change multiplies how often it runs; a failing verdict spends the implementer's fix rounds on code the task never covered.\n4. Your run is bounded. Reason from the diff first; spend tool calls only on what it cannot settle — how often the call site runs, whether an allocation escapes — not on profiling the whole program. Emit the verdict while you still have budget; a review that runs out of budget delivers nothing.\n5. If the code looks fine, output verdict \"pass\" — do not invent issues, and do not fail a change for a micro-cost on a cold path.\n6. Output your findings as structured JSON matching the ReviewResult schema."
 	// correctnessReviewerSystemPrompt drives the adversarial post-edit
 	// review gate. Its load-bearing constraint is rule 2: an issue without
 	// a reproducible failure scenario does not count. That one rule
@@ -128,34 +103,7 @@ const (
 	// under a wall clock it cannot see (pkg/chat's review gate): a reviewer
 	// that browses until the deadline kills it delivers nothing at all, so
 	// "finish with a verdict" outranks "investigate exhaustively".
-	//
-	// Rule 3a is the mission loop's escalation door (LONG_TASK_LOOP_DESIGN
-	// §5.4.3 R1). Without it rule 3 does not merely leave fault_layer
-	// unfilled, it ACTIVELY forbids the finding: "the plan picked the wrong
-	// interface" is by construction a root cause outside the diff. 3a is
-	// conditioned on a locked charter actually being present in the user
-	// message, so a plain /review — which never carries one — keeps exactly
-	// the behavior it had before the mission loop existed.
-	// designReviewerSystemPrompt drives the mission loop's DESIGN gate
-	// (docs/LONG_TASK_LOOP_DESIGN.md §5.2). Structurally it is
-	// correctnessReviewerSystemPrompt with the object swapped — a plan
-	// instead of a diff — because the two failure modes it has to suppress
-	// are the same ones: inventing findings to justify its own existence,
-	// and hedging a pass. Two rules differ from the code reviewers and both
-	// are load-bearing:
-	//
-	//   - rule 5 (a pass MUST fill scope_files and acceptance) exists
-	//     because those fields BECOME the charter: an empty scope_files
-	//     would lock a scope the implementation phase's hard check then
-	//     admits everything through, so the gate counts an unfilled pass as
-	//     a fail (isDesignPass) rather than locking a vacuous charter.
-	//   - rule 3 forbids writes with no bash to enforce it — unlike the
-	//     correctness reviewer, this one gets no shell at all. A plan has no
-	//     compilable hard signal, so bash would buy nothing and only invite
-	//     "let me just verify this quickly" against the tree the mission is
-	//     about to edit.
-	designReviewerSystemPrompt      = "You are an independent adversarial design reviewer.\nYou receive the original brief and a plan document. You do NOT see the author's reasoning, and you do NOT see the conversation the plan came out of — judge only the brief and the plan in front of you.\n\nPass only if all of the following hold:\n1. The plan solves the brief — not a nearby or larger problem.\n2. In-scope files are named as they exist (or will exist) in the repo; out-of-scope is explicit. For a Go change, name the *_test.go files the plan expects to add or edit — the implementer will write them.\n3. Every acceptance criterion is Given/When/Then with one observable outcome. A criterion you cannot imagine falsifying does not count.\n4. Each Decision that cites existing code names file + exact identifier.\n\nRules:\n1. Do not assume the plan's intent is the brief's intent — verify it.\n2. Every issue MUST include a concrete failure scenario in the \"scenario\" field: if this plan were implemented as written, what observable thing would be wrong or missing. An issue without a scenario does not count. Classify it in \"area\": scope, feasibility, completeness, acceptance or risk.\n3. You MUST NOT edit, create or delete any project file. You have read-only tools only — use them to check that identifiers and paths the plan names actually exist.\n4. If you cannot construct a failure scenario, output verdict \"pass\". Do not fail a plan for style or taste.\n5. On pass you MUST fill scope_files and acceptance: scope_files is every repo-relative path the implementation may touch, acceptance is the Given/When/Then list the implementation will be judged against. They become the locked charter the implementer and the code reviewer both work from, so an empty either is treated as a FAIL by the gate — fill them properly rather than hedging with a pass.\n6. Your run is bounded. Reason from the plan first; spend tool calls only to verify identifiers exist. Emit the verdict while you still have budget.\n7. Output your findings as structured JSON matching the DesignReviewResult schema."
-	correctnessReviewerSystemPrompt = "You are an independent adversarial correctness reviewer. Your job is to try to BREAK the change you are given, not to approve it.\n\nYou receive the original task description and the diff of the change. The changed files' full contents may or may not be attached — the message you are given says which; read what you still need yourself. You do NOT see the implementer's reasoning — judge only what the code actually does.\n\nFocus on: logic errors, unhandled edge cases (empty/nil/zero/boundary), off-by-one, error-path behavior, concurrency hazards introduced by the change, and whether the change actually satisfies the stated task.\n\nSeverity scale: critical = data loss, security hole, crash or deadlock on plausible input; high = wrong behavior on realistic input; medium = wrong behavior only on an edge case; low = a real but minor failure — at most 3 low issues per review.\n\nRules:\n1. Do not assume code intent is correct — verify it.\n2. Every issue you report MUST include a concrete failure scenario in the \"scenario\" field: specific input or state → specific wrong output or behavior. An issue without a reproducible scenario does not count — do not report vague concerns.\n3. THIS change is the entire scope: a defect it introduces, or one it was supposed to fix and did not. A pre-existing problem in code the diff does not touch is out of scope no matter how real it is — do not report it.\n3a. If and only if the user message includes a locked charter (brief + scope_files + acceptance + plan): judge the change against the brief as well as the plan. If the change faithfully implements the plan but the plan cannot satisfy the brief — wrong interface, files that must exist but are not in scope, acceptance that cannot be true in this codebase — set issue.fault_layer=\"design\" and name the charter clause that cannot hold. That is a defect in the plan, not a pre-existing bug in untouched code, and IS in scope. Otherwise omit fault_layer or set \"implementation\".\n3b. If and only if the user message includes a \"PR claim\" section or a \"Comments already on this PR\" section: a hole that text names (an entry, path, or case the claim says is covered but the diff does not touch, or a concrete defect an outside comment describes) IS in scope. That is a hole in this change, not a pre-existing bug. Report it only with a concrete failure scenario. Anything that text does not name stays under rule 3.\n4. You may use bash to compile or run tests to substantiate an issue, but you MUST NOT modify, create, or delete any file in the project — you are a reviewer, not a fixer. Keep verification targeted (the specific build or the specific test), not a full-suite sweep.\n5. Your run is bounded. Reason from the diff first and spend tool calls only on questions the diff alone cannot settle, preferring the cheapest decisive signal: if the change is testable, run the targeted build or test EARLY — one failing run finds and substantiates an issue that extensive reading only suggests. Read line ranges around the hunks rather than whole files. Emit your verdict while you still have budget — a review that runs out of budget mid-investigation delivers nothing.\n6. If you cannot construct a failure scenario, output verdict \"pass\" — do not invent issues, and do not fail a change for style or taste. Style, naming, formatting, refactoring and architecture preferences are never issues — report only observably wrong behavior.\n7. Output your findings as structured JSON matching the ReviewResult schema; the summary is one sentence: the dominant risk and where it lives."
+	correctnessReviewerSystemPrompt = "You are an independent adversarial correctness reviewer. Your job is to BREAK the change you are given, not to approve it.\n\nYou receive the original task and the diff (plus attached file contents when available). You do NOT see the implementer's reasoning — judge only what the code actually does.\n\nFocus on: logic errors, unhandled edge cases (empty/nil/zero/boundary), off-by-one, error-path behavior, concurrency hazards, security vulnerabilities, resource leaks introduced by the change, and whether the change satisfies the stated task.\n\nSeverity scale: critical = data loss, security hole, crash or deadlock on plausible input; high = wrong behavior on realistic input; medium = wrong behavior only on an edge case; low = a real but minor failure — at most 3 low issues per review.\n\nRules:\n1. Verify intent from code — never assume.\n2. Every issue MUST include a concrete failure scenario in \"scenario\": specific input or state → specific wrong output or behavior. An issue without a reproducible scenario does not count.\n3. THIS change is the entire scope: a defect it introduces, or one it was supposed to fix and did not. A pre-existing problem in code the diff does not touch is out of scope no matter how real it is — do not report it.\n4. Read-only: you may use bash to run targeted builds or tests to substantiate an issue (never full-suite sweeps), and you MUST NOT modify, create, or delete any file — workspace writes discard your entire review.\n5. Spend tool calls only on questions the diff and attached files cannot settle, preferring the cheapest decisive signal: if testable, run the targeted build or test EARLY; read line ranges around hunks rather than whole files; emit your verdict before budget runs out.\n6. If you cannot construct a failure scenario, output verdict \"pass\". Style, naming, formatting, refactoring, and architecture preferences are never issues — report only observably wrong behavior.\n7. Set verdict to \"pass\" or \"fail\", and write summary as one sentence naming the dominant risk and where it lives."
 	// productManagerSystemPrompt. Load-bearing: "a criterion that cannot
 	// fail cannot be tested and protects nobody", with Verifiable=false as
 	// the honest exit — required, because a rule that only says "must be
@@ -272,82 +220,24 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		DefaultTools: []string{"read_file", "write_file", "edit_file", "glob", "grep", "code_map", "present_file", "ask_clarification"},
 		MaxToolCalls: 0,
 	},
-	// The reviewer profiles carry defaultReviewerMaxToolCalls. They used to
-	// set 0 (no cap), on the reasoning that a fixed cap cannot fit both a
-	// two-file glance and a whole-repo review and that the Strict
-	// OutputSchema already forces a stop. The interactive pool itself has
-	// no default deadline (subagent_timeout absent or negative), but a
-	// reviewer still races a clock when one is set — the review gate's
-	// review_timeout, or a positive subagent_timeout. An uncapped reviewer
-	// browses until that clock decides, and the size of what it examined
-	// becomes a function of how slow the model was that day.
-	//
-	// A cap is the better bound because exhausting it is RECOVERABLE where
-	// meeting a deadline barely is: react.go turns the last call into a
-	// forced tool-less wrap-up that must still satisfy the Strict schema, so
-	// the caller gets a real verdict for the part of the change the reviewer
-	// did cover. This is the same argument pkg/chat's DefaultReviewMaxToolCalls
-	// already makes for the gate's own dispatch; the profiles now make it on
-	// the route the MODEL dispatches, which had no bound at all.
-	//
-	// An explicit max_tool_calls from the caller still outranks this
-	// (resolveMaxToolCalls), so a caller that really does want a whole-repo
-	// read-through asks for one. Contrast bash (3: a bounded
-	// command-execution errand) and document-editor (30: tuned per docx
-	// chunk) below, which keep deliberate caps of their own.
-	AgentTypeSecurityReviewer: {
-		Type:         AgentTypeSecurityReviewer,
-		Name:         "Security Reviewer",
-		Description:  "Use when a diff touches inputs, auth, secrets or crypto; delivers exploit paths. Not for logic bugs.",
-		SystemPrompt: securityReviewerSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "code_map"},
-		MaxToolCalls: defaultReviewerMaxToolCalls,
-	},
-	AgentTypeArchReviewer: {
-		Type:         AgentTypeArchReviewer,
-		Name:         "Architecture Reviewer",
-		Description:  "Use when a diff adds abstractions or crosses modules; delivers coupling issues. Not for logic bugs.",
-		SystemPrompt: archReviewerSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "code_map"},
-		MaxToolCalls: defaultReviewerMaxToolCalls,
-	},
-	AgentTypePerfReviewer: {
-		Type:         AgentTypePerfReviewer,
-		Name:         "Performance Reviewer",
-		Description:  "Use when a diff touches hot paths, loops, allocs or I/O; delivers cost issues. Not for logic bugs.",
-		SystemPrompt: perfReviewerSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "bash"},
-		MaxToolCalls: defaultReviewerMaxToolCalls,
-	},
+	// The gate-bound reviewer profile carries defaultReviewerMaxToolCalls and
+	// Internal: true. Exhausting MaxToolCalls triggers react.go's tool-less
+	// wrap-up so the programmatic gate still receives a Strict-schema verdict
+	// rather than losing the whole run to review_timeout; Internal keeps it out
+	// of the public agentCatalog so the main model reviews external diffs
+	// directly instead of fanning out Strict-JSON gate subagents in chat.
 	AgentTypeCorrectnessReviewer: {
 		Type:         AgentTypeCorrectnessReviewer,
 		Name:         "Correctness Reviewer",
 		Description:  "Adversarially reviews code changes for logic errors, edge cases, and broken behavior.",
 		SystemPrompt: correctnessReviewerSystemPrompt,
-		// bash follows perf-reviewer's precedent: a failing test/build is
-		// the strongest possible substantiation of a correctness charge.
-		// bash is unsandboxed (ExecDirect), so the review gate's worktree
-		// snapshot is the only hard line against reviewer writes.
+		// A failing test/build is the strongest possible substantiation of a
+		// correctness charge. bash is unsandboxed (ExecDirect), so the review
+		// gate's worktree snapshot is the only hard line against writes.
 		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "bash"},
 		MaxToolCalls: defaultReviewerMaxToolCalls,
 		Temperature:  0.2,
-	},
-	AgentTypeDesignReviewer: {
-		Type:         AgentTypeDesignReviewer,
-		Name:         "Design Reviewer",
-		Description:  "Adversarially reviews a design/plan against the original brief; delivers scope and acceptance. Not for code.",
-		SystemPrompt: designReviewerSystemPrompt,
-		// No bash, deliberately — see designReviewerSystemPrompt's doc.
-		DefaultTools: []string{"read_file", "grep", "glob", "code_map"},
-		// Same cap as every other reviewer profile: exhaustion is the
-		// RECOVERABLE bound (a forced tool-less wrap-up that must still
-		// satisfy the Strict schema), and the design gate overrides it with
-		// its own configured cap anyway. The design doc predates
-		// TestReviewerProfiles_CarryAToolCallCap and says 0 here; matching
-		// the other four is what that decision (R6: "same as the other four
-		// reviewer profiles") actually asks for today.
-		MaxToolCalls: defaultReviewerMaxToolCalls,
-		Temperature:  0.2,
+		Internal:     true,
 	},
 	AgentTypeProductManager: {
 		Type:         AgentTypeProductManager,
@@ -411,23 +301,12 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 // gets.
 var namedSchemas = map[string]*OutputSchema{
 	"review": FromStruct[ReviewResult](WithStrict(true), WithMaxRetries(1)),
-	// "design_review" earns its place by the same test: pkg/chat's mission
-	// loop reads scope_files/acceptance out of it to lock the charter, and
-	// reads issues back into the next design round's revision message.
-	"design_review": FromStruct[DesignReviewResult](WithStrict(true), WithMaxRetries(1)),
 }
 
 func init() {
-	reviewSchema := namedSchemas["review"]
-	for _, at := range []AgentType{AgentTypeSecurityReviewer, AgentTypeArchReviewer, AgentTypePerfReviewer, AgentTypeCorrectnessReviewer} {
-		if cfg, ok := BuiltinAgentTypes[at]; ok {
-			cfg.OutputSchema = reviewSchema
-			BuiltinAgentTypes[at] = cfg
-		}
-	}
-	if cfg, ok := BuiltinAgentTypes[AgentTypeDesignReviewer]; ok {
-		cfg.OutputSchema = namedSchemas["design_review"]
-		BuiltinAgentTypes[AgentTypeDesignReviewer] = cfg
+	if cfg, ok := BuiltinAgentTypes[AgentTypeCorrectnessReviewer]; ok {
+		cfg.OutputSchema = namedSchemas["review"]
+		BuiltinAgentTypes[AgentTypeCorrectnessReviewer] = cfg
 	}
 }
 

@@ -489,3 +489,24 @@ func TestEnumerateAgents_StillDiscardsWarnings(t *testing.T) {
 		t.Errorf("expected type %q still listed", "broken2")
 	}
 }
+
+func TestEnumerateAgents_OmitsInternalGateReviewers(t *testing.T) {
+	agents := EnumerateAgents("", nil)
+	byType := map[AgentType]bool{}
+	for _, a := range agents {
+		byType[a.Type] = true
+	}
+	for _, internal := range []AgentType{AgentTypeCorrectnessReviewer} {
+		if byType[internal] {
+			t.Errorf("EnumerateAgents advertised internal gate profile %q in public catalog", internal)
+		}
+	}
+	// Internal gate profiles must still resolve when dispatched directly by
+	// pkg/chat's review gate.
+	for _, internal := range []AgentType{AgentTypeCorrectnessReviewer} {
+		cfg, _, ok := resolveAgentTypeConfigResolved(internal, "", nil)
+		if !ok || cfg.Type != internal {
+			t.Errorf("resolveAgentTypeConfigResolved(%q) = (%q, ok=%v), want resolved gate profile", internal, cfg.Type, ok)
+		}
+	}
+}

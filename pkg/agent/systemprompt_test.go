@@ -335,10 +335,22 @@ func builtinFileToolsForTest() []models.Tool {
 // then ends only when the slower one does. The width of a fan-out has to be a
 // function of the size of the work.
 func TestDelegationStrategy_TiesFanOutWidthToChangeSize(t *testing.T) {
-	if !strings.Contains(delegationStrategy, "ONE reviewer") {
-		t.Errorf("delegationStrategy does not bound review fan-out by change size:\n%s", delegationStrategy)
+	if !strings.Contains(delegationStrategy, "SIZE of the work") {
+		t.Errorf("delegationStrategy does not bound fan-out width by work size:\n%s", delegationStrategy)
 	}
 	if !strings.Contains(delegationStrategy, "SLOWEST") {
 		t.Errorf("delegationStrategy does not say a fan-out costs the slowest member's wall clock:\n%s", delegationStrategy)
+	}
+}
+
+func TestDelegationStrategy_ForbidsDelegatingStandaloneReview(t *testing.T) {
+	if strings.Contains(delegationStrategy, "deep code review") {
+		t.Errorf("delegationStrategy must not instruct delegating standalone code reviews:\n%s", delegationStrategy)
+	}
+	if !strings.Contains(delegationStrategy, "Code or PR reviews of existing changes") {
+		t.Errorf("delegationStrategy must explicitly keep standalone code/PR reviews in the main agent:\n%s", delegationStrategy)
+	}
+	if !strings.Contains(delegationStrategy, "read-only (do not edit files or commit)") {
+		t.Errorf("delegationStrategy must explicitly keep standalone code/PR reviews read-only (no edits or commits):\n%s", delegationStrategy)
 	}
 }

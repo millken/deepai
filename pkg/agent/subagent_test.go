@@ -324,9 +324,8 @@ func (p *scriptedOutputProvider) callCount() int {
 }
 
 // reviewerExecutor builds a SubagentExecutor whose Execute call resolves the
-// builtin "security-reviewer" agent type — the only way to reach a real,
-// Strict+MaxRetries(1) OutputSchema, since the YAML loader can't set one
-// (OutputSchema is `yaml:"-"`, so it can only come from a builtin profile).
+// builtin "correctness-reviewer" agent type to exercise a real
+// Strict+MaxRetries(1) OutputSchema.
 // task.Config.Tools=["noop"] overrides the profile's DefaultTools
 // (read_file/grep/...), so only the fake noop tool needs to be registered
 // for the run to proceed.
@@ -341,8 +340,8 @@ func reviewerExecutor(t *testing.T, provider llm.LLMProvider) *SubagentExecutor 
 	return NewSubagentExecutor(reg, toolReg, nil)
 }
 
-const invalidReviewJSON = `{"agent":"security-reviewer","summary":"no verdict","issues":[]}`
-const validReviewJSON = `{"agent":"security-reviewer","verdict":"pass","summary":"clean","issues":[]}`
+const invalidReviewJSON = `{"agent":"correctness-reviewer","summary":"no verdict","issues":[]}`
+const validReviewJSON = `{"agent":"correctness-reviewer","verdict":"pass","summary":"clean","issues":[]}`
 
 // securityReviewerMaxRetries reads MaxRetries from the actual builtin profile
 // instead of a hardcoded literal (coordinator review item 4), so these tests
@@ -350,9 +349,9 @@ const validReviewJSON = `{"agent":"security-reviewer","verdict":"pass","summary"
 // WithMaxRetries(...) value ever changes.
 func securityReviewerMaxRetries(t *testing.T) int {
 	t.Helper()
-	schema := BuiltinAgentTypes[AgentTypeSecurityReviewer].OutputSchema
+	schema := BuiltinAgentTypes[AgentTypeCorrectnessReviewer].OutputSchema
 	if schema == nil || !schema.Strict || schema.MaxRetries < 1 {
-		t.Fatalf("security-reviewer OutputSchema = %+v, want Strict=true and MaxRetries>=1 for these tests to be meaningful", schema)
+		t.Fatalf("correctness-reviewer OutputSchema = %+v, want Strict=true and MaxRetries>=1 for these tests to be meaningful", schema)
 	}
 	return schema.MaxRetries
 }
@@ -383,7 +382,7 @@ func TestSubagentExecutor_OutputSchemaRetrySucceeds(t *testing.T) {
 	var eventsMu sync.Mutex
 	execResult, err := exec.Execute(context.Background(),
 		&subagent.Task{ID: "t1", Prompt: "review this", Config: subagent.SubagentConfig{
-			AgentType: "security-reviewer",
+			AgentType: "correctness-reviewer",
 			Tools:     []string{"noop"},
 		}},
 		func(evt subagent.TaskEvent) {
@@ -461,7 +460,7 @@ func TestSubagentExecutor_OutputSchemaFailSoftAfterRetriesExhausted(t *testing.T
 	outputs := make(map[int]string, attempts)
 	usages := make(map[int]*llm.Usage, attempts)
 	for i := 0; i < attempts; i++ {
-		outputs[i] = fmt.Sprintf(`{"agent":"security-reviewer","summary":"still no verdict %d","issues":[]}`, i)
+		outputs[i] = fmt.Sprintf(`{"agent":"correctness-reviewer","summary":"still no verdict %d","issues":[]}`, i)
 		usages[i] = &llm.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}
 	}
 	lastInvalid := outputs[attempts-1]
@@ -470,7 +469,7 @@ func TestSubagentExecutor_OutputSchemaFailSoftAfterRetriesExhausted(t *testing.T
 
 	execResult, err := exec.Execute(context.Background(),
 		&subagent.Task{ID: "t2", Prompt: "review this", Config: subagent.SubagentConfig{
-			AgentType: "security-reviewer",
+			AgentType: "correctness-reviewer",
 			Tools:     []string{"noop"},
 		}},
 		func(subagent.TaskEvent) {})
@@ -527,7 +526,7 @@ func TestSubagentExecutor_OutputSchemaRetryUsesRemainingBudget(t *testing.T) {
 
 	execResult, err := exec.Execute(context.Background(),
 		&subagent.Task{ID: "t4", Prompt: "review this", Config: subagent.SubagentConfig{
-			AgentType:   "security-reviewer",
+			AgentType:   "correctness-reviewer",
 			Tools:       []string{"noop"},
 			TokenBudget: 20,
 		}},
@@ -572,7 +571,7 @@ func TestSubagentExecutor_OutputSchemaRetryHardErrorPreservesLastOutput(t *testi
 
 	execResult, err := exec.Execute(context.Background(),
 		&subagent.Task{ID: "t5", Prompt: "review this", Config: subagent.SubagentConfig{
-			AgentType: "security-reviewer",
+			AgentType: "correctness-reviewer",
 			Tools:     []string{"noop"},
 		}},
 		func(subagent.TaskEvent) {})
@@ -637,7 +636,7 @@ func TestSubagentExecutor_OutputSchemaRetryDeadlineExceededFallsSoft(t *testing.
 
 	execResult, err := exec.Execute(ctx,
 		&subagent.Task{ID: "t6", Prompt: "review this", Config: subagent.SubagentConfig{
-			AgentType: "security-reviewer",
+			AgentType: "correctness-reviewer",
 			Tools:     []string{"noop"},
 		}},
 		emit)
@@ -733,7 +732,7 @@ func TestSubagentExecutor_OutputSchemaRetryDeadlineExceededMidStreamFallsSoft(t 
 
 	execResult, err := exec.Execute(ctx,
 		&subagent.Task{ID: "t7", Prompt: "review this", Config: subagent.SubagentConfig{
-			AgentType: "security-reviewer",
+			AgentType: "correctness-reviewer",
 			Tools:     []string{"noop"},
 		}},
 		func(subagent.TaskEvent) {})
@@ -1130,7 +1129,7 @@ func TestSubagentExecutor_ContextFiles_ComposesWithSchemaRetry(t *testing.T) {
 
 	execResult, err := exec.Execute(context.Background(),
 		&subagent.Task{ID: "ctx6", Prompt: "review this", Config: subagent.SubagentConfig{
-			AgentType:    "security-reviewer",
+			AgentType:    "correctness-reviewer",
 			Tools:        []string{"noop"},
 			ContextFiles: []string{ctxFile},
 		}},
@@ -1299,7 +1298,7 @@ func TestSubagentExecutor_SchemaRetryDoesNotMultiplyToolBudget(t *testing.T) {
 		&subagent.Task{
 			ID:     "t-budget",
 			Prompt: "review",
-			Config: subagent.SubagentConfig{AgentType: "security-reviewer", MaxToolCalls: 4, Tools: []string{"read_file"}},
+			Config: subagent.SubagentConfig{AgentType: "correctness-reviewer", MaxToolCalls: 4, Tools: []string{"read_file"}},
 		},
 		func(subagent.TaskEvent) {})
 	if err != nil {
@@ -1337,7 +1336,7 @@ func TestSubagentExecutor_RunStatsAggregation(t *testing.T) {
 
 	execResult, err := exec.Execute(context.Background(),
 		&subagent.Task{ID: "t-stats", Prompt: "review this", Config: subagent.SubagentConfig{
-			AgentType:    "security-reviewer",
+			AgentType:    "correctness-reviewer",
 			Tools:        []string{"noop"},
 			MaxToolCalls: 45,
 		}},
@@ -1350,7 +1349,7 @@ func TestSubagentExecutor_RunStatsAggregation(t *testing.T) {
 	if stats == nil {
 		t.Fatal("ExecutionResult.Stats = nil, want the aggregated workload profile")
 	}
-	if stats.AgentType != "security-reviewer" {
+	if stats.AgentType != "correctness-reviewer" {
 		t.Errorf("AgentType = %q, want the resolved agent type", stats.AgentType)
 	}
 	if stats.Model != "configured-model" {

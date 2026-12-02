@@ -869,14 +869,13 @@ func buildReviewPrompt(in reviewPromptInput) string {
 			"the failure scenario against the current code. Then look for defects the fixes themselves introduced.\n")
 	}
 	if in.maxToolCalls > 0 || in.timeout > 0 {
-		b.WriteString("\n## Your budget\n\n")
+		b.WriteString("\n## Budget\n\n")
 		if in.maxToolCalls > 0 {
-			fmt.Fprintf(&b, "- At most %d tool calls. Past that you get one final turn with NO tools, in which you must still emit the verdict JSON.\n", in.maxToolCalls)
+			fmt.Fprintf(&b, "- At most %d tool calls; exhausting this leaves one final tool-less turn to emit the verdict JSON.\n", in.maxToolCalls)
 		}
 		if in.timeout > 0 {
-			fmt.Fprintf(&b, "- %s of wall clock for the whole review. Running out kills the review and your findings are lost, so emit your verdict while you still have room.\n", in.timeout)
+			fmt.Fprintf(&b, "- %s wall-clock limit; exceeding it discards the review, so finish with room to spare.\n", in.timeout)
 		}
-		b.WriteString("- Reason from the diff and attached files first; spend tool calls only on questions they cannot settle.\n")
 	}
 	return b.String()
 }

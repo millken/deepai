@@ -157,7 +157,10 @@ func EnumerateAgentsReported(workDir string, pluginAgentDirs []string) ([]AgentI
 		collectStems(dir, false, add)
 	}
 	var bs []AgentType
-	for t := range BuiltinAgentTypes {
+	for t, cfg := range BuiltinAgentTypes {
+		if cfg.Internal {
+			continue
+		}
 		bs = append(bs, t)
 	}
 	sort.Slice(bs, func(i, j int) bool { return bs[i] < bs[j] })
