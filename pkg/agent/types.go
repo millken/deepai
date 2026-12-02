@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/millken/deepai/pkg/llm"
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/sandbox"
 	"github.com/millken/deepai/pkg/tools"
@@ -95,8 +94,8 @@ type AgentConfig struct {
 	// byte-stable across turns for automatic provider prefix caching.
 	TurnInjectionExtra func() string
 	Temperature        *float64
-	MaxTokens       *int
-	Sandbox         *sandbox.Sandbox
+	MaxTokens          *int
+	Sandbox            *sandbox.Sandbox
 	// RequestTimeout bounds the *entire* Run (all turns + tool calls).
 	// Despite the name it is run-level, not per-request. It is used as-is
 	// with no floor or fallback: 0 means unlimited, and the caller (e.g. the
@@ -118,10 +117,9 @@ type AgentConfig struct {
 	// buckets, per-tool result sizes). nil = disabled (zero overhead).
 	Metrics MetricsSink
 
-	// Memory integration
-	MemoryService   *memory.Service  // used for Inject into system prompt
-	MemoryExtractor memory.Extractor // per-request extractor (matches the LLM model of the current request)
-	MemoryUserID    string           // user ID for cross-session UserScope memory (empty = disabled)
+	// Memory hooks (optional; used by external runtimes such as deepai-bot).
+	MemoryInject func(ctx context.Context, sessionID, relevanceContext, activeSource string) string
+	MemoryFlush  func(ctx context.Context, sessionID, activeSkill string, messages []models.Message)
 
 	// User interaction (e.g. ask_clarification tool)
 	UserInteraction tools.UserInteraction // nil = non-interactive, tools proceed without user input

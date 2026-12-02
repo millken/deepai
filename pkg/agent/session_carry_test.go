@@ -4,14 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/millken/deepai/pkg/llm"
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/tools"
 )
@@ -318,31 +316,6 @@ func TestSessionCarry_CompactionStallCarriesAcrossRuns(t *testing.T) {
 // single Run).
 func TestSessionCarry_SkillPersistsAcrossRuns(t *testing.T) {
 	sessionID := "sess-skill-carry"
-	store, err := memory.NewSQLiteStore(context.Background(), filepath.Join(t.TempDir(), "memory.db"))
-	if err != nil {
-		t.Fatalf("NewSQLiteStore: %v", err)
-	}
-	t.Cleanup(store.Close)
-	if err := store.AutoMigrate(context.Background()); err != nil {
-		t.Fatalf("AutoMigrate: %v", err)
-	}
-	svc := memory.NewService(slog.Default(), store, nil)
-	defer svc.Close(context.Background())
-
-	targetFact := "TARGET_SKILL_FACT " + strings.Repeat("a", 5000)
-	otherFact := "OTHER_SKILL_FACT " + strings.Repeat("b", 5000)
-	now := time.Now().UTC()
-	if err := svc.Save(context.Background(), memory.Document{
-		SessionID: sessionID,
-		Facts: []memory.Fact{
-			{ID: "target", Content: targetFact, Confidence: 0.5, Source: "skill:target", CreatedAt: now, UpdatedAt: now},
-			{ID: "other", Content: otherFact, Confidence: 0.9, Source: "skill:other", CreatedAt: now, UpdatedAt: now},
-		},
-		UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("save memory: %v", err)
-	}
-
 	session := NewSessionCarry()
 
 	// Run 1: loads the "target" skill via a fake skill tool result.
@@ -377,10 +350,15 @@ func TestSessionCarry_SkillPersistsAcrossRuns(t *testing.T) {
 	reg2 := tools.NewRegistry()
 	p2 := &multiTurnCaptureProvider{toolTurns: 0}
 	a2 := New(AgentConfig{
-		LLMProvider:   p2,
-		Tools:         reg2,
-		Session:       session,
-		MemoryService: svc,
+		LLMProvider: p2,
+		Tools:       reg2,
+		Session:     session,
+		MemoryInject: func(_ context.Context, _, _, activeSource string) string {
+			if activeSource == "skill:target" {
+				return "<memory-context>TARGET_SKILL_FACT</memory-context>"
+			}
+			return "<memory-context>OTHER_SKILL_FACT</memory-context>"
+		},
 	})
 	a2.AppendSystemPrompt(catalogMarker + "\n- some-other-skill: does something")
 

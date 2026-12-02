@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/tools"
 	builtin "github.com/millken/deepai/pkg/tools/builtin"
@@ -374,23 +373,15 @@ func (a *Agent) buildTurnInjection(ctx context.Context, sessionID string, runMes
 		b.WriteString(charter)
 	}
 
-	if a.memoryService != nil {
+	if a.memoryInject != nil {
 		activeSource := ""
 		if skillName := a.ActiveSkill(); skillName != "" {
 			activeSource = "skill:" + skillName
 		}
 		relevanceContext := recentConversationContext(runMessages)
-		if uid := strings.TrimSpace(a.memoryUserID); uid != "" {
-			if userMem := a.memoryService.InjectScopeWithContext(ctx, memory.UserScope(uid), relevanceContext, activeSource); userMem != "" {
-				b.WriteString("\n\n")
-				b.WriteString(userMem)
-			}
-		}
-		if strings.TrimSpace(sessionID) != "" {
-			if sessionMem := a.memoryService.InjectWithContext(ctx, sessionID, relevanceContext, activeSource); sessionMem != "" {
-				b.WriteString("\n\n")
-				b.WriteString(sessionMem)
-			}
+		if injected := strings.TrimSpace(a.memoryInject(ctx, sessionID, relevanceContext, activeSource)); injected != "" {
+			b.WriteString("\n\n")
+			b.WriteString(injected)
 		}
 	}
 

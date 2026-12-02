@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/millken/deepai/pkg/llm"
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/sandbox"
 	"github.com/millken/deepai/pkg/tools"
@@ -156,9 +155,8 @@ type Agent struct {
 	turnInjection models.Message
 
 	// Memory integration
-	memoryService   *memory.Service
-	memoryExtractor memory.Extractor
-	memoryUserID    string
+	memoryInject func(ctx context.Context, sessionID, relevanceContext, activeSource string) string
+	memoryFlush  func(ctx context.Context, sessionID, activeSkill string, messages []models.Message)
 
 	// Skill tracking for memory source tagging
 	activeSkill atomic.Value // stores string
@@ -320,9 +318,8 @@ func New(cfg AgentConfig) *Agent {
 		compactionKeepTail:  resolveCompactionKeepTail(cfg.CompactionKeepTail),
 		aging:               cfg.Aging,
 		metrics:             cfg.Metrics,
-		memoryService:       cfg.MemoryService,
-		memoryExtractor:     cfg.MemoryExtractor,
-		memoryUserID:        cfg.MemoryUserID,
+		memoryInject:        cfg.MemoryInject,
+		memoryFlush:         cfg.MemoryFlush,
 		userInteraction:     cfg.UserInteraction,
 		steer:               cfg.Steer,
 		workDir:             cfg.WorkDir,

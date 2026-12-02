@@ -18,6 +18,7 @@ var slashCommands = []slashCmd{
 	{"save", "Save session metadata"},
 	{"undo", "Undo last turn"},
 	{"compact", "Compact context now"},
+	{"learn", "Save project lessons to .deepai/MEMORY.md (/learn [message])"},
 	{"review", "Adversarially review recent edits (/review [on|off|status])"},
 	{"plan", "Enter plan mode (read-only, explore before coding)"},
 	{"grill-me", "Relentlessly interview you to align on a plan (/grill-me [topic or plan])"},

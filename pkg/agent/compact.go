@@ -134,16 +134,9 @@ func (a *Agent) maybeCompact(ctx context.Context, sessionID string, turn int, ru
 				// compactMessages finds nothing left to compact — already at
 				// the head/tail floor — doesn't still pay a 30s-timeout flush
 				// for a compaction that's not going to happen.
-				if a.memoryService != nil && a.memoryExtractor != nil {
-					// Cancel any queued update for this session so the
-					// stale async job won't overwrite our sync flush.
-					a.memoryService.CancelPendingUpdates(sessionID)
+				if a.memoryFlush != nil {
 					flushCtx, flushCancel := context.WithTimeout(ctx, 30*time.Second)
-					if skillName := a.ActiveSkill(); skillName != "" {
-						_ = a.memoryService.UpdateWithFactSource(flushCtx, sessionID, runMessages, a.memoryExtractor, "skill:"+skillName)
-					} else {
-						_ = a.memoryService.UpdateWith(flushCtx, sessionID, runMessages, a.memoryExtractor)
-					}
+					a.memoryFlush(flushCtx, sessionID, a.ActiveSkill(), runMessages)
 					flushCancel()
 				}
 

@@ -18,7 +18,6 @@ import (
 	"github.com/millken/deepai/pkg/hook"
 	"github.com/millken/deepai/pkg/imageproc"
 	"github.com/millken/deepai/pkg/llm"
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/sandbox"
 	"github.com/millken/deepai/pkg/skill"
@@ -55,16 +54,13 @@ type ReplConfig struct {
 	// process, copies its history into a brand new session and continues
 	// there instead of failing — the original session and its lock are left
 	// untouched.
-	ForkSession         bool
-	SystemPrompt        string
-	WorkDir             string
-	ToolRegistry        *tools.Registry
-	SkillRegistry       *skill.Registry
-	MemoryService       *memory.Service
-	MemoryExtractor     memory.Extractor
-	PreferenceExtractor memory.Extractor
-	SessionRepo         models.SessionRepository // injected from outside
-	InputHistoryFile    string                   // path for persisting input history (optional)
+	ForkSession      bool
+	SystemPrompt     string
+	WorkDir          string
+	ToolRegistry     *tools.Registry
+	SkillRegistry    *skill.Registry
+	SessionRepo      models.SessionRepository // injected from outside
+	InputHistoryFile string                   // path for persisting input history (optional)
 	// TaskCanceller stops a single running subagent by ID. Supplied by the
 	// composition root, which owns the pool. nil disables per-task
 	// cancellation (Ctrl+C still cancels the whole turn).
@@ -287,20 +283,17 @@ func (s *sessionLockState) isSuspended() bool {
 
 // ChatRepl is the interactive chat REPL.
 type ChatRepl struct {
-	cfg               ReplConfig
-	ui                ReplUI
-	historyFile       string
-	sess              *models.Session
-	sessMgr           models.SessionRepository
-	sb                *sandbox.Sandbox
-	turn              int
-	prefSched         *memory.PreferenceScheduler
-	consecCorrections int
-	planMode          bool   // restrict to read-only tools until user approves plan
-	currentModel      string // selected model alias (from ModelRegistry)
-	currentEffort     string // reasoning effort: "low", "medium", "high", "disabled", or "" (provider default)
-	imageDetail       string // vision detail: "low" (default), "high", or "" (use "low")
-	refineOverride    *bool  // session-level /refine on|off; nil defers to config
+	cfg           ReplConfig
+	ui            ReplUI
+	historyFile   string
+	sess          *models.Session
+	sessMgr       models.SessionRepository
+	sb            *sandbox.Sandbox
+	turn          int
+	planMode      bool   // restrict to read-only tools until user approves plan
+	currentModel  string // selected model alias (from ModelRegistry)
+	currentEffort string // reasoning effort: "low", "medium", "high", "disabled", or "" (provider default)
+	imageDetail   string // vision detail: "low" (default), "high", or "" (use "low")
 
 	// carry holds cross-turn Agent state (circuit breaker, active skill,
 	// compaction anchors — see agent.SessionCarry's doc comment) that would
@@ -350,7 +343,6 @@ type ChatRepl struct {
 	deferPlanApproval      bool
 	keepReadOnlyOnPlanExit bool
 	turnSystemPrompt       string
-	skipFactFeedback       bool
 
 	// reviewPrev is the failing verdict from the previous review round of the
 	// CURRENT episode, replayed to the next round's reviewer so a re-review
@@ -647,7 +639,6 @@ func NewRepl(cfg ReplConfig) (*ChatRepl, error) {
 		historyFile:  cfg.InputHistoryFile,
 		sessMgr:      cfg.SessionRepo,
 		sb:           sb,
-		prefSched:    memory.NewPreferenceScheduler(),
 		currentModel: cfg.ModelRegistry.DefaultName(),
 		carry:        agent.NewSessionCarry(),
 	}
@@ -658,11 +649,6 @@ func NewRepl(cfg ReplConfig) (*ChatRepl, error) {
 // single-query (-q) and non-TTY modes are not supported.
 func (r *ChatRepl) Run(parentCtx context.Context) error {
 	defer r.sb.Close()
-	defer func() {
-		if r.cfg.MemoryService != nil {
-			r.cfg.MemoryService.CleanupStale(time.Hour)
-		}
-	}()
 
 	// Resolve session.
 	if err := r.resolveSession(); err != nil {
@@ -1480,11 +1466,6 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		r.ui.RenderSubagentEvent(evt)
 	})
 
-	// Evaluate fact feedback from previous turn (consume-once).
-	if !r.skipFactFeedback {
-		r.evaluateFactFeedback(r.sess.ID, r.turn, userInput)
-	}
-
 	// Parse @path image references from the input text.
 	cleanedInput, pathImages := parseImageReferences(userInput, r.cfg.WorkDir)
 	if len(pathImages) > 0 {
@@ -1548,18 +1529,15 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		DisableEnterPlan:       r.disableEnterPlan,
 		DeferPlanApproval:      r.deferPlanApproval,
 		KeepReadOnlyOnPlanExit: r.keepReadOnlyOnPlanExit,
-		WorkDir:           r.cfg.WorkDir,
-		MemoryService:     r.cfg.MemoryService,
-		MemoryExtractor:   r.cfg.MemoryExtractor,
-		MemoryUserID:      r.cfg.WorkDir,
-		ImageDetail:       r.currentImageDetail(),
-		AgentCatalog:      r.cfg.AgentCatalog,
-		Session:            r.carry,
-		KeepFullTurns:      r.cfg.KeepFullTurns,
-		OffloadBytes:       r.cfg.ToolOffloadBytes,
-		ToolSearch:         r.cfg.ToolSearch,
-		Summarizer:         r.sessionSummarizer(),
-		TurnInjectionExtra: func() string { return builtin.LoadProjectMemoryNote(r.cfg.WorkDir) },
+		WorkDir:                r.cfg.WorkDir,
+		ImageDetail:            r.currentImageDetail(),
+		AgentCatalog:           r.cfg.AgentCatalog,
+		Session:                r.carry,
+		KeepFullTurns:          r.cfg.KeepFullTurns,
+		OffloadBytes:           r.cfg.ToolOffloadBytes,
+		ToolSearch:             r.cfg.ToolSearch,
+		Summarizer:             r.sessionSummarizer(),
+		TurnInjectionExtra:     func() string { return builtin.LoadProjectMemoryNote(r.cfg.WorkDir) },
 	}
 
 	runAgent := agent.New(agentCfg)
@@ -1605,16 +1583,9 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 	// timer while the agent runs, so no separate idle heartbeat is needed.
 	var lastUsage *agent.Usage
 	var turnErr error
-	var turnToolCalls []memory.ToolCallInfo
 
 	// handleEvent processes ONE event from the queue, wherever it was taken
 	// from: the live loop below, or either drain after Run has returned.
-	// Every site routes through here so an event costs the same whether it
-	// arrived while the turn was running or was still queued when it ended —
-	// the drains used to render without collecting, so a tool_call_start
-	// still in flight at the interrupt was dropped from the tool-distribution
-	// signal that gates preference extraction.
-	//
 	// cancelled says the turn is unwinding from a cancelled or expired
 	// context, which is the one case where an event must be dropped rather
 	// than shown: Run emits an AgentEventError carrying the very ctx.Err()
@@ -1632,16 +1603,6 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 			lastUsage = evt.Usage
 		}
 		r.ui.RenderEvent(evt)
-		// Collect tool call names for distribution tracking. Nested
-		// run_code child events (ParentID set) are the SCRIPT's calls, not
-		// the model's own choices — recording them would rewrite the
-		// preference distribution and trip toolShift for a turn where the
-		// model made exactly one choice (review M2).
-		if evt.Type == agent.AgentEventToolCallStart {
-			if name := turnToolCallName(evt); name != "" {
-				turnToolCalls = append(turnToolCalls, memory.ToolCallInfo{Name: name})
-			}
-		}
 	}
 	// drainQueuedEvents renders everything left in the channel until it
 	// closes. Safe to block on: Run closes its event channel (deferred in
@@ -1792,17 +1753,6 @@ EventLoop:
 	// read-only tools. Safe to call here: runTurn executes on the REPL's
 	// own goroutine, same as every other SetStatus call site.
 	r.ui.SetStatus(r.currentModel, r.planMode)
-
-	// Record tool call distribution for preference extraction triggers.
-	// BEFORE the turnErr return, not after it: the tools in this slice really
-	// ran, however the turn ended. Recording only clean turns dropped whole
-	// interrupted turns from the cumulative distribution, which then makes
-	// the "<20% of cumulative calls means a new pattern" shift test fire
-	// spuriously the next time one of those tools shows up in a turn that
-	// did finish.
-	if r.prefSched != nil && len(turnToolCalls) > 0 {
-		r.prefSched.RecordToolCalls(turnToolCalls)
-	}
 
 	if turnErr != nil {
 		r.saveSession()
@@ -2029,6 +1979,8 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.ui.Info(strings.TrimRight(sb.String(), "\n"))
 	case "compact":
 		r.ui.Info("  Compaction is automatic when context fills up.")
+	case "learn":
+		r.handleLearnCommand(parentCtx, cmd.Args)
 	case "new":
 		r.startNewSession()
 	case "title":
@@ -2966,73 +2918,6 @@ func mcpServerFromTool(t models.Tool) string {
 		return t.Name[:idx]
 	}
 	return ""
-}
-
-// evaluateFactFeedback classifies the user message for feedback purposes,
-// records events for preference extraction triggers, and increments HelpfulCount
-// for previously retrieved facts if the signal is positive. Called before the
-// agent runs for the current turn.
-func (r *ChatRepl) evaluateFactFeedback(sessionID string, turn int, userMessage string) {
-	var prevMsg string
-	for i := len(r.sess.Messages) - 1; i >= 0; i-- {
-		if r.sess.Messages[i].Role == models.RoleHuman {
-			prevMsg = r.sess.Messages[i].Content
-			break
-		}
-	}
-	similarity := memory.TextCosineSimilarity(userMessage, prevMsg)
-	result := memory.ClassifyUserResponse(userMessage, prevMsg, similarity)
-
-	slog.Debug("evaluateFactFeedback",
-		"session", sessionID,
-		"turn", turn,
-		"classification", result.Classification,
-		"similarity", similarity,
-	)
-	r.monitorFalseReward(result.Classification)
-
-	if result.Classification == memory.FeedbackNegative && r.prefSched != nil {
-		r.prefSched.RecordNegativeFeedback()
-	} else if r.prefSched != nil {
-		r.prefSched.RecordNonNegativeFeedback()
-	}
-	if r.prefSched != nil {
-		r.prefSched.CheckLanguageSwitch(userMessage)
-	}
-
-	if r.cfg.MemoryService == nil {
-		return
-	}
-	factIDs := r.cfg.MemoryService.LastRetrieved(sessionID)
-	if len(factIDs) == 0 {
-		return
-	}
-	switch result.Classification {
-	case memory.FeedbackPositive:
-		r.cfg.MemoryService.ScheduleHelpfulIncrement(sessionID, turn, factIDs)
-	case memory.FeedbackNegative:
-		r.cfg.MemoryService.ScheduleSuspectIncrement(sessionID, turn, factIDs)
-	}
-}
-
-// monitorFalseReward checks if a positive classification was wrong by tracking
-// consecutive corrections.
-func (r *ChatRepl) monitorFalseReward(classification memory.FeedbackClassification) {
-	if classification == memory.FeedbackNegative {
-		r.consecCorrections++
-		if r.consecCorrections >= 3 {
-			slog.Warn("fact feedback: consecutive corrections detected, check for false rewards",
-				"consecutive", r.consecCorrections,
-			)
-		}
-	} else if classification == memory.FeedbackPositive {
-		if r.consecCorrections >= 3 {
-			slog.Warn("fact feedback: positive signal after consecutive corrections — possible false reward",
-				"consecutive_before", r.consecCorrections,
-			)
-		}
-		r.consecCorrections = 0
-	}
 }
 
 var imageFileExts = map[string]bool{
