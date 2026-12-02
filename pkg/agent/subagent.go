@@ -15,6 +15,7 @@ import (
 	"github.com/millken/deepai/pkg/skill"
 	"github.com/millken/deepai/pkg/subagent"
 	"github.com/millken/deepai/pkg/tools"
+	builtin "github.com/millken/deepai/pkg/tools/builtin"
 )
 
 var subagentMessageSeq uint64
@@ -364,6 +365,9 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 			RequestTimeout: task.Config.Timeout,
 			ContextWindow:  e.contextWindow,
 			SystemPrompt:   systemPrompt,
+			TurnInjectionExtra: func() string {
+				return builtin.LoadProjectMemoryNote(e.workDir)
+			},
 			NonInteractive: true,
 			// MaxTokensBudget: optional per-task total-token cap (task tool's
 			// token_budget arg → SubagentConfig.TokenBudget). 0 = unlimited, same

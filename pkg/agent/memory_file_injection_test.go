@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/millken/deepai/pkg/models"
+	"github.com/millken/deepai/pkg/subagent"
 	"github.com/millken/deepai/pkg/tools"
 	builtin "github.com/millken/deepai/pkg/tools/builtin"
 )
@@ -55,5 +56,40 @@ func TestMemoryFile_RebuildsTurnInjectionWithinSameRun(t *testing.T) {
 
 	if prompt := a.BuildSystemPrompt(); strings.Contains(prompt, marker) {
 		t.Fatalf("project memory leaked into position-0 system prompt: %q", prompt)
+	}
+}
+
+func TestSubagentExecutor_InjectsProjectMemoryNote(t *testing.T) {
+	dir := t.TempDir()
+	memTool := builtin.MemoryFileTool(dir)
+	if _, err := memTool.Handler(context.Background(), models.ToolCall{
+		ID:        "init",
+		Name:      "memory_file",
+		Arguments: map[string]any{"action": "write", "content": "- SUBAGENT_PROJECT_MEMORY_MARKER"},
+	}); err != nil {
+		t.Fatalf("seed MEMORY.md: %v", err)
+	}
+
+	exec, provider := profileTestExecutor(t)
+	exec.WithWorkDir(dir)
+
+	if _, err := exec.Execute(context.Background(), &subagent.Task{
+		ID:     "sub-mem-1",
+		Prompt: "check the repo",
+		Config: subagent.SubagentConfig{AgentType: "general-purpose"},
+	}, func(subagent.TaskEvent) {}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	req := provider.firstRequest()
+	if strings.Contains(req.SystemPrompt, "SUBAGENT_PROJECT_MEMORY_MARKER") {
+		t.Fatalf("project memory leaked into subagent position-0 SystemPrompt:\n%s", req.SystemPrompt)
+	}
+	if len(req.Messages) == 0 {
+		t.Fatal("expected subagent request messages")
+	}
+	tail := req.Messages[len(req.Messages)-1].Content
+	if !strings.Contains(tail, "SUBAGENT_PROJECT_MEMORY_MARKER") {
+		t.Fatalf("subagent trailing turn injection missing .deepai/MEMORY.md content:\n%s", tail)
 	}
 }

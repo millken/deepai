@@ -3,14 +3,11 @@ package agent
 import (
 	"context"
 	"fmt"
-	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/millken/deepai/pkg/llm"
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/tools"
 )
@@ -237,19 +234,6 @@ func TestCompactionTrigger_ViewVsCanonical_AgingPreventsUnnecessaryCompaction(t 
 	}
 }
 
-// countingExtractor implements memory.Extractor and just counts how many
-// times ExtractUpdate is called, so tests can assert the synchronous
-// pre-compaction memory flush runs only when compaction actually happens
-// (not on every turn a trigger merely evaluates).
-type countingExtractor struct {
-	calls atomic.Int32
-}
-
-func (e *countingExtractor) ExtractUpdate(ctx context.Context, current memory.Document, messages []models.Message) (memory.Update, error) {
-	e.calls.Add(1)
-	return memory.Update{}, nil
-}
-
 // loopingBigToolProvider calls "big_tool" (with a unique call ID/arg each
 // time, so the repeat-call circuit-breaker never engages) for totalCalls
 // turns, then ends the run with a plain AI reply. Used to simulate a
@@ -321,16 +305,7 @@ func TestCompactionTrigger_StalledCompactionFiresOnce(t *testing.T) {
 		},
 	})
 
-	store, err := memory.NewSQLiteStore(context.Background(), filepath.Join(t.TempDir(), "memory.db"))
-	if err != nil {
-		t.Fatalf("NewSQLiteStore: %v", err)
-	}
-	defer store.Close()
-	if err := store.AutoMigrate(context.Background()); err != nil {
-		t.Fatalf("AutoMigrate: %v", err)
-	}
-	extractor := &countingExtractor{}
-	memSvc := memory.NewService(slog.Default(), store, nil)
+	var flushes atomic.Int32
 
 	const totalCalls = 10
 	provider := &loopingBigToolProvider{totalCalls: totalCalls}
@@ -342,9 +317,10 @@ func TestCompactionTrigger_StalledCompactionFiresOnce(t *testing.T) {
 		// Small enough that even the keepTail-only "floor" (a handful of
 		// 5000-byte tool results that can never be compacted away, since
 		// they're always the tail) sits far above 0.75 of the window.
-		ContextWindow:   100,
-		MemoryService:   memSvc,
-		MemoryExtractor: extractor,
+		ContextWindow: 100,
+		MemoryFlush: func(context.Context, string, string, []models.Message) {
+			flushes.Add(1)
+		},
 	})
 
 	_, events := runAndCollectEvents(t, a, "sess-metering-stall", []models.Message{
@@ -366,7 +342,7 @@ func TestCompactionTrigger_StalledCompactionFiresOnce(t *testing.T) {
 	}
 	// The memory flush runs exactly once per actual compaction (moved inside
 	// didCompact), never once per turn the trigger merely evaluates.
-	if got := extractor.calls.Load(); got != int32(compactions) {
+	if got := flushes.Load(); got != int32(compactions) {
 		t.Fatalf("memory flush ran %d times, want exactly %d (one per actual compaction, matching the "+
 			"%d AgentEventCompact events)", got, compactions, compactions)
 	}
@@ -428,5 +404,69 @@ func TestCompactionTrigger_UnstallsAsHistoryGrows(t *testing.T) {
 	if maxAllowed := a.contextWindow * 3; finalEstimate > maxAllowed {
 		t.Fatalf("final estimate %d is more than 3x the context window (%d): the session drifted "+
 			"unboundedly because the stall guard never recovered as history grew", finalEstimate, maxAllowed)
+	}
+}
+
+func TestMemoryFlush_PassesSameActiveSourceFormatAsMemoryInject(t *testing.T) {
+	reg := tools.NewRegistry()
+	_ = reg.Register(models.Tool{
+		Name: "big_tool",
+		Handler: func(ctx context.Context, c models.ToolCall) (models.ToolResult, error) {
+			return models.ToolResult{Content: strings.Repeat("y", 5000)}, nil
+		},
+	})
+
+	for _, tc := range []struct {
+		name       string
+		skillName  string
+		wantSource string
+	}{
+		{name: "no_skill", skillName: "", wantSource: ""},
+		{name: "active_skill", skillName: "review", wantSource: "skill:review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var injectSources []string
+			var flushSources []string
+			carry := NewSessionCarry()
+			if tc.skillName != "" {
+				carry.activeSkill = tc.skillName
+			}
+
+			a := New(AgentConfig{
+				LLMProvider:   &loopingBigToolProvider{totalCalls: 8},
+				Tools:         reg,
+				Model:         "m",
+				ContextWindow: 200,
+				Session:       carry,
+				MemoryInject: func(_ context.Context, _, _, activeSource string) string {
+					injectSources = append(injectSources, activeSource)
+					return ""
+				},
+				MemoryFlush: func(_ context.Context, _, activeSource string, _ []models.Message) {
+					flushSources = append(flushSources, activeSource)
+				},
+			})
+
+			runAndCollectEvents(t, a, "sess-flush-source-"+tc.name, []models.Message{
+				{Role: models.RoleHuman, Content: "go"},
+			})
+
+			if len(injectSources) == 0 {
+				t.Fatal("MemoryInject was not called")
+			}
+			if len(flushSources) == 0 {
+				t.Fatal("MemoryFlush was not called during compaction")
+			}
+			for i, got := range injectSources {
+				if got != tc.wantSource {
+					t.Errorf("MemoryInject[%d] activeSource = %q, want %q", i, got, tc.wantSource)
+				}
+			}
+			for i, got := range flushSources {
+				if got != tc.wantSource {
+					t.Errorf("MemoryFlush[%d] activeSource = %q, want %q", i, got, tc.wantSource)
+				}
+			}
+		})
 	}
 }

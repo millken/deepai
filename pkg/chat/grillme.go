@@ -46,10 +46,6 @@ func (r *ChatRepl) handleGrillMeCommand(parentCtx context.Context, args string) 
 	userMsg := buildGrillMeUserMessage(args)
 	r.turnSystemPrompt = buildGrillMeSystemPrompt(args)
 	r.keepReadOnlyOnPlanExit = true
-	r.skipFactFeedback = true
-	defer func() {
-		r.skipFactFeedback = false
-	}()
 
 	r.turn++
 	turnErr := r.runEpisode(parentCtx, userMsg, func(ctx context.Context) error {

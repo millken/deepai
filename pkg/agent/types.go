@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/millken/deepai/pkg/llm"
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/sandbox"
 	"github.com/millken/deepai/pkg/tools"
@@ -95,8 +94,8 @@ type AgentConfig struct {
 	// byte-stable across turns for automatic provider prefix caching.
 	TurnInjectionExtra func() string
 	Temperature        *float64
-	MaxTokens       *int
-	Sandbox         *sandbox.Sandbox
+	MaxTokens          *int
+	Sandbox            *sandbox.Sandbox
 	// RequestTimeout bounds the *entire* Run (all turns + tool calls).
 	// Despite the name it is run-level, not per-request. It is used as-is
 	// with no floor or fallback: 0 means unlimited, and the caller (e.g. the
@@ -118,10 +117,18 @@ type AgentConfig struct {
 	// buckets, per-tool result sizes). nil = disabled (zero overhead).
 	Metrics MetricsSink
 
-	// Memory integration
-	MemoryService   *memory.Service  // used for Inject into system prompt
-	MemoryExtractor memory.Extractor // per-request extractor (matches the LLM model of the current request)
-	MemoryUserID    string           // user ID for cross-session UserScope memory (empty = disabled)
+	// Memory hooks (optional; used by external runtimes such as deepai-bot).
+	//
+	// MemoryInject returns recalled memory text for the current turn.
+	// activeSource is "skill:<name>" when a skill is active, or "" otherwise.
+	MemoryInject func(ctx context.Context, sessionID, relevanceContext, activeSource string) string
+	// MemoryFlush is invoked synchronously immediately before context compaction
+	// summarizes old messages so durable facts are extracted before detail is
+	// lost. activeSource matches MemoryInject's format ("skill:<name>" or "").
+	// Implementations that also enqueue asynchronous background updates MUST
+	// cancel any pending updates for sessionID before running the synchronous
+	// extraction so a stale async job cannot overwrite the flush.
+	MemoryFlush func(ctx context.Context, sessionID, activeSource string, messages []models.Message)
 
 	// User interaction (e.g. ask_clarification tool)
 	UserInteraction tools.UserInteraction // nil = non-interactive, tools proceed without user input

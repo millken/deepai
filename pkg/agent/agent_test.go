@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/millken/deepai/pkg/llm"
-	"github.com/millken/deepai/pkg/memory"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/subagent"
 	"github.com/millken/deepai/pkg/tools"
@@ -366,38 +364,14 @@ func (timeoutProvider) Stream(ctx context.Context, req llm.ChatRequest) (<-chan 
 // system prompt must NOT contain the fact, and buildTurnInjection must.
 func TestBuildSystemPrompt_InjectsProjectMemory(t *testing.T) {
 	ctx := context.Background()
-	store, err := memory.NewSQLiteStore(ctx, filepath.Join(t.TempDir(), "memory.db"))
-	if err != nil {
-		t.Fatalf("new sqlite store: %v", err)
-	}
-	defer store.Close()
-	if err := store.AutoMigrate(ctx); err != nil {
-		t.Fatalf("AutoMigrate: %v", err)
-	}
-	svc := memory.NewService(slog.Default(), store, nil)
-	defer svc.Close(ctx)
-
-	uid := "/projects/zephyr"
-	now := time.Now().UTC()
-	doc := memory.Document{
-		SessionID: memory.UserScope(uid).Key(),
-		Facts: []memory.Fact{{
-			ID:         "f1",
-			Content:    "Project zephyr deploys via the deploy-zephyr script",
-			Confidence: 0.9,
-			CreatedAt:  now,
-			UpdatedAt:  now,
-		}},
-		UpdatedAt: now,
-	}
-	if err := svc.Save(ctx, doc); err != nil {
-		t.Fatalf("save memory: %v", err)
-	}
-
 	a := New(AgentConfig{
-		SystemPrompt:  "base",
-		MemoryService: svc,
-		MemoryUserID:  uid,
+		SystemPrompt: "base",
+		MemoryInject: func(_ context.Context, _, relevanceContext, _ string) string {
+			if strings.Contains(relevanceContext, "zephyr") {
+				return "<memory-context>Project zephyr deploys via the deploy-zephyr script</memory-context>"
+			}
+			return ""
+		},
 	})
 
 	msgs := []models.Message{{Role: models.RoleHuman, Content: "how do I deploy zephyr?"}}
@@ -413,7 +387,7 @@ func TestBuildSystemPrompt_InjectsProjectMemory(t *testing.T) {
 
 	bare := New(AgentConfig{SystemPrompt: "base"})
 	if got := bare.buildTurnInjection(ctx, "session-xyz", msgs); strings.Contains(got.Content, "deploy-zephyr script") {
-		t.Fatalf("bare agent (no MemoryService) should not inject memory, but did:\n%s", got.Content)
+		t.Fatalf("bare agent (no MemoryInject) should not inject memory, but did:\n%s", got.Content)
 	}
 }
 
