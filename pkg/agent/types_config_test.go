@@ -27,7 +27,7 @@ func TestBuiltinOutputSchemaMounting(t *testing.T) {
 	}
 
 	strictWant := []AgentType{
-		AgentTypeSecurityReviewer, AgentTypeArchReviewer, AgentTypePerfReviewer, AgentTypeCorrectnessReviewer,
+		AgentTypeCorrectnessReviewer, AgentTypeDesignReviewer,
 	}
 	for _, at := range strictWant {
 		cfg := GetAgentTypeConfig(at)
@@ -37,23 +37,22 @@ func TestBuiltinOutputSchemaMounting(t *testing.T) {
 	}
 }
 
-// TestBuiltinDescriptionsFollowSpec covers ONLY the seven roles M5-3 actually
-// rewrote (design §4 revision item 7 / brief §6): the four reviewers'
-// Focus-and-Rules text was left alone by an earlier period and every other
-// builtin (coder, frontend, correctness-reviewer, etc.) still carries its
-// pre-M5-3 Description, which does not follow this template and would fail
-// these assertions immediately — that's expected, and out of scope until a
-// later milestone rewrites them too. This whitelist is the same reason:
-// widen it only when a role's Description is actually rewritten to match.
+func TestRemovedRedundantReviewerBuiltins(t *testing.T) {
+	for _, removed := range []AgentType{"security-reviewer", "arch-reviewer", "perf-reviewer"} {
+		if _, ok := BuiltinAgentTypes[removed]; ok {
+			t.Errorf("%s is still in BuiltinAgentTypes; redundant domain reviewers should be converged", removed)
+		}
+	}
+}
+
+// TestBuiltinDescriptionsFollowSpec covers the M5-3 roles whose Descriptions
+// follow the "Use when ... Not for ..." template.
 func TestBuiltinDescriptionsFollowSpec(t *testing.T) {
 	roles := []AgentType{
 		AgentTypeArchitect,
 		AgentTypeProductManager,
 		AgentTypeResearch,
 		AgentTypeAnalyst,
-		AgentTypeSecurityReviewer,
-		AgentTypeArchReviewer,
-		AgentTypePerfReviewer,
 	}
 	for _, at := range roles {
 		cfg := GetAgentTypeConfig(at)

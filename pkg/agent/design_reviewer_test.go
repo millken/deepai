@@ -108,14 +108,12 @@ func TestIssueSchema_AreaAndFaultLayerNotRequired(t *testing.T) {
 			}
 		}
 	}
-	// The legacy shape must still validate against every reviewer's bound schema.
-	legacy := `{"agent":"arch-reviewer","verdict":"issues_found","summary":"s",
+	// The legacy shape must still validate against the code reviewer's bound schema.
+	legacy := `{"agent":"correctness-reviewer","verdict":"issues_found","summary":"s",
 		"issues":[{"severity":"high","file":"a.go","line":1,"message":"m"}]}`
-	for _, at := range []AgentType{AgentTypeSecurityReviewer, AgentTypeArchReviewer, AgentTypePerfReviewer, AgentTypeCorrectnessReviewer} {
-		cfg := GetAgentTypeConfig(at)
-		if err := ValidateOutput(cfg.OutputSchema, legacy); err != nil {
-			t.Errorf("%s: legacy output failed strict validation after adding area/fault_layer: %v", at, err)
-		}
+	cfg := GetAgentTypeConfig(AgentTypeCorrectnessReviewer)
+	if err := ValidateOutput(cfg.OutputSchema, legacy); err != nil {
+		t.Errorf("%s: legacy output failed strict validation after adding area/fault_layer: %v", AgentTypeCorrectnessReviewer, err)
 	}
 }
 

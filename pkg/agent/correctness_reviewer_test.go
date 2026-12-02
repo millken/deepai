@@ -5,20 +5,19 @@ import (
 	"testing"
 )
 
-// The scenario field must stay OUT of the schema's required set: the three
-// legacy reviewers (security/arch/perf) don't emit it, and their output is
-// validated under WithStrict(true). This is the regression guarantee the
-// design leans on (docs/ADVERSARIAL_REVIEW_DESIGN.md §4.3): omitempty keeps
-// a field out of Required under google/jsonschema-go inference.
+// The scenario field must stay OUT of the schema's required set: custom YAML
+// reviewers mounting output_schema: review may omit it, and their output is
+// validated under WithStrict(true). omitempty keeps a field out of Required
+// under google/jsonschema-go inference.
 func TestReviewSchemaScenarioOptionalForLegacyReviewers(t *testing.T) {
-	cfg := GetAgentTypeConfig(AgentTypeSecurityReviewer)
+	cfg := GetAgentTypeConfig(AgentTypeCorrectnessReviewer)
 	if cfg.OutputSchema == nil {
-		t.Fatal("security-reviewer lost its OutputSchema binding")
+		t.Fatal("correctness-reviewer lost its OutputSchema binding")
 	}
-	legacy := `{"agent":"security-reviewer","verdict":"issues_found","summary":"s",
+	legacy := `{"agent":"custom-reviewer","verdict":"issues_found","summary":"s",
 		"issues":[{"severity":"high","file":"a.go","line":1,"message":"m","suggestion":"s"}]}`
 	if err := ValidateOutput(cfg.OutputSchema, legacy); err != nil {
-		t.Fatalf("legacy reviewer output without scenario failed strict validation: %v", err)
+		t.Fatalf("reviewer output without scenario failed strict validation: %v", err)
 	}
 }
 
@@ -120,9 +119,7 @@ func TestCorrectnessReviewerProfile(t *testing.T) {
 func TestReviewerProfiles_CarryAToolCallCap(t *testing.T) {
 	for _, at := range []AgentType{
 		AgentTypeCorrectnessReviewer,
-		AgentTypeSecurityReviewer,
-		AgentTypeArchReviewer,
-		AgentTypePerfReviewer,
+		AgentTypeDesignReviewer,
 	} {
 		cfg := GetAgentTypeConfig(at)
 		if cfg.MaxToolCalls != defaultReviewerMaxToolCalls {
@@ -131,6 +128,9 @@ func TestReviewerProfiles_CarryAToolCallCap(t *testing.T) {
 		}
 		if cfg.OutputSchema == nil || !cfg.OutputSchema.Strict {
 			t.Errorf("%s has no Strict OutputSchema; the cap only degrades into a verdict because one forces the wrap-up to emit JSON", at)
+		}
+		if !cfg.Internal {
+			t.Errorf("%s Internal = false, want true (gate-bound Strict reviewer should not be advertised in public catalog)", at)
 		}
 	}
 }

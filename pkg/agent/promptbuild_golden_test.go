@@ -103,11 +103,11 @@ func buildGoldenNonInteractiveBashOnly() string {
 }
 
 // Golden values move only when the prompt TEXT is deliberately changed, never
-// as a side effect of restructuring how it is assembled. Last moved: the
-// hashline sentence extended for Phase 2 (grep prefixes, edits multi-hunk,
-// after_hash; HASHLINE_EDIT_DESIGN §17.1) — +64 bytes on both
-// file-tool-carrying cases; nonInteractive_bash_only carries no
-// file-operation rule and is unchanged.
+// as a side effect of restructuring how it is assembled. Last moved:
+// delegationStrategy updated to keep standalone code/PR reviews in the main
+// agent instead of delegating to reviewer subagents — +146 bytes on both
+// delegation-carrying cases; nonInteractive_bash_only carries no delegation
+// section and is unchanged.
 func TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -118,8 +118,8 @@ func TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor(t *testing.T) {
 		{
 			name:     "interactive_full_with_delegation",
 			build:    buildGoldenInteractiveWithDelegation,
-			wantLen:  5206,
-			wantHash: "e070f6469c0deb87afeb2ec66526e49a24e4b28314fa055f1db990df28815875",
+			wantLen:  5352,
+			wantHash: "9a162b5f11e28415fc18823b346c770e84a9b86095df84c346116ba94705b83b",
 		},
 		{
 			name:     "nonInteractive_bash_only",
@@ -130,8 +130,8 @@ func TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor(t *testing.T) {
 		{
 			name:     "all_gates_on",
 			build:    buildGoldenAllGatesOn,
-			wantLen:  5978,
-			wantHash: "10b9b00a96c0c77aa5f6a834f0701ad4dfb744be04d7d62fdb294a0022075a1d",
+			wantLen:  6124,
+			wantHash: "28d81c8eb3ac6a1d0a82dd3337976ed8d4efdb14c3a7a92ef5e33a8734b43269",
 		},
 	}
 	for _, c := range cases {
