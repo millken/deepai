@@ -317,6 +317,7 @@ deepai plugin remove <name>      # 移除插件
 | `/undo` | 撤销上一轮 |
 | `/compact` | 立即压缩上下文 |
 | `/plan` | 进入计划模式（只读探索） |
+| `/grill-me [topic]` | 进入只读深度访谈，逐题追问对齐方案并落盘至 `.deepai/plans/` 供确认执行 |
 | `/run` | 退出计划模式（完整工具权限） |
 | `/review [on\|off\|status]` | 手动对抗式审查未提交改动；或切换本会话的自动审查开关 |
 | `/model [name]` | 查看/切换模型 |

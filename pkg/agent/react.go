@@ -211,7 +211,8 @@ type Agent struct {
 	planFile  string          // path to the current plan file
 	// deferPlanApproval routes exit_plan_mode's approval decision to a gate
 	// instead of the user (AgentConfig.DeferPlanApproval).
-	deferPlanApproval bool
+	deferPlanApproval      bool
+	keepReadOnlyOnPlanExit bool
 
 	// offloadDir is where tool results exceeding the offload threshold are
 	// written to disk. Empty = offload disabled.
@@ -391,6 +392,7 @@ func New(cfg AgentConfig) *Agent {
 		// only opens a timestamped one when none is set (see initPlanFile).
 		a.planFile = cfg.PlanFile
 		a.deferPlanApproval = cfg.DeferPlanApproval
+		a.keepReadOnlyOnPlanExit = cfg.KeepReadOnlyOnPlanExit
 		if !cfg.DisableEnterPlan {
 			a.registerPlanTools()
 		}

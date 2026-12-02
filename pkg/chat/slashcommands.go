@@ -20,6 +20,7 @@ var slashCommands = []slashCmd{
 	{"compact", "Compact context now"},
 	{"review", "Adversarially review recent edits (/review [on|off|status])"},
 	{"plan", "Enter plan mode (read-only, explore before coding)"},
+	{"grill-me", "Relentlessly interview you to align on a plan (/grill-me [topic or plan])"},
 	{"run", "Exit plan mode (full tool access)"},
 	{"model", "Show or switch model (/model <name>, /model ? for picker)"},
 	{"effort", "Show or set reasoning effort (/effort [low|medium|high|disabled])"},
