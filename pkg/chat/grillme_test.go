@@ -251,14 +251,18 @@ func TestHandleSlashCommand_GrillMe_ExitPlanModeKeepsTurnReadOnlyAndUnlocksNextT
 	}
 }
 
-type grillMeCrossTurnProvider struct{ calls int }
+type grillMeCrossTurnProvider struct {
+	calls int
+	reqs  []llm.ChatRequest
+}
 
 func (p *grillMeCrossTurnProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
 	return llm.ChatResponse{}, nil
 }
 
-func (p *grillMeCrossTurnProvider) Stream(_ context.Context, _ llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+func (p *grillMeCrossTurnProvider) Stream(_ context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
 	p.calls++
+	p.reqs = append(p.reqs, req)
 	ch := make(chan llm.StreamChunk, 1)
 	switch p.calls {
 	case 1:
@@ -311,8 +315,10 @@ func (p *grillMeCrossTurnProvider) Stream(_ context.Context, _ llm.ChatRequest) 
 	return ch, nil
 }
 
-func TestHandleSlashCommand_GrillMe_CrossTurnPinsPlanFile(t *testing.T) {
-	r, ui := newSessionCarryTestRepl(t, &grillMeCrossTurnProvider{})
+func TestHandleSlashCommand_GrillMe_CrossTurnPinsPlanFileAndKeepsReadOnlyOnExit(t *testing.T) {
+	prov := &grillMeCrossTurnProvider{}
+	r, ui := newSessionCarryTestRepl(t, prov)
+	registerGrillMeTestTools(r)
 	ui.askResult = "Yes, proceed"
 
 	r.handleSlashCommand(context.Background(), SlashCommand{Name: "grill-me", Args: "multi-turn plan"})
@@ -324,7 +330,7 @@ func TestHandleSlashCommand_GrillMe_CrossTurnPinsPlanFile(t *testing.T) {
 		t.Fatal("lastPlanFile empty after turn 1")
 	}
 
-	// Turn 2: user replies in plan mode; exit_plan_mode must read the same plan file.
+	// Turn 2: user replies in plan mode; grill-me rules and read-only exit must still hold.
 	if err := r.runTurn(context.Background(), "looks good, submit it", nil, false); err != nil {
 		t.Fatalf("turn 2 failed: %v", err)
 	}
@@ -340,6 +346,56 @@ func TestHandleSlashCommand_GrillMe_CrossTurnPinsPlanFile(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Fatalf("plans dir has %d files, want 1 (cross-turn must reuse pinned plan file)", len(entries))
+	}
+
+	// Turn 2 must still carry grill-me system prompt (req 2) and keep write tools disabled after approval (req 3).
+	if len(prov.reqs) < 4 {
+		t.Fatalf("expected at least 4 provider calls across 2 turns, got %d", len(prov.reqs))
+	}
+	if !strings.Contains(prov.reqs[2].SystemPrompt, "Interview the user relentlessly") {
+		t.Fatal("turn 2 lost grill-me system prompt")
+	}
+	postApprovalTools := make(map[string]bool)
+	for _, td := range prov.reqs[3].Tools {
+		postApprovalTools[td.Name] = true
+	}
+	for _, forbidden := range []string{"bash", "write_file", "edit_file"} {
+		if postApprovalTools[forbidden] {
+			t.Errorf("write tool %q was unlocked inside turn 2 after cross-turn approval", forbidden)
+		}
+	}
+
+	// Turn 3: after approval cleared grill-me state, next turn gets full tools without grill-me prompt.
+	if err := r.runTurn(context.Background(), "now implement it", nil, false); err != nil {
+		t.Fatalf("turn 3 failed: %v", err)
+	}
+	turn3Req := prov.reqs[len(prov.reqs)-1]
+	if strings.Contains(turn3Req.SystemPrompt, "Interview the user relentlessly") {
+		t.Fatal("turn 3 still carries grill-me system prompt after plan exit")
+	}
+	turn3Tools := make(map[string]bool)
+	for _, td := range turn3Req.Tools {
+		turn3Tools[td.Name] = true
+	}
+	for _, want := range []string{"bash", "write_file", "edit_file"} {
+		if !turn3Tools[want] {
+			t.Errorf("expected write tool %q to be available on turn 3 after plan exit", want)
+		}
+	}
+}
+
+func TestUndoLastTurn_ClearsLastPlanFile(t *testing.T) {
+	prov := &grillMeCaptureProvider{}
+	r, _ := newSessionCarryTestRepl(t, prov)
+
+	r.handleSlashCommand(context.Background(), SlashCommand{Name: "grill-me", Args: "undo test"})
+	if r.lastPlanFile == "" {
+		t.Fatal("expected lastPlanFile to be set after /grill-me")
+	}
+
+	r.undoLastTurn()
+	if r.lastPlanFile != "" {
+		t.Fatalf("lastPlanFile = %q after /undo, want empty", r.lastPlanFile)
 	}
 }
 

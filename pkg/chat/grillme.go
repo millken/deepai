@@ -30,6 +30,11 @@ func buildGrillMeUserMessage(args string) string {
 	return "/grill-me"
 }
 
+func (r *ChatRepl) clearGrillMeState() {
+	r.turnSystemPrompt = ""
+	r.keepReadOnlyOnPlanExit = false
+}
+
 func (r *ChatRepl) handleGrillMeCommand(parentCtx context.Context, args string) {
 	if !r.planMode {
 		r.lastPlanFile = ""
@@ -43,8 +48,6 @@ func (r *ChatRepl) handleGrillMeCommand(parentCtx context.Context, args string) 
 	r.keepReadOnlyOnPlanExit = true
 	r.skipFactFeedback = true
 	defer func() {
-		r.turnSystemPrompt = ""
-		r.keepReadOnlyOnPlanExit = false
 		r.skipFactFeedback = false
 	}()
 

@@ -1778,6 +1778,9 @@ EventLoop:
 	// is an atomic.Bool read, safe to call even if the Run goroutine that
 	// owns it hasn't fully returned yet (the orphan path above).
 	r.planMode = runAgent.IsPlanMode()
+	if !r.planMode {
+		r.clearGrillMeState()
+	}
 	// Remember which plan document this turn used, so mission_on_plan can
 	// carry an ordinary turn's plan into the mission it creates.
 	r.lastPlanFile = runAgent.PlanFile()
@@ -2055,6 +2058,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		if !r.planMode {
 			r.lastPlanFile = ""
 		}
+		r.clearGrillMeState()
 		r.planMode = true
 		r.ui.SetStatus(r.currentModel, r.planMode)
 		r.ui.Info("  Plan mode enabled. Agent will explore and plan before writing code.\n  Use /run to disable, or the agent will ask you to approve the plan.")
@@ -2063,6 +2067,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 	case "run", "code":
 		r.planMode = false
 		r.lastPlanFile = ""
+		r.clearGrillMeState()
 		r.ui.SetStatus(r.currentModel, r.planMode)
 		r.ui.Info("  Plan mode disabled. Agent has full tool access.")
 	case "model":
@@ -2368,6 +2373,7 @@ func (r *ChatRepl) clearSession() {
 	r.sess.Messages = nil
 	r.turn = 0
 	r.lastPlanFile = ""
+	r.clearGrillMeState()
 	// M4-3: the message history is gone, so any carried cross-turn Agent
 	// state (breaker counters, active skill, compaction anchors) referring
 	// to it must go too — a fresh SessionCarry, not a reset of the old
@@ -2441,6 +2447,7 @@ func (r *ChatRepl) startNewSession() {
 	r.sess = sess
 	r.turn = 0
 	r.lastPlanFile = ""
+	r.clearGrillMeState()
 	// M4-3 (review r1 F1): a new session must not inherit the previous
 	// conversation's carried Agent state — same reset as clearSession, for
 	// the same reason (see SessionCarry's doc comment).
@@ -2552,6 +2559,7 @@ func (r *ChatRepl) undoLastTurn() {
 	// skill/breaker state built up during the undone turn. Reset the whole
 	// carry rather than only its anchors, matching /clear and /new.
 	r.carry = agent.NewSessionCarry()
+	r.lastPlanFile = ""
 	r.ui.Info(fmt.Sprintf("  Undone %d messages.", removed))
 }
 
