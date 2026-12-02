@@ -22,8 +22,8 @@ Rules:
 - First call memory_file with action="read" to inspect the current .deepai/MEMORY.md before writing.
 - Record ONLY durable, reusable project-level knowledge: build/test/lint commands, repository conventions, architectural invariants, non-obvious gotchas, and repeated mistakes or user corrections to avoid in future turns.
 - Never record secrets/tokens, one-off task progress, transient line numbers, or generic coding advice.
-- Deduplicate and merge cleanly: if a related note already exists, consolidate and rewrite via action="write" rather than appending duplicates; use action="append" only when adding a genuinely new entry to a clean file. Keep entries terse under short Markdown headings.
-- Do not modify any other project files. Briefly report what was added, updated, or skipped in the user's language.`
+- Deduplicate and merge cleanly: use action="append" when adding a genuinely new entry, and action="replace" (old_text/new_text) when updating or consolidating an existing note so unrelated sections are never dropped. Use action="write" only when initializing an empty file or reorganizing the entire document, and always preserve all unrelated existing sections verbatim (never pass blank or partial content). Keep entries terse under short Markdown headings.
+- Do not modify any other project files. If nothing is worth adding or updating, do not call memory_file to write; briefly report what was added, updated, or skipped in the user's language.`
 
 func buildLearnSystemPrompt(args string) string {
 	if strings.TrimSpace(args) == "" {

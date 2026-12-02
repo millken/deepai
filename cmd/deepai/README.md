@@ -3,12 +3,12 @@
 `cmd/deepai` 是一个交互式命令行工具，提供完整的 AI 代理功能：
 
 - 交互式提示符界面，支持多轮对话
-- 集成工具系统（bash、文件操作、git、web、memory、session_search）
+- 集成工具系统（bash、文件操作、git、web、memory_file、session_search）
 - 支持技能系统（skill system）扩展
 - 支持从 DEEPAI.md 文件加载配置
 - 支持调试日志记录
 - 支持脚本化 provider（用于演示）和真实 LLM provider
-- 支持持久记忆系统（跨会话记忆 + 自动提取 + 主动管理）
+- 支持基于 `.deepai/MEMORY.md` 的项目级持久记忆（`memory_file` 工具 + `/learn` 命令）
 
 ## 功能特性
 
@@ -22,7 +22,7 @@
 - **文件工具**：读取、写入、列出文件等操作
 - **git 工具**：查看状态、提交变更
 - **web 工具**：网页搜索、网页内容抓取
-- **memory 工具**：管理持久记忆（见下文）
+- **memory_file 工具**：读写项目级 `.deepai/MEMORY.md` 记忆文件（见下文）
 - **澄清工具**：向用户请求澄清信息
 - **任务工具**：启动子代理执行复杂任务
 
@@ -31,50 +31,13 @@
 - 支持动态注册技能工具
 - 技能描述会添加到系统提示中
 
-### 4. 记忆系统
+### 4. 项目记忆系统
 
-记忆系统为 Agent 提供跨会话的持久记忆能力。启用后，Agent 能记住用户偏好、项目上下文、环境配置等信息，并在后续对话中自动利用。
+CLI 通过项目目录下的 `.deepai/MEMORY.md` 提供显式、Git 可审计的持久记忆能力，自动通过尾部注入传给主 Agent 与子代理，且不破坏系统提示前缀缓存。
 
-**工作原理**：
-
-```
-用户对话 → LLM 自动提取记忆（异步）→ 存入数据库
-                                            ↓
-下次对话 ← 从数据库加载记忆 ← 注入系统提示词
-```
-
-**记忆触发方式**：
-
-| 触发 | 说明 |
-|------|------|
-| 自动提取 | 每轮对话结束后，LLM 分析对话并提取有价值的记忆 |
-| 主动保存 | Agent 调用 `memory` 工具写入事实 |
-| Nudge 审查 | 连续 10 轮未主动保存时，强制触发一次提取 |
-| 压缩前保存 | 上下文压缩前，确保即将丢失的信息被保存 |
-
-**Agent 可通过 memory 工具主动管理记忆**：
-
-```
-# 添加事实
-memory(action="add_fact", content="用户偏好暗色主题", category="preference")
-
-# 更新事实
-memory(action="replace_fact", fact_id="f_123", content="用户偏好浅色主题")
-
-# 删除事实
-memory(action="remove_fact", fact_id="f_123")
-
-# 查看当前记忆
-memory(action="read")
-```
-
-**记忆分类**：`work` / `personal` / `preference` / `project` / `other`
-
-**容量限制**：每个会话最多 30 条事实，单条上限 500 字符。超出时自动淘汰低分事实。
-
-**安全保护**：所有写入内容经过安全扫描，拦截提示注入、角色劫持、凭证泄露等威胁。
-
-**跨会话记忆**：设置 `user_id` 后，同一用户的所有会话共享用户级记忆（偏好、画像等）。
+- **`/learn [message]`**：在 REPL 中记录明确的规范/命令，或不带参数从当前会话提炼可复用经验写入 `.deepai/MEMORY.md`。
+- **`memory_file` 工具**：支持 `read`、`append`、`replace`（精准替换）、`write`（整文件重写，拒绝空白或意外截断），上限 64 KiB。
+- **扩展钩子**：`pkg/agent.AgentConfig` 保留 `MemoryInject` / `MemoryFlush` 钩子，供外部运行时（如 `deepai-bot`）接入独立的跨会话记忆存储。
 
 ### 5. 配置系统
 - 支持从 `~/.deepai/DEEPAI.md` 和 `./deepai/DEEPAI.md` 加载配置
@@ -192,7 +155,7 @@ DEEPAI_DEBUG_FILE=/tmp/deepai.log
 
 ## 相关文件
 
-- [pkg/memory/](../pkg/memory/) — 记忆系统核心（存储、注入、提取、安全）
-- [pkg/agent/react.go](../pkg/agent/react.go) — Agent 执行逻辑（记忆注入、压缩前保存）
-- [pkg/tools/builtin/](../pkg/tools/builtin/) — 内置工具（memory、search 等）
-- [docs/REFINE_DESIGN.md](../docs/REFINE_DESIGN.md) — 记忆 refine（review gate / `/refine` / rollback）设计
+- [pkg/tools/builtin/memory_file.go](../pkg/tools/builtin/memory_file.go) — 项目记忆文件工具（`.deepai/MEMORY.md`）与尾部注入加载
+- [pkg/chat/learn.go](../pkg/chat/learn.go) — `/learn` 内置斜杠命令
+- [pkg/agent/react.go](../pkg/agent/react.go) — Agent 执行逻辑（`MemoryInject` / `MemoryFlush` 钩子与压缩前刷新）
+- [pkg/tools/builtin/](../pkg/tools/builtin/) — 内置工具（`memory_file`、`bash`、文件、git 等）

@@ -136,7 +136,7 @@ func (a *Agent) maybeCompact(ctx context.Context, sessionID string, turn int, ru
 				// for a compaction that's not going to happen.
 				if a.memoryFlush != nil {
 					flushCtx, flushCancel := context.WithTimeout(ctx, 30*time.Second)
-					a.memoryFlush(flushCtx, sessionID, a.ActiveSkill(), runMessages)
+					a.memoryFlush(flushCtx, sessionID, a.activeMemorySource(), runMessages)
 					flushCancel()
 				}
 

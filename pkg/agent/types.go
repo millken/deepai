@@ -118,8 +118,17 @@ type AgentConfig struct {
 	Metrics MetricsSink
 
 	// Memory hooks (optional; used by external runtimes such as deepai-bot).
+	//
+	// MemoryInject returns recalled memory text for the current turn.
+	// activeSource is "skill:<name>" when a skill is active, or "" otherwise.
 	MemoryInject func(ctx context.Context, sessionID, relevanceContext, activeSource string) string
-	MemoryFlush  func(ctx context.Context, sessionID, activeSkill string, messages []models.Message)
+	// MemoryFlush is invoked synchronously immediately before context compaction
+	// summarizes old messages so durable facts are extracted before detail is
+	// lost. activeSource matches MemoryInject's format ("skill:<name>" or "").
+	// Implementations that also enqueue asynchronous background updates MUST
+	// cancel any pending updates for sessionID before running the synchronous
+	// extraction so a stale async job cannot overwrite the flush.
+	MemoryFlush func(ctx context.Context, sessionID, activeSource string, messages []models.Message)
 
 	// User interaction (e.g. ask_clarification tool)
 	UserInteraction tools.UserInteraction // nil = non-interactive, tools proceed without user input

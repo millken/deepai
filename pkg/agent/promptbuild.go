@@ -343,6 +343,17 @@ func formatTodoNote(hasTodoTool bool, todos []builtin.TodoItem) string {
 // catalog out of the prompt on first load). Only genuinely per-request
 // recomputation (once per REQUEST rather than once per activeSource change)
 // is what this function avoids.
+// activeMemorySource returns the memory fence/source tag for the currently
+// active skill ("skill:<name>"), or "" when no skill is active. Shared by
+// buildTurnInjection and maybeCompact so MemoryInject and MemoryFlush always
+// observe the same activeSource format.
+func (a *Agent) activeMemorySource() string {
+	if skillName := a.ActiveSkill(); skillName != "" {
+		return "skill:" + skillName
+	}
+	return ""
+}
+
 func (a *Agent) buildTurnInjection(ctx context.Context, sessionID string, runMessages []models.Message) models.Message {
 	var b strings.Builder
 	fmt.Fprintf(&b, dateNoteFormat, time.Now().Format("2006-01-02"))
@@ -374,10 +385,7 @@ func (a *Agent) buildTurnInjection(ctx context.Context, sessionID string, runMes
 	}
 
 	if a.memoryInject != nil {
-		activeSource := ""
-		if skillName := a.ActiveSkill(); skillName != "" {
-			activeSource = "skill:" + skillName
-		}
+		activeSource := a.activeMemorySource()
 		relevanceContext := recentConversationContext(runMessages)
 		if injected := strings.TrimSpace(a.memoryInject(ctx, sessionID, relevanceContext, activeSource)); injected != "" {
 			b.WriteString("\n\n")

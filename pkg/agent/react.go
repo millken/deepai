@@ -156,7 +156,7 @@ type Agent struct {
 
 	// Memory integration
 	memoryInject func(ctx context.Context, sessionID, relevanceContext, activeSource string) string
-	memoryFlush  func(ctx context.Context, sessionID, activeSkill string, messages []models.Message)
+	memoryFlush  func(ctx context.Context, sessionID, activeSource string, messages []models.Message)
 
 	// Skill tracking for memory source tagging
 	activeSkill atomic.Value // stores string

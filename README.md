@@ -42,7 +42,7 @@ DeepAI 在终端中以交互式 REPL 运行，也可作为 HTTP 网关服务对�
 - **Claude 插件兼容**：发现并加载 Claude Code 风格的插件包（skills、agents、commands、MCP servers）。
 - **MCP 集成**：通过 `.mcp.json` 连接任意外部 MCP 服务器（stdio / SSE / HTTP），自动注册为工具。
 - **会话持久化**：SQLite 存储会话历史，支持恢复、续聊、导出、重命名、清理、统计。
-- **长期记忆**：跨会话的用户偏好与事实记忆，LLM 自动抽取，注入系统提示。
+- **项目记忆与扩展钩子**：CLI 通过 `.deepai/MEMORY.md`（`memory_file` 工具与 `/learn` 命令）记录可审计的项目知识并在每轮尾部注入上下文；`pkg/agent` 提供 `MemoryInject` / `MemoryFlush` 钩子供外部运行时（如 `deepai-bot`）接入长期记忆。
 - **沙箱隔离**：Landlock → bubblewrap（bwrap）→ direct 三级降级，限制 bash 与文件操作的作用域。
 - **Token 效率**：可选的工具结果老化（T1）、对话压缩（T4）、Phase 0 指标采集，用于优化长会话成本。
 - **交互式 TUI**：基于 bubbletea 的终端界面，语法高亮、Markdown 渲染、斜杠命令、会话选择器。
@@ -65,10 +65,10 @@ DeepAI 在终端中以交互式 REPL 运行，也可作为 HTTP 网关服务对�
 └──────┬────────────────┬───────────────┬──────────────┬───────┘
        │                │               │              │
        ▼                ▼               ▼              ▼
-┌────────────┐  ┌──────────────┐ ┌────────────┐ ┌────────────┐
-│ pkg/llm    │  │ pkg/tools    │ │ pkg/subagent│ │ pkg/memory │
-│ 多提供商抽象│  │ 内置+MCP+插件│ │ 子代理池    │ │ 长期记忆   │
-└────────────┘  └──────┬───────┘ └──────┬─────┘ └────────────┘
+┌────────────┐  ┌──────────────┐ ┌────────────┐ ┌─────────────────┐
+│ pkg/llm    │  │ pkg/tools    │ │ pkg/subagent│ │ 记忆注入与扩展   │
+│ 多提供商抽象│  │ 内置+MCP+插件│ │ 子代理池    │ │ MEMORY.md/Hooks │
+└────────────┘  └──────┬───────┘ └──────┬─────┘ └─────────────────┘
                        │                │
                        ▼                ▼
                 ┌────────────┐  ┌────────────────┐
@@ -597,18 +597,13 @@ DeepAI 是 MCP（Model Context Protocol）客户端，可连接任意外部 MCP 
 
 可选配置 `database_url` 指向 Postgres，用于网关多用户场景。
 
-### 长期记忆
+### 项目记忆与扩展钩子
 
-DeepAI 维护跨会话的用户记忆（偏好、事实、反馈）：
+CLI 使用显式、Git 可审计的 `.deepai/MEMORY.md` 维护项目级持久知识（零后台 LLM 抽取开销）：
 
-- **自动抽取**：每轮对话后，LLM 抽取值得记住的事实与偏好。
-- **注入**：相关记忆在下次对话时注入系统提示。
-- **作用域**：支持全局（`UserScope`）与项目级记忆。
-- **偏好调度**：`PreferenceScheduler` 管理偏好的应用与冲突解决。
-
-记忆与偏好存储复用同一个 SQLite 数据库。
-
-记忆的提取 / 合并 / 回滚链路见 [`docs/REFINE_DESIGN.md`](docs/REFINE_DESIGN.md)。
+- **`/learn [message]`**：内置斜杠命令，将明确规则或当前会话中值得保留的构建/测试命令与经验沉淀到 `.deepai/MEMORY.md`。
+- **`memory_file` 工具**：支持 `read` / `append` / `replace` / `write`，写入后在当前轮与后续子代理请求中通过尾部注入即时生效，不破坏系统提示前缀缓存。
+- **Agent 记忆钩子**：`pkg/agent.AgentConfig` 暴露可选的 `MemoryInject` 与 `MemoryFlush` 回调，外部运行时（如独立仓库中的 `deepai-bot`）可按需接入 SQLite 长期记忆服务。
 
 ### 会话上下文
 
@@ -703,7 +698,6 @@ deepai/
 │   ├── plugin/              # 原生 .so 插件加载（实验性）
 │   ├── claudeplugin/        # Claude 插件发现与解析
 │   ├── mcp/                 # MCP 客户端与配置加载
-│   ├── memory/              # 长期记忆、偏好、抽取、存储
 │   ├── models/              # 共享类型（Message/Session/Tool/...）
 │   ├── sandbox/             # Landlock/bwrap/direct 沙箱
 │   ├── clarification/       # ask_clarification 工具与交互

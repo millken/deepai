@@ -406,3 +406,67 @@ func TestCompactionTrigger_UnstallsAsHistoryGrows(t *testing.T) {
 			"unboundedly because the stall guard never recovered as history grew", finalEstimate, maxAllowed)
 	}
 }
+
+func TestMemoryFlush_PassesSameActiveSourceFormatAsMemoryInject(t *testing.T) {
+	reg := tools.NewRegistry()
+	_ = reg.Register(models.Tool{
+		Name: "big_tool",
+		Handler: func(ctx context.Context, c models.ToolCall) (models.ToolResult, error) {
+			return models.ToolResult{Content: strings.Repeat("y", 5000)}, nil
+		},
+	})
+
+	for _, tc := range []struct {
+		name       string
+		skillName  string
+		wantSource string
+	}{
+		{name: "no_skill", skillName: "", wantSource: ""},
+		{name: "active_skill", skillName: "review", wantSource: "skill:review"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var injectSources []string
+			var flushSources []string
+			carry := NewSessionCarry()
+			if tc.skillName != "" {
+				carry.activeSkill = tc.skillName
+			}
+
+			a := New(AgentConfig{
+				LLMProvider:   &loopingBigToolProvider{totalCalls: 8},
+				Tools:         reg,
+				Model:         "m",
+				ContextWindow: 200,
+				Session:       carry,
+				MemoryInject: func(_ context.Context, _, _, activeSource string) string {
+					injectSources = append(injectSources, activeSource)
+					return ""
+				},
+				MemoryFlush: func(_ context.Context, _, activeSource string, _ []models.Message) {
+					flushSources = append(flushSources, activeSource)
+				},
+			})
+
+			runAndCollectEvents(t, a, "sess-flush-source-"+tc.name, []models.Message{
+				{Role: models.RoleHuman, Content: "go"},
+			})
+
+			if len(injectSources) == 0 {
+				t.Fatal("MemoryInject was not called")
+			}
+			if len(flushSources) == 0 {
+				t.Fatal("MemoryFlush was not called during compaction")
+			}
+			for i, got := range injectSources {
+				if got != tc.wantSource {
+					t.Errorf("MemoryInject[%d] activeSource = %q, want %q", i, got, tc.wantSource)
+				}
+			}
+			for i, got := range flushSources {
+				if got != tc.wantSource {
+					t.Errorf("MemoryFlush[%d] activeSource = %q, want %q", i, got, tc.wantSource)
+				}
+			}
+		})
+	}
+}

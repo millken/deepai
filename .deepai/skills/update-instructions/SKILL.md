@@ -1,43 +1,43 @@
 ---
 name: update-instructions
-description: "Use when the user asks to review or update DEEPAI.md based on learned preferences. Reads stored preference facts via `deepai memory list`, generates a diff preview with fact IDs and confidence, and applies changes only after explicit confirmation."
+description: "Use when the user asks to review or update DEEPAI.md based on project memory in .deepai/MEMORY.md. Reads .deepai/MEMORY.md, generates a diff preview of proposed instructions, and applies changes only after explicit confirmation."
 ---
 
 # Update Instructions
 
-Turn stored preference facts into proposed edits to the global DEEPAI.md, with a confirm-before-write loop.
+Promote durable preferences and conventions from `.deepai/MEMORY.md` into `DEEPAI.md` (project `./DEEPAI.md` or global `$HOME/.deepai/DEEPAI.md`), with a confirm-before-write loop.
 
-## 1. Read the facts
+## 1. Read the project memory
 
-Run via the bash tool:
+Read `.deepai/MEMORY.md` using `memory_file` (`action="read"`) or `read_file`.
 
-    deepai memory list --category preference --min-confidence 0.7
-
-Each row: scope, fact id, category, confidence, content. The extractor scores 0.5 = guessed, 1.0 = explicitly stated; below 0.7 is not worth proposing. The same preference re-learned in different sessions appears as near-duplicate rows — collapse them into one instruction before proposing. When near-duplicates dominate the listing, suggest `deepai memory consolidate`: it prints a dry-run plan by default and writes only with --apply. Never pass --apply without showing the user the plan and getting confirmation.
+- If `.deepai/MEMORY.md` does not exist or is empty, tell the user and stop (they can capture lessons with `/learn [message]` first).
+- Collapse duplicate or overlapping notes into concise, durable rules. Skip one-off task notes or transient workarounds that do not belong in `DEEPAI.md`.
 
 ## 2. Read the current instructions
 
-Read $HOME/.deepai/DEEPAI.md. If it does not exist, say so and ask whether to create it — never silently start one.
+Determine the target `DEEPAI.md` (`./DEEPAI.md` for repo-specific rules, or `$HOME/.deepai/DEEPAI.md` for cross-project user preferences; ask if ambiguous). Read the target file. If it does not exist, say so and ask whether to create it — never silently start one.
 
 ## 3. Generate the diff preview
 
 ```
-## Proposed Changes
+## Proposed Changes (<target path>)
 
 ### New
-+ [instruction] (source: <fact-id>, confidence: <score>)
++ [instruction] (from: <section/note in .deepai/MEMORY.md>)
 
 ### Already Exists
-= [instruction] (source: <fact-id>, confidence: <score>)
+= [instruction]
 
 ### Conflicts
 - [old instruction]
-+ [new instruction] (source: <fact-id>, confidence: <score>)
++ [new instruction] (from: <section/note in .deepai/MEMORY.md>)
 ```
 
-Group related preferences into coherent sections. Preserve hand-written sections that do not conflict.
+Group related conventions into coherent sections. Preserve hand-written sections that do not conflict.
 
 ## 4. Confirm, then apply
 
-- Never write to DEEPAI.md without explicit user confirmation.
-- After applying: if the user keeps a repo master for this file (dotfiles-style deployment), remind them to sync the change back — the edited file is the deployment copy.
+- Never write to `DEEPAI.md` without explicit user confirmation.
+- After applying: if the user keeps a repo master for `$HOME/.deepai/DEEPAI.md` (dotfiles-style deployment), remind them to sync the change back — the edited file is the deployment copy.
+- Optionally ask whether to prune any redundant entries from `.deepai/MEMORY.md` once promoted, and only update `.deepai/MEMORY.md` after confirmation.
