@@ -1004,23 +1004,30 @@ func TestSubagentExecutor_ContextFiles_PerFileCapTruncationIsRuneSafe(t *testing
 	}
 }
 
-// TestSubagentExecutor_ContextFiles_TotalCapExceededFails is the RED test for
-// M2-4: even though each file is under the per-file cap, if the SUM exceeds
-// the 256KB total bundle cap, Execute must fail the task naming the
-// offending file rather than silently dropping files.
-func TestSubagentExecutor_ContextFiles_TotalCapExceededFails(t *testing.T) {
+// TestSubagentExecutor_ContextFiles_TotalCapOmitsTailWithHint verifies that
+// once accumulated inline bytes would exceed the 256KB total bundle cap,
+// Execute degrades gracefully instead of aborting the task: earlier files stay
+// inlined, excess files keep their ## <path> header with an [omitted: ...]
+// read_file hint, and unreadable tail entries still fail fast.
+func TestSubagentExecutor_ContextFiles_TotalCapOmitsTailWithHint(t *testing.T) {
 	dir := t.TempDir()
 	const perFile = 60 * 1024 // under the 64KB per-file cap
 	var paths []string
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 6; i++ {
 		p := filepath.Join(dir, fmt.Sprintf("f%d.txt", i))
-		if err := os.WriteFile(p, bytes.Repeat([]byte("y"), perFile), 0o644); err != nil {
+		ch := byte('a' + i)
+		if err := os.WriteFile(p, bytes.Repeat([]byte{ch}, perFile), 0o644); err != nil {
 			t.Fatalf("write %s: %v", p, err)
 		}
 		paths = append(paths, p)
 	}
-	// 5 * 60KB = 300KB > 256KB total cap; the 5th file (index 4) pushes it over.
-	offending := paths[4]
+	// 4 * 60KB = 240KB <= 256KB fit inline; files 4 and 5 exceed the cap
+	// (including a tiny trailing file after cap is reached, preserving order).
+	tinyAfterCap := filepath.Join(dir, "tiny.txt")
+	if err := os.WriteFile(tinyAfterCap, []byte("SMALL_TAIL_BODY"), 0o644); err != nil {
+		t.Fatalf("write tiny.txt: %v", err)
+	}
+	allPaths := append(append([]string(nil), paths[:5]...), tinyAfterCap)
 
 	provider := &scriptedOutputProvider{outputs: map[int]string{0: "done"}}
 	exec := contextFilesExecutor(t, provider)
@@ -1029,17 +1036,52 @@ func TestSubagentExecutor_ContextFiles_TotalCapExceededFails(t *testing.T) {
 		&subagent.Task{ID: "ctx3", Prompt: "go", Config: subagent.SubagentConfig{
 			AgentType:    "general-purpose",
 			Tools:        []string{"noop"},
-			ContextFiles: paths,
+			ContextFiles: allPaths,
 		}},
 		func(subagent.TaskEvent) {})
-	if err == nil {
-		t.Fatal("Execute() error = nil, want the total bundle cap to trip")
+	if err != nil {
+		t.Fatalf("Execute() error = %v, want graceful omission instead of task failure", err)
 	}
-	if !strings.Contains(err.Error(), offending) {
-		t.Fatalf("Execute() error = %q, want it to name the offending file %q", err.Error(), offending)
+
+	human := firstHumanMessage(provider.messagesForCall(0))
+	if human == nil {
+		t.Fatalf("reqMsgs = %+v, want a human message", provider.messagesForCall(0))
 	}
-	if provider.callCount() != 0 {
-		t.Fatalf("provider callCount = %d, want 0 (task must fail before the subagent ever runs)", provider.callCount())
+	for i := 0; i < 4; i++ {
+		wantBody := strings.Repeat(string(rune('a'+i)), perFile)
+		if !strings.Contains(human.Content, wantBody) {
+			t.Fatalf("file %d content missing from inlined prefix", i)
+		}
+	}
+	if strings.Contains(human.Content, strings.Repeat("e", 64)) || strings.Contains(human.Content, "SMALL_TAIL_BODY") {
+		t.Fatalf("omitted tail file body leaked into bundle")
+	}
+	for _, omitted := range []struct {
+		path string
+		size int
+	}{
+		{paths[4], perFile},
+		{tinyAfterCap, len("SMALL_TAIL_BODY")},
+	} {
+		wantMarker := fmt.Sprintf("[omitted: %s (%d bytes) exceeds the %d byte context_files bundle cap — read needed line ranges with read_file]",
+			omitted.path, omitted.size, contextFilesTotalCap)
+		if !strings.Contains(human.Content, "## "+omitted.path+"\n"+wantMarker) {
+			t.Fatalf("missing omitted section/marker %q in:\n%s", wantMarker, human.Content)
+		}
+	}
+
+	// An unreadable path after the cap must still fail fast rather than being
+	// masked as a readable omitted file.
+	withMissingTail := append(append([]string(nil), paths[:4]...), filepath.Join(dir, "missing-tail.go"))
+	_, err = exec.Execute(context.Background(),
+		&subagent.Task{ID: "ctx3-missing", Prompt: "go", Config: subagent.SubagentConfig{
+			AgentType:    "general-purpose",
+			Tools:        []string{"noop"},
+			ContextFiles: withMissingTail,
+		}},
+		func(subagent.TaskEvent) {})
+	if err == nil || !strings.Contains(err.Error(), "missing-tail.go") {
+		t.Fatalf("Execute() error = %v, want missing tail path error", err)
 	}
 }
 

@@ -549,6 +549,54 @@ func TestToJSONValueDropsInternalKeys(t *testing.T) {
 	}
 }
 
+func TestRenderPreservesStructuredReturnAbove2KiB(t *testing.T) {
+	out := runScript(t, newEchoHost(), Limits{}, `
+		const findings = [];
+		for (let i = 0; i < 60; i++) {
+			findings.push({ id: i, file: "pkg/foo/bar_" + i + ".go", detail: "caller summary payload item " + i });
+		}
+		return { count: findings.length, findings };
+	`)
+	if out.Outcome != OutcomeOK {
+		t.Fatalf("outcome=%s err=%s", out.Outcome, out.Err)
+	}
+	res := Render(out, "s")
+	if strings.Contains(res.Content, "[truncated:") {
+		t.Fatalf("structured return (~5 KiB) was truncated inside Render:\n%s", res.Content)
+	}
+	if !strings.Contains(res.Content, `"id":59`) || !strings.HasSuffix(res.Content, "writes: none") {
+		t.Fatalf("expected full JSON through last item and trailing writes line:\n%s", res.Content)
+	}
+}
+
+func TestUnserializableReturnFailsPromptlyInsteadOfTimingOut(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+	}{
+		{"bigint_primitive", `return 42n;`},
+		{"bigint_nested", `return { ok: true, count: 42n };`},
+		{"cyclic_object", `const a = { k: "v" }; a.self = a; return a;`},
+		{"null_proto_throw", `throw Object.create(null);`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t0 := time.Now()
+			out := runScript(t, newEchoHost(), Limits{Timeout: 10 * time.Second}, tc.script)
+			elapsed := time.Since(t0)
+			if out.Outcome != OutcomeError {
+				t.Fatalf("outcome = %s (err=%q), want %s (must not hang until timeout)", out.Outcome, out.Err, OutcomeError)
+			}
+			if elapsed > 3*time.Second {
+				t.Fatalf("took %s, want immediate error return well below the 10s timeout", elapsed)
+			}
+			if strings.TrimSpace(out.Err) == "" {
+				t.Fatal("expected non-empty error message")
+			}
+		})
+	}
+}
+
 // hasHashlinePrefix checks for an "N:hhhhhh" line prefix without regexp.
 func hasHashlinePrefix(s string) bool {
 	for _, ln := range strings.Split(s, "\n") {

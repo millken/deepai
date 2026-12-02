@@ -58,20 +58,20 @@ func resolveMaxToolConcurrency() int {
 
 // Agent runs our custom ReAct loop while delegating model streaming and tool schemas to the LLM provider abstraction.
 type Agent struct {
-	llm             llm.LLMProvider
-	tools           *tools.Registry
-	sandbox         *sandbox.Sandbox
-	logger          *slog.Logger
-	agentType       AgentType
-	model           string
+	llm                llm.LLMProvider
+	tools              *tools.Registry
+	sandbox            *sandbox.Sandbox
+	logger             *slog.Logger
+	agentType          AgentType
+	model              string
 	reasoningEffort    string
 	systemPrompt       string
 	turnInjectionExtra func() string
 	temperature        *float64
-	maxTokens       *int
-	maxToolCalls    int
-	maxTokensBudget int
-	requestTimeout  time.Duration
+	maxTokens          *int
+	maxToolCalls       int
+	maxTokensBudget    int
+	requestTimeout     time.Duration
 	// streamIdleTimeout bounds the max silence BETWEEN chunks of a single
 	// streaming request — NOT the total request time (that's requestTimeout).
 	// The HTTP client deliberately has no per-request timeout (pkg/llm/http.go),
@@ -542,9 +542,9 @@ func cloneRegistryWithPresentFileTool(base *tools.Registry, presentFiles *tools.
 // from the base registry (skill/task/enter_plan_mode/run_code are registered
 // conditionally) are skipped by RestrictTo, so listing them costs nothing
 // where they are not registered. run_code is listed rather than left to
-// tool_search because nothing motivates a model to search for it: the system
-// prompt never mentions it and RunCodeDescription is its only discoverability
-// path — an orchestration optimisation, not a missing capability.
+// tool_search because nothing motivates a model to search for it: it is an
+// orchestration optimisation whose system-prompt guidance is itself gated on
+// run_code being loaded, not a missing domain capability.
 var coreToolNames = []string{
 	"bash", "read_file", "edit_file", "write_file", "glob", "grep",
 	"code_map", "recall_output", "ask_clarification", "present_file", "enter_plan_mode",

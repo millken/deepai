@@ -15,9 +15,10 @@ const (
 	// bounded — the subagent has read_file for more.
 	contextFilePerFileCap = 64 * 1024
 	// contextFilesTotalCap bounds the sum of all context_files content
-	// injected into the seed message. Exceeding it fails the task (naming
-	// the offending file) rather than silently dropping files — the parent
-	// should trim the list instead.
+	// injected into the seed message. Files beyond this cap keep their
+	// section header with an explicit [omitted: ...] marker directing the
+	// subagent to read needed line ranges via read_file, rather than
+	// aborting the whole task (especially wasteful in parallel task batches).
 	contextFilesTotalCap = 256 * 1024
 )
 
@@ -42,13 +43,16 @@ const (
 // An unreadable file fails the whole task with the path and the underlying
 // os error (the parent named a wrong path; surfacing beats a subagent
 // hallucinating around a missing file). A file over contextFilePerFileCap is
-// truncated to the cap with a marker line rather than failing. Exceeding
-// contextFilesTotalCap across all files fails the task naming the offending
-// file — files are never silently dropped to fit.
+// truncated to the cap with a marker line rather than failing. Once the
+// accumulated inline bytes would exceed contextFilesTotalCap, remaining
+// files are still validated for readability and listed under their ## <path>
+// header with an [omitted: ...] marker so the subagent can fetch needed line
+// ranges with read_file instead of losing the entire task.
 func (e *SubagentExecutor) buildContextFilesBlock(paths []string) (string, error) {
 	var b strings.Builder
 	b.WriteString("<context-files>\n")
 	total := 0
+	capped := false
 	for _, p := range paths {
 		resolved := p
 		if !filepath.IsAbs(resolved) {
@@ -75,14 +79,17 @@ func (e *SubagentExecutor) buildContextFilesBlock(paths []string) (string, error
 			truncated = true
 		}
 
-		total += len(content)
-		if total > contextFilesTotalCap {
-			return "", fmt.Errorf("context_files: bundle exceeds the %d byte total cap at %s (contributes %d bytes) — trim the context_files list", contextFilesTotalCap, p, len(content))
-		}
-
 		b.WriteString("## ")
 		b.WriteString(p)
 		b.WriteString("\n")
+
+		if capped || total+len(content) > contextFilesTotalCap {
+			capped = true
+			fmt.Fprintf(&b, "[omitted: %s (%d bytes) exceeds the %d byte context_files bundle cap — read needed line ranges with read_file]\n", p, len(data), contextFilesTotalCap)
+			continue
+		}
+		total += len(content)
+
 		b.Write(content)
 		if len(content) == 0 || content[len(content)-1] != '\n' {
 			b.WriteString("\n")

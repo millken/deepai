@@ -354,3 +354,24 @@ func TestDelegationStrategy_ForbidsDelegatingStandaloneReview(t *testing.T) {
 		t.Errorf("delegationStrategy must explicitly keep standalone code/PR reviews read-only (no edits or commits):\n%s", delegationStrategy)
 	}
 }
+
+func TestRunCodePrompt_GatedOnToolRegistration(t *testing.T) {
+	without := New(AgentConfig{LLMProvider: &captureProvider{}, Tools: tools.NewRegistry(), Model: "m"})
+	if strings.Contains(without.BuildSystemPrompt(), "Programmatic tool batching (run_code)") {
+		t.Fatalf("agent without run_code must not carry runCodePrompt:\n%s", without.BuildSystemPrompt())
+	}
+
+	reg := tools.NewRegistry()
+	_ = reg.Register(models.Tool{
+		Name: "run_code",
+		Handler: func(ctx context.Context, c models.ToolCall) (models.ToolResult, error) {
+			return models.ToolResult{}, nil
+		},
+	})
+	for _, nonInteractive := range []bool{false, true} {
+		with := New(AgentConfig{LLMProvider: &captureProvider{}, Tools: reg, Model: "m", NonInteractive: nonInteractive})
+		if !strings.Contains(with.BuildSystemPrompt(), "Programmatic tool batching (run_code)") {
+			t.Errorf("nonInteractive=%v: agent with run_code missing runCodePrompt:\n%s", nonInteractive, with.BuildSystemPrompt())
+		}
+	}
+}

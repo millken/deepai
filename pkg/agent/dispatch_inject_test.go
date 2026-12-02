@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/millken/deepai/pkg/models"
+	"github.com/millken/deepai/pkg/runcode"
 	"github.com/millken/deepai/pkg/tools"
+	builtin "github.com/millken/deepai/pkg/tools/builtin"
 )
 
 func probeRegistry(seen **tools.Dispatch) *tools.Registry {
@@ -93,5 +96,55 @@ func TestOffloadPreviewKeepsWritesLine(t *testing.T) {
 	}
 	if !strings.HasSuffix(tail, "[completed]") {
 		t.Errorf("writes: line not the final content, got tail %q", tail[len(tail)-80:])
+	}
+}
+
+func TestRunCodeLargeReturnOffloadsAndRecalls(t *testing.T) {
+	offloadDir := filepath.Join(t.TempDir(), "offload")
+	reg := tools.NewRegistry()
+	_ = reg.Register(runcode.RunCodeTool())
+	_ = reg.Register(builtin.RecallOutputTool(offloadDir))
+	a := New(AgentConfig{
+		LLMProvider: &captureProvider{},
+		Tools:       reg,
+		Model:       "m",
+		OffloadDir:  offloadDir,
+	})
+
+	res := a.runOneTool(context.Background(), "s", models.ToolCall{
+		ID:     "rc_big_ret",
+		Name:   "run_code",
+		Status: models.CallStatusPending,
+		Arguments: map[string]any{
+			"script": `
+				const items = [];
+				for (let i = 0; i < 400; i++) {
+					items.push({ idx: i, note: "structured aggregation entry number " + i + " padding_xxxxx" });
+				}
+				return { total: items.length, items };
+			`,
+		},
+	})
+	if res.Status != models.CallStatusCompleted {
+		t.Fatalf("run_code status=%s err=%q", res.Status, res.Error)
+	}
+	if !a.offloadIfNeeded(&res, offloadDir) {
+		t.Fatalf("expected >24 KiB run_code return to offload; len=%d", len(res.Content))
+	}
+	if !strings.Contains(res.Content, "ref: rc_big_ret") || !strings.HasSuffix(strings.TrimSpace(res.Content), "writes: none") {
+		t.Fatalf("offload stub missing ref or trailing writes line:\n%s", res.Content)
+	}
+
+	recalled := a.runOneTool(context.Background(), "s", models.ToolCall{
+		ID:        "recall_1",
+		Name:      "recall_output",
+		Status:    models.CallStatusPending,
+		Arguments: map[string]any{"ref": "rc_big_ret"},
+	})
+	if recalled.Status != models.CallStatusCompleted {
+		t.Fatalf("recall_output failed: %s", recalled.Error)
+	}
+	if !strings.Contains(recalled.Content, `"idx":399`) || strings.Contains(recalled.Content, "[truncated:") {
+		t.Fatalf("recalled output lost tail items or was pre-truncated:\n%s", recalled.Content[len(recalled.Content)-min(200, len(recalled.Content)):])
 	}
 }

@@ -72,7 +72,7 @@ func TaskTool(pool taskPool, agents []AgentOption) models.Tool {
 				"context_files": map[string]any{
 					"type":        "array",
 					"items":       map[string]any{"type": "string"},
-					"description": "Repo-relative or absolute file paths whose contents are injected into the subagent's first message. Use for the files the subagent must read anyway; keeps its context focused.",
+					"description": "Repo-relative or absolute file paths injected into the subagent's first message (64 KiB/file cap, 256 KiB total bundle cap; excess files are omitted with a read_file hint). List only the 2–4 highest-priority files first.",
 				},
 			},
 			"required": []any{"description", "prompt"},

@@ -9,11 +9,14 @@ import (
 	"github.com/millken/deepai/pkg/models"
 )
 
-// Rendering budgets (§6.2/§6.3).
+// Rendering budgets (§6.2/§6.3). Successful return values are emitted in full
+// (bounded at 1 MiB by maxReturnBytes in qjs.go) so structured payloads up to
+// the agent's offload threshold stay intact in-context and larger ones are
+// written to disk by offloadIfNeeded for recall_output instead of being
+// irrecoverably truncated at 2 KiB.
 const (
 	writesLineMaxBytes = 600 // single-line writes: cap so the offload tail preview keeps it whole
 	failureTextMax     = 16 << 10
-	resultPreviewMax   = 2 << 10 // return-value preview inside the rendered text
 )
 
 // Render builds the run_code ToolResult Content/Error from a RunOutput (§6.3):
@@ -102,9 +105,6 @@ func previewResult(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Sprintf("%v", v)
-	}
-	if len(b) > resultPreviewMax {
-		return models.TruncateBytes(string(b), resultPreviewMax) + fmt.Sprintf("… [truncated: %d bytes total]", len(b))
 	}
 	return string(b)
 }

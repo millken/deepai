@@ -53,16 +53,19 @@ globalThis.__rcDone = null;
 // every retry, review #1).
 const engineInvoke = `
 globalThis.__rcRun = async (fn) => {
-  let v;
   try {
-    v = { ok: true, value: await fn() };
+    globalThis.__rcDone = JSON.stringify({ ok: true, value: await fn() });
   } catch (e) {
     // QuickJS-ng's e.stack carries frames only — fold the message in or
     // memory-cap errors ("RangeError: invalid string length") lose the text
     // the host classifies OutcomeMemory on.
-    v = { ok: false, error: e && e.name ? e.name + ": " + (e.message || "") + "\n" + (e.stack || "") : String(e) };
+    try {
+      const msg = e && e.name ? e.name + ": " + (e.message || "") + "\n" + (e.stack || "") : String(e);
+      globalThis.__rcDone = JSON.stringify({ ok: false, error: msg });
+    } catch (_) {
+      globalThis.__rcDone = '{"ok":false,"error":"unserializable script error"}';
+    }
   }
-  globalThis.__rcDone = JSON.stringify(v);
 };
 __rcRun(async () => {
 __RC_SCRIPT__

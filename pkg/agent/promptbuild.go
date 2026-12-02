@@ -149,6 +149,9 @@ func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInter
 	if !nonInteractive && toolReg.Get("task") != nil && len(agentCatalog) > 0 {
 		sections = append(sections, renderDelegationPrompt(agentCatalog))
 	}
+	if toolReg.Get("run_code") != nil {
+		sections = append(sections, runCodePrompt)
+	}
 	if toolReg.Get("tool_search") != nil {
 		sections = append(sections, toolSearchPrompt)
 	}
@@ -226,6 +229,11 @@ const todoUsagePrompt = "Task planning: before starting a multi-step task (anyth
 	"When every item is finished, call it once more with every item marked done — do not clear the list to signal " +
 	"completion; a cleared list looks identical to a task that was never planned. Skip it for a quick single-step " +
 	"request."
+
+const runCodePrompt = "Programmatic tool batching (run_code): when exploring, reviewing, or editing across multiple files or symbols — " +
+	"such as grepping symbols then reading matching line ranges (`start_line`/`end_line`), tracing callers across packages, filtering noisy search results, or applying repetitive edits — " +
+	"prefer ONE `run_code` script (`Promise.all` over `tools.grep` / `tools.read_file` / `tools.code_map`) instead of chaining many sequential `grep` and `read_file` turns. " +
+	"Call tools directly for single lookups or when each step depends on your own reasoning."
 
 // toolSearchPrompt is the on-demand counterpart to the core tool set (docs/
 // TOOL_SEARCH_DESIGN.md): the model only sees core tools' schemas each turn,
