@@ -765,13 +765,23 @@ func selectSubagentTools(all []models.Tool, selectors []string) ([]models.Tool, 
 		return filterTaskTool(all), nil
 	}
 
-	allowNames := make(map[string]struct{}, len(selectors))
-	allowGroups := make(map[string]struct{}, len(selectors))
-	for _, selector := range selectors {
-		selector = strings.TrimSpace(selector)
-		if selector == "" {
+	present := make(map[string]bool, len(all)*2)
+	for _, tool := range all {
+		if tool.Name == "task" {
 			continue
 		}
+		present[tool.Name] = true
+		for _, g := range tool.Groups {
+			present[g] = true
+		}
+	}
+	resolvedSelectors := resolveLegacyToolSelectors(selectors, func(name string) bool {
+		return present[name]
+	})
+
+	allowNames := make(map[string]struct{}, len(resolvedSelectors))
+	allowGroups := make(map[string]struct{}, len(resolvedSelectors))
+	for _, selector := range resolvedSelectors {
 		allowNames[selector] = struct{}{}
 		allowGroups[selector] = struct{}{}
 	}

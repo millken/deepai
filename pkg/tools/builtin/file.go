@@ -236,12 +236,20 @@ func stampTrackedFileFresh(ctx context.Context, path string) {
 	}
 }
 
-// GlobMaxResults bounds one glob call so an unanchored '**/*.go' on a huge tree
-// cannot flood context or run_code memory.
+// GlobMaxResults is the default cap on paths returned by one glob call.
 const GlobMaxResults = 1000
 
+const globWalkSafetyCap = 100_000
+
+type globTruncatedResult struct {
+	Matches   []string `json:"matches"`
+	Total     int      `json:"total"`
+	Truncated bool     `json:"truncated"`
+	Note      string   `json:"note"`
+}
+
 func globSkipDir(name string) bool {
-	return codeMapFoldDirs[name]
+	return name == ".git" || name == "node_modules" || name == "vendor" || name == "__pycache__"
 }
 
 func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, error) {
@@ -253,6 +261,12 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 			root = p
 		}
 	}
+	includeHidden, _ := args["include_hidden"].(bool)
+	maxResults := GlobMaxResults
+	if v := argPositiveInt(args["max_results"]); v > 0 {
+		maxResults = v
+	}
+
 	dirListing := strings.TrimSpace(pattern) == ""
 	if dirListing {
 		if strings.TrimSpace(root) == "" {
@@ -269,7 +283,7 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	}
 
 	var matches []string
-	var truncated bool
+	var walkCapped bool
 	var err error
 	if strings.Contains(pattern, "**") {
 		baseRoot, patSegs := splitGlobBase(pattern)
@@ -278,9 +292,12 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 				return nil
 			}
 			if d.IsDir() {
-				if p != baseRoot && (globSkipDir(d.Name()) || strings.HasPrefix(d.Name(), ".")) {
+				if p != baseRoot && !includeHidden && (globSkipDir(d.Name()) || strings.HasPrefix(d.Name(), ".")) {
 					return filepath.SkipDir
 				}
+				return nil
+			}
+			if !includeHidden && strings.HasPrefix(d.Name(), ".") {
 				return nil
 			}
 			rel, rerr := filepath.Rel(baseRoot, p)
@@ -289,15 +306,14 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 			}
 			pathSegs := strings.Split(filepath.ToSlash(rel), "/")
 			if matchGlobSegments(patSegs, pathSegs) {
-				if len(matches) >= GlobMaxResults {
-					truncated = true
+				if len(matches) >= globWalkSafetyCap {
+					walkCapped = true
 					return fs.SkipAll
 				}
 				matches = append(matches, p)
 			}
 			return nil
 		})
-		sort.Strings(matches)
 	} else if dirListing {
 		entries, rerr := os.ReadDir(root)
 		if rerr != nil {
@@ -305,40 +321,53 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		} else {
 			for _, e := range entries {
 				name := e.Name()
-				if strings.HasPrefix(name, ".") {
+				if !includeHidden && strings.HasPrefix(name, ".") {
 					continue
-				}
-				if len(matches) >= GlobMaxResults {
-					truncated = true
-					break
 				}
 				matches = append(matches, filepath.Join(root, name))
 			}
 		}
 	} else {
 		matches, err = filepath.Glob(pattern)
-		if len(matches) > GlobMaxResults {
-			matches = matches[:GlobMaxResults]
-			truncated = true
-		}
 	}
 	if err != nil {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("glob failed: %w", err)
 	}
 
-	if matches == nil {
-		matches = []string{}
-	}
 	for i, match := range matches {
 		matches[i] = displayVirtualPath(ctx, match)
 	}
-	// Content must remain a pure JSON array (run_code scripts JSON.parse it).
-	data, _ := json.Marshal(matches)
-	res := models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: string(data)}
-	if truncated {
-		res.Data = map[string]any{"truncated": true, "limit": GlobMaxResults}
+	// Sort the full match set before slicing so truncation drops the true
+	// lexical tail rather than whichever subtrees WalkDir visited last.
+	sort.Strings(matches)
+	total := len(matches)
+	truncated := walkCapped || total > maxResults
+	if len(matches) > maxResults {
+		matches = matches[:maxResults]
 	}
-	return res, nil
+	if matches == nil {
+		matches = []string{}
+	}
+
+	// Data stays nil so run_code's dataOrContentJSON parses Content directly;
+	// when truncated, Content is a valid JSON object carrying both the capped
+	// slice and the notice so neither the model nor JSON.parse misses the cap.
+	if truncated {
+		note := fmt.Sprintf("results capped at %d of %d matches; narrow root/pattern or raise max_results", len(matches), total)
+		if walkCapped {
+			note = fmt.Sprintf("results capped at %d of %d+ matches; narrow root/pattern", len(matches), total)
+		}
+		data, _ := json.Marshal(globTruncatedResult{
+			Matches:   matches,
+			Total:     total,
+			Truncated: true,
+			Note:      note,
+		})
+		return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: string(data)}, nil
+	}
+
+	data, _ := json.Marshal(matches)
+	return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: string(data)}, nil
 }
 
 func splitGlobBase(pattern string) (string, []string) {
@@ -406,15 +435,17 @@ func matchGlobSegments(patSegs, pathSegs []string) bool {
 func GlobTool() models.Tool {
 	return models.Tool{
 		Name:         "glob",
-		Description:  "List directory entries or find files matching a glob pattern (e.g. '*.go', '**/*.go'). Omit pattern to list root/path (defaults to '.').",
+		Description:  "List directory entries or find files matching a glob pattern (e.g. '*.go', '**/*.go'). Omit pattern to list root/path (defaults to '.'). Recursive '**' skips dotfiles and .git/node_modules/vendor/__pycache__ unless include_hidden=true. Returns a JSON array of paths, or {matches, total, truncated, note} when results exceed max_results (default 1000).",
 		Groups:       []string{"builtin", "file_ops"},
 		ParallelSafe: true,
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "Glob pattern (e.g. '*.go', '**/*.go'; defaults to '*' when omitted)"},
-				"root":    map[string]any{"type": "string", "description": "Root directory for relative patterns or directory listing (defaults to '.')"},
-				"path":    map[string]any{"type": "string", "description": "Alias of root"},
+				"pattern":        map[string]any{"type": "string", "description": "Glob pattern (e.g. '*.go', '**/*.go'; defaults to '*' when omitted)"},
+				"root":           map[string]any{"type": "string", "description": "Root directory for relative patterns or directory listing (defaults to '.')"},
+				"path":           map[string]any{"type": "string", "description": "Alias of root"},
+				"include_hidden": map[string]any{"type": "boolean", "description": "Include dotfiles and .git/node_modules/vendor/__pycache__ directories (default: false)"},
+				"max_results":    map[string]any{"type": "number", "description": "Maximum paths to return before truncating (default: 1000)"},
 			},
 		},
 		Handler: GlobHandler,

@@ -61,7 +61,7 @@ func loadAgentYAML(t AgentType, workDir string) (*AgentTypeConfig, error) {
 		Name:         yc.Name,
 		Description:  yc.Description,
 		SystemPrompt: yc.SystemPrompt,
-		DefaultTools: normalizeLegacyToolNames(yc.DefaultTools),
+		DefaultTools: yc.DefaultTools,
 		Model:        yc.Model,
 		Skills:       yc.Skills,
 	}
@@ -136,7 +136,7 @@ func mergeConfig(base AgentTypeConfig, override *AgentTypeConfig, baseIsBuiltin 
 		result.SystemPrompt = override.SystemPrompt
 	}
 	if len(override.DefaultTools) > 0 {
-		result.DefaultTools = normalizeLegacyToolNames(override.DefaultTools)
+		result.DefaultTools = append([]string(nil), override.DefaultTools...)
 	}
 	if override.MaxToolCalls > 0 || override.maxToolCallsSet {
 		result.MaxToolCalls = override.MaxToolCalls
@@ -229,22 +229,25 @@ func loadAgentMDFileReported(path string) (*AgentTypeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg != nil && len(cfg.DefaultTools) > 0 {
-		cfg.DefaultTools = normalizeLegacyToolNames(cfg.DefaultTools)
-	}
 	return cfg, nil
 }
 
-// normalizeLegacyToolNames maps removed pre-#73 file discovery tool names
-// (list_dir, find) onto glob without duplicates.
-func normalizeLegacyToolNames(tools []string) []string {
-	if len(tools) == 0 {
+// resolveLegacyToolSelectors maps removed builtin names (list_dir, find) onto
+// glob ONLY when no tool or group with that literal name is registered, so
+// pre-#73 agent profiles still resolve while same-named MCP/custom tools remain
+// addressable in allowlists.
+func resolveLegacyToolSelectors(selectors []string, hasSelector func(string) bool) []string {
+	if len(selectors) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(tools))
-	out := make([]string, 0, len(tools))
-	for _, name := range tools {
-		if name == "list_dir" || name == "find" {
+	seen := make(map[string]bool, len(selectors))
+	out := make([]string, 0, len(selectors))
+	for _, raw := range selectors {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		if (name == "list_dir" || name == "find") && !hasSelector(name) && hasSelector("glob") {
 			name = "glob"
 		}
 		if seen[name] {

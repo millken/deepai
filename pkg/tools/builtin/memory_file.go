@@ -37,7 +37,7 @@ func MemoryFileTool(workDir string) models.Tool {
 	memPath := filepath.Join(workDir, ".deepai", "MEMORY.md")
 	return models.Tool{
 		Name:        "memory_file",
-		Description: "Read, append, or overwrite the project's explicit memory file (.deepai/MEMORY.md). Contents are automatically injected into context on subsequent turns; use this when the user asks to remember a durable project preference, convention, or decision.",
+		Description: "Read, append, or overwrite the project's explicit memory file (.deepai/MEMORY.md). Contents are automatically injected into context on subsequent requests; use this when the user asks to remember a durable project preference, convention, or decision.",
 		Groups:      []string{"builtin", "memory"},
 		InputSchema: map[string]any{
 			"type": "object",
@@ -111,6 +111,7 @@ func MemoryFileTool(workDir string) models.Tool {
 					ToolName: call.Name,
 					Status:   models.CallStatusCompleted,
 					Content:  fmt.Sprintf("Appended to %s (%d bytes)", memPath, b.Len()),
+					Data:     map[string]any{"updated": true},
 				}, nil
 
 			case "write":
@@ -128,6 +129,7 @@ func MemoryFileTool(workDir string) models.Tool {
 					ToolName: call.Name,
 					Status:   models.CallStatusCompleted,
 					Content:  fmt.Sprintf("Wrote %s (%d bytes)", memPath, len(content)),
+					Data:     map[string]any{"updated": true},
 				}, nil
 
 			default:

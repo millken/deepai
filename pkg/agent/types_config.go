@@ -487,7 +487,10 @@ func ApplyAgentType(cfg *AgentConfig, t AgentType) error {
 		cfg.Temperature = &temp
 	}
 	if declared && cfg.Tools != nil && len(profile.DefaultTools) > 0 {
-		cfg.Tools = cfg.Tools.Restrict(profile.DefaultTools)
+		allowed := resolveLegacyToolSelectors(profile.DefaultTools, func(name string) bool {
+			return cfg.Tools.Get(name) != nil
+		})
+		cfg.Tools = cfg.Tools.Restrict(allowed)
 	}
 	return nil
 }

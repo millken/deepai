@@ -445,6 +445,8 @@ func (b *toolBatchState) handleResult(call models.ToolCall, result models.ToolRe
 		b.a.applySkillResult(b.ctx, b.sessionID, result, b.runMessages)
 	case "todo_write":
 		b.a.applyTodoResult(b.ctx, b.sessionID, result, b.runMessages)
+	case "memory_file":
+		b.a.applyMemoryFileResult(b.ctx, b.sessionID, result, b.runMessages)
 	}
 
 	addSubagentUsage(b.usage, result)
@@ -607,6 +609,13 @@ func (a *Agent) applyTodoResult(ctx context.Context, sessionID string, result mo
 	// request in THIS Run — otherwise it would only become visible at the
 	// next Run (next REPL turn), defeating the point of writing it down
 	// mid-task.
+	a.turnInjection = a.buildTurnInjection(ctx, sessionID, runMessages)
+}
+
+func (a *Agent) applyMemoryFileResult(ctx context.Context, sessionID string, result models.ToolResult, runMessages []models.Message) {
+	if updated, _ := result.Data["updated"].(bool); !updated {
+		return
+	}
 	a.turnInjection = a.buildTurnInjection(ctx, sessionID, runMessages)
 }
 

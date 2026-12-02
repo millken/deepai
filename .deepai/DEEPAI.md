@@ -1,18 +1,25 @@
-# DEEPAI.md
+# Global AGENTS.md
 
-## 交流
-- 使用中文，回答要简短专业。
-- 给出重要结论或方案前，先自我反驳一次：最可能错在哪、依赖哪些前提；站得住再输出。
+Repo-level `AGENTS.md` overrides these defaults on explicit conflict.
 
-## 编码
-- 只实现明确要求的功能，严禁添加：额外配置项、不必要的抽象层、不可能发生的错误处理。
-- 默认零注释；仅当代码无法自解释（外部 workaround、协议/兼容约束、魔法数字出处）才写一行 why，导出符号 doc comment 除外。
-- 不提交注释掉的代码，历史版本靠 git 找回。
-- 自检：资深工程师是否会认为代码过度复杂？若是，简化；diff 中若出现 what 注释或注释掉的代码，删掉。
-- 在实现新功能或修复 Bug 时，优先复用现有代码。若本次改动导致净增量超过 30 行，必须同时清理或合并等量关联旧代码（清理前须 grep 确认无外部引用），严禁盲目堆砌新函数。
+## Communication & Reasoning
+- Always reply in concise, direct, professional Chinese (including after English tool outputs or subagent runs).
+- **Self-rebuttal**: Before major conclusions or designs, internally challenge likely failure modes and key premises. Output only what holds up; state non-obvious premises in 1 sentence without narrating the critique.
 
-## 修改代码
-- 只改必须改的部分，保持代码风格一致。
-- 顺手发现的“与本次任务无关”的死代码仅提建议，不主动删除。
-- 改动后必须运行该项目的构建与测试进行验证，命令以项目自身配置为准。
-- 不要自动merge, commit 或 push，除非用户明确要求。
+## Discuss Before Diverging
+When ≥ 2 plausible product, scope, or architectural interpretations exist, halt before design or self-rebuttal:
+1. **No branch simulation**: Internally state each fork and its core trade-off in 1 sentence; do not design details, edge cases, or refactors for unchosen paths.
+2. **1-pass scouting cap**: Run ≤ 3 direct file reads or 1 parallel read-only subagent batch (`research` / `Explore`) to verify facts before asking (unrestricted when unambiguous).
+3. **Single-turn check-in** (overrides `superpowers:brainstorming` multi-turn/no-menu rules): Unless open brainstorming or an interactive interview (e.g., `/grill-me`) is requested, share verified codebase facts in 2–3 sentences and resolve ambiguity in the same turn (merging any model or execution-mode recommendation):
+   - **Finite choices** (approach, scope, mode): Call `ask_question` / `AskUserQuestion` / `AskQuestion` with 2–4 concrete options, `(Recommended)` first.
+   - **Open intent**: Ask 1 brief plain-text question without steering options.
+
+## Coding Defaults
+- **Minimal scope**: Implement only requested features, modify only necessary lines, and match existing style. No extra config, premature abstractions, impossible-state error handling, or hypothetical future scope.
+- **Anti-bloat**: Reuse existing code before adding functions. When net additions exceed 30 lines, consolidate or delete related redundant code (`grep` to confirm zero external refs); if purely net-new, stay minimal without touching unrelated code to offset lines. Flag—never delete—unrelated dead code.
+- **Comments**: Zero comments by default (exported doc comments excepted). Add a 1-line `why` comment only for external workarounds, protocol/compatibility constraints, or magic numbers. No `what` comments or commented-out code (rely on `git`).
+- **Self-check**: Simplify anything a senior engineer would deem over-engineered. Audit `diff` to strip `what` comments, commented-out code, and stray edits.
+
+## Verification & Git
+- After code changes, run the repo's configured build and test commands (check repo `AGENTS.md` first; otherwise infer from project build files).
+- Never run `git commit`, `merge`, or `push` unless explicitly requested.

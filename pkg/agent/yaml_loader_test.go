@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/millken/deepai/pkg/models"
 )
 
 func TestValidateSafeName(t *testing.T) {
@@ -189,7 +191,7 @@ max_turns: 5
 			t.Errorf("Name = %q, want Custom Agent", cfg.Name)
 		}
 		if cfg.SystemPrompt != "You are a custom agent." {
-			t.Errorf("SystemPrompt = %q", cfg.SystemPrompt)
+			t.Errorf("SystemPrompt = %q, want Custom Agent", cfg.SystemPrompt)
 		}
 		if len(cfg.DefaultTools) != 2 {
 			t.Errorf("Tools = %v, want 2 items", cfg.DefaultTools)
@@ -571,23 +573,29 @@ func TestLoadAgentYAML_MaxToolCallsKeyPrecedence(t *testing.T) {
 	}
 }
 
-func TestLoadAgentYAML_NormalizesLegacyListDirAndFindTools(t *testing.T) {
-	dir := t.TempDir()
-	agentsDir := filepath.Join(dir, ".deepai", "agents")
-	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
-		t.Fatal(err)
+func TestSelectSubagentTools_LegacyAliasesRespectRegisteredTools(t *testing.T) {
+	baseTools := []models.Tool{
+		{Name: "read_file"},
+		{Name: "glob"},
+		{Name: "grep"},
 	}
-	yamlBody := "type: devops\ntools:\n  - read_file\n  - list_dir\n  - glob\n  - find\n  - grep\n"
-	if err := os.WriteFile(filepath.Join(agentsDir, "devops.yaml"), []byte(yamlBody), 0o644); err != nil {
-		t.Fatal(err)
+	// Legacy list_dir / find fall back to glob when no literal tool exists.
+	got, err := selectSubagentTools(baseTools, []string{"list_dir", "find"})
+	if err != nil {
+		t.Fatalf("selectSubagentTools legacy fallback: %v", err)
+	}
+	if len(got) != 1 || got[0].Name != "glob" {
+		t.Fatalf("got = %+v, want [glob]", got)
 	}
 
-	cfg, err := loadAgentYAML("devops", dir)
+	// When an MCP/custom tool literally named list_dir is registered, allowlist
+	// selects it directly without rewriting it to glob.
+	withMCP := append([]models.Tool{{Name: "list_dir", Groups: []string{"mcp"}}}, baseTools...)
+	got, err = selectSubagentTools(withMCP, []string{"list_dir"})
 	if err != nil {
-		t.Fatalf("loadAgentYAML: %v", err)
+		t.Fatalf("selectSubagentTools registered list_dir: %v", err)
 	}
-	want := "read_file,glob,grep"
-	if got := strings.Join(cfg.DefaultTools, ","); got != want {
-		t.Fatalf("DefaultTools = %q, want %q", got, want)
+	if len(got) != 1 || got[0].Name != "list_dir" {
+		t.Fatalf("got = %+v, want literal [list_dir]", got)
 	}
 }
