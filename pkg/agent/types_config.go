@@ -191,7 +191,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		// MCP tools.
 		DefaultTools: []string{
 			"bash", "read_file", "write_file", "edit_file", "glob",
-			"grep", "code_map", "present_file", "ask_clarification",
+			"grep", "code_map", "run_code", "present_file", "ask_clarification",
 			"skill", "web_search", "web_fetch",
 		},
 		MaxToolCalls: 0,
@@ -201,7 +201,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Researcher",
 		Description:  "Use when a question needs evidence from code/docs first; delivers cited findings. Not for analysis.",
 		SystemPrompt: researcherSystemPrompt,
-		DefaultTools: []string{"read_file", "glob", "grep", "code_map", "present_file", "ask_clarification"},
+		DefaultTools: []string{"read_file", "glob", "grep", "code_map", "run_code", "present_file", "ask_clarification"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeCoder: {
@@ -209,7 +209,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Coder",
 		Description:  "Profile for code generation, debugging, and implementation tasks.",
 		SystemPrompt: coderSystemPrompt,
-		DefaultTools: []string{"bash", "read_file", "write_file", "edit_file", "glob", "grep", "code_map", "present_file", "ask_clarification", "skill"},
+		DefaultTools: []string{"bash", "read_file", "write_file", "edit_file", "glob", "grep", "code_map", "run_code", "present_file", "ask_clarification", "skill"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeAnalyst: {
@@ -217,7 +217,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Analyst",
 		Description:  "Use when data/logs/metrics need interpreting; delivers method, findings, caveats. Not for research.",
 		SystemPrompt: analystSystemPrompt,
-		DefaultTools: []string{"read_file", "write_file", "edit_file", "glob", "grep", "code_map", "present_file", "ask_clarification"},
+		DefaultTools: []string{"read_file", "write_file", "edit_file", "glob", "grep", "code_map", "run_code", "present_file", "ask_clarification"},
 		MaxToolCalls: 0,
 	},
 	// The gate-bound reviewer profile carries defaultReviewerMaxToolCalls and
@@ -234,7 +234,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		// A failing test/build is the strongest possible substantiation of a
 		// correctness charge. bash is unsandboxed (ExecDirect), so the review
 		// gate's worktree snapshot is the only hard line against writes.
-		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "bash"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "bash", "run_code"},
 		MaxToolCalls: defaultReviewerMaxToolCalls,
 		Temperature:  0.2,
 		Internal:     true,
@@ -244,7 +244,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Product Manager",
 		Description:  "Use when a request needs stories, scope and testable acceptance; delivers a spec. Not for design.",
 		SystemPrompt: productManagerSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "ask_clarification"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "run_code", "ask_clarification"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeArchitect: {
@@ -252,7 +252,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Architect",
 		Description:  "Use when a change spans modules or needs an interface decision; delivers a design. Not for coding.",
 		SystemPrompt: architectSystemPrompt,
-		DefaultTools: []string{"read_file", "grep", "glob", "code_map"},
+		DefaultTools: []string{"read_file", "grep", "glob", "code_map", "run_code"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeBash: {
@@ -268,7 +268,7 @@ var BuiltinAgentTypes = map[AgentType]AgentTypeConfig{
 		Name:         "Frontend Developer",
 		Description:  "Profile for frontend development: HTML/CSS/JS, React/Vue/Angular, responsive design, accessibility, and performance.",
 		SystemPrompt: frontendSystemPrompt,
-		DefaultTools: []string{"bash", "read_file", "write_file", "edit_file", "glob", "grep", "code_map", "present_file", "ask_clarification", "web_search", "web_fetch", "image_search"},
+		DefaultTools: []string{"bash", "read_file", "write_file", "edit_file", "glob", "grep", "code_map", "run_code", "present_file", "ask_clarification", "web_search", "web_fetch", "image_search"},
 		MaxToolCalls: 0,
 	},
 	AgentTypeUIDesigner: {

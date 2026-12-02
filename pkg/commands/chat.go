@@ -440,9 +440,8 @@ func registerChatTools(registry *tools.Registry, modelRegistry *llm.ModelRegistr
 	mustRegisterTool(registry, builtin.TodoWriteTool())
 	// run_code is opt-in (RUN_CODE_DESIGN §7.1): DEEPAI_RUN_CODE=1 (or config
 	// run_code: true, bridged to the env at startup) registers it for the CLI
-	// main agent only — the bot runtime's registerTools never includes it.
-	// Registration alone grants nothing to subagents: selectSubagentTools
-	// strips it unless a role's tools: selector names it explicitly.
+	// main agent and subagent roles whose DefaultTools include run_code (each
+	// subagent's run_code only mirrors that subagent's own restricted tools).
 	if runCodeEnabled() {
 		mustRegisterTool(registry, runcode.RunCodeTool())
 	}

@@ -370,6 +370,13 @@ func TestTaskTool_ContextFilesArgLandsInConfig(t *testing.T) {
 	if len(gotFiles) != 0 {
 		t.Fatalf("cfg.ContextFiles default = %v, want empty", gotFiles)
 	}
+
+	props, _ := tool.InputSchema["properties"].(map[string]any)
+	cfProp, _ := props["context_files"].(map[string]any)
+	cfDesc, _ := cfProp["description"].(string)
+	if !strings.Contains(cfDesc, "64 KiB") || !strings.Contains(cfDesc, "256 KiB") {
+		t.Fatalf("context_files schema description = %q, want explicit 64 KiB and 256 KiB caps", cfDesc)
+	}
 }
 
 // TestTaskTool_ContextFilesNonStringEntryFails is the RED test for M2-4: a

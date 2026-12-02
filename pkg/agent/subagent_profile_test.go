@@ -320,6 +320,32 @@ func TestSubagentExecutor_AgentMDModelResolves(t *testing.T) {
 	}
 }
 
+func TestSubagentExecutor_ForwardsRunCodeWhenRegistered(t *testing.T) {
+	exec, provider := profileTestExecutor(t)
+	rc := noopTool()
+	rc.Name = "run_code"
+	if err := exec.tools.Register(rc); err != nil {
+		t.Fatalf("register run_code: %v", err)
+	}
+
+	if _, err := exec.Execute(context.Background(),
+		&subagent.Task{ID: "t-rc", Prompt: "hi", Config: subagent.SubagentConfig{AgentType: "researcher"}},
+		func(subagent.TaskEvent) {}); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	granted := make(map[string]bool)
+	for _, name := range requestToolNames(provider.firstRequest()) {
+		granted[name] = true
+	}
+	if !granted["run_code"] {
+		t.Fatalf("researcher subagent should receive run_code when registered; got %v", requestToolNames(provider.firstRequest()))
+	}
+	if granted["write_file"] || granted["edit_file"] || granted["bash"] {
+		t.Fatalf("researcher subagent must remain read-only; got %v", requestToolNames(provider.firstRequest()))
+	}
+}
+
 func writeAgentYAML(t *testing.T, dir, name, body string) {
 	t.Helper()
 	writeAgentFile(t, dir, name+".yaml", body)
