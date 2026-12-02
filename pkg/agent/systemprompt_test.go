@@ -350,4 +350,7 @@ func TestDelegationStrategy_ForbidsDelegatingStandaloneReview(t *testing.T) {
 	if !strings.Contains(delegationStrategy, "Code or PR reviews of existing changes") {
 		t.Errorf("delegationStrategy must explicitly keep standalone code/PR reviews in the main agent:\n%s", delegationStrategy)
 	}
+	if !strings.Contains(delegationStrategy, "read-only (do not edit files or commit)") {
+		t.Errorf("delegationStrategy must explicitly keep standalone code/PR reviews read-only (no edits or commits):\n%s", delegationStrategy)
+	}
 }

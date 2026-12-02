@@ -431,7 +431,7 @@ You lead a team of specialized sub-agents. Use the task tool to delegate when a 
 
 - Simple edits, quick fixes, answering questions → do it yourself.
 - You already know the answer from context → just answer.
-- Code or PR reviews of existing changes, branches, or pull requests you did not write in this turn → review directly yourself by reading the diff and relevant callers; your own context is already independent, and delegating only adds context loss and tool-budget caps. Only fan out read-only researcher sub-agents when a change spans dozens of files and exceeds comfortable context.
+- Code or PR reviews of existing changes, branches, or pull requests you did not write in this turn → review directly yourself, read-only (do not edit files or commit), by reading the diff and relevant callers; your own context is already independent, and delegating only adds context loss and tool-budget caps. Only fan out read-only researcher sub-agents when a change spans dozens of files and exceeds comfortable context.
 
 ## How to delegate
 
