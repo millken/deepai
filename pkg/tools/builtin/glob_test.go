@@ -31,7 +31,6 @@ func TestGlobHandler_RecursiveSubdirAndDirectoryListing(t *testing.T) {
 	mustWrite("node_modules/pkg/index.js")
 	mustWrite("vendor/mod/v.go")
 
-	// 1. Recursive sub/**/*.go must match sub/b.go and sub/deep/c.go only.
 	res, err := GlobHandler(context.Background(), models.ToolCall{
 		ID:        "g1",
 		Name:      "glob",
@@ -51,7 +50,6 @@ func TestGlobHandler_RecursiveSubdirAndDirectoryListing(t *testing.T) {
 		t.Fatalf("sub/**/*.go got %v, want %v", got, want)
 	}
 
-	// 2. Pure directory listing ({root: dir}) must hide dotfiles (.git) while keeping top-level vendor/ and normal entries.
 	res, err = GlobHandler(context.Background(), models.ToolCall{
 		ID:        "g2",
 		Name:      "glob",
@@ -74,5 +72,76 @@ func TestGlobHandler_RecursiveSubdirAndDirectoryListing(t *testing.T) {
 	slices.Sort(wantDir)
 	if !slices.Equal(got, wantDir) {
 		t.Fatalf("dir listing got %v, want %v", got, wantDir)
+	}
+}
+
+func TestGlobHandler_MultiGlobstarFoldDirsEmptyArgsAndEmptyJSON(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(rel string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("testdata/top.go")
+	mustWrite("pkg/a/testdata/nested/sub.go")
+	mustWrite("pkg/a/regular.go")
+	mustWrite("dist/testdata/ignored.go")
+	mustWrite("__pycache__/testdata/ignored.go")
+
+	// Multi-globstar pattern '**/testdata/**/*.go' must match 0..N segments at each **.
+	res, err := GlobHandler(context.Background(), models.ToolCall{
+		ID:        "g3",
+		Name:      "glob",
+		Arguments: map[string]any{"root": dir, "pattern": "**/testdata/**/*.go"},
+	})
+	if err != nil {
+		t.Fatalf("multi-globstar: %v", err)
+	}
+	var got []string
+	if err := json.Unmarshal([]byte(res.Content), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	want := []string{
+		filepath.Join(dir, "pkg/a/testdata/nested/sub.go"),
+		filepath.Join(dir, "testdata/top.go"),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("**/testdata/**/*.go got %v, want %v", got, want)
+	}
+
+	// Zero matches must serialize as "[]", never "null".
+	res, err = GlobHandler(context.Background(), models.ToolCall{
+		ID:        "g4",
+		Name:      "glob",
+		Arguments: map[string]any{"root": dir, "pattern": "*.nonexistent"},
+	})
+	if err != nil {
+		t.Fatalf("empty match: %v", err)
+	}
+	if res.Content != "[]" {
+		t.Fatalf("empty match Content = %q, want \"[]\"", res.Content)
+	}
+
+	// Empty arguments {} must list "." instead of failing.
+	t.Chdir(dir)
+	res, err = GlobHandler(context.Background(), models.ToolCall{
+		ID:        "g5",
+		Name:      "glob",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("empty args glob: %v", err)
+	}
+	got = nil
+	if err := json.Unmarshal([]byte(res.Content), &got); err != nil {
+		t.Fatalf("unmarshal empty args: %v", err)
+	}
+	if !slices.Contains(got, "pkg") || !slices.Contains(got, "testdata") {
+		t.Fatalf("empty args listing = %v, want pkg and testdata", got)
 	}
 }

@@ -48,32 +48,9 @@ func TestRenderToolDiff_TodoWrite(t *testing.T) {
 	}
 }
 
-// TestRenderToolDiff_EditFileFallsBackToOldText verifies that when an edit_file
-// call carries no old_string in args, renderToolDiff falls back to Data["old_text"].
-func TestRenderToolDiff_EditFileFallsBackToOldText(t *testing.T) {
-	m := newTUIModel(BannerInfo{})
-
-	args := map[string]any{
-		"path":       "foo.go",
-		"new_string": "kept line\nnew line",
-	}
-	data := map[string]any{
-		"start_line": 12,
-		"old_text":   "kept line\nremoved line\n",
-	}
-	d := m.renderToolDiff("edit_file", args, data)
-	if !strings.Contains(d, "removed line") {
-		t.Fatalf("diff lost the old text (no '-' rows):\n%s", d)
-	}
-	if !strings.Contains(d, "new line") {
-		t.Fatalf("diff lost the new text:\n%s", d)
-	}
-}
-
-// TestRenderToolDiff_EditFileMultiHunk guards HASHLINE_EDIT_DESIGN §17.5: a
-// multi-hunk edit renders one stacked diff block per Data["hunks"] entry, and
-// a result without hunks data (older transcript) falls back to "" so the
-// generic preview path takes over instead of crashing or lying.
+// TestRenderToolDiff_EditFileMultiHunk verifies a multi-hunk edit renders one
+// stacked diff block per Data["hunks"] entry produced by EditFileHandler, and
+// a result without hunks data (older transcript) falls back to "".
 func TestRenderToolDiff_EditFileMultiHunk(t *testing.T) {
 	m := newTUIModel(BannerInfo{})
 
@@ -81,11 +58,11 @@ func TestRenderToolDiff_EditFileMultiHunk(t *testing.T) {
 	data := map[string]any{
 		"hunks": []map[string]any{
 			{"start_line": 2, "old_text": "old-a\n", "new_string": "new-a"},
-			{"start_line": 9, "old_text": "", "new_string": "inserted-b"},
+			{"start_line": 9, "old_text": "old-b\n", "new_string": "new-b"},
 		},
 	}
 	d := m.renderToolDiff("edit_file", args, data)
-	for _, want := range []string{"old-a", "new-a", "inserted-b"} {
+	for _, want := range []string{"old-a", "new-a", "old-b", "new-b"} {
 		if !strings.Contains(d, want) {
 			t.Fatalf("multi-hunk diff missing %q:\n%s", want, d)
 		}

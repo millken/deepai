@@ -5,6 +5,16 @@ import (
 	"testing"
 )
 
+func clearProxyEnv(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"http_proxy", "https_proxy", "all_proxy", "no_proxy",
+	} {
+		t.Setenv(name, "")
+	}
+}
+
 func mustRequest(t *testing.T, rawURL string) *http.Request {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
@@ -14,15 +24,8 @@ func mustRequest(t *testing.T, rawURL string) *http.Request {
 	return req
 }
 
-// TestEnvProxyFunc_ReadsEnvironmentPerCall is the reason this helper exists at
-// all instead of http.ProxyFromEnvironment: the stdlib version snapshots the
-// environment on first use for the whole process, so a proxy exported after the
-// first outbound request — and any test that sets one with t.Setenv — is
-// silently ignored.
 func TestEnvProxyFunc_ReadsEnvironmentPerCall(t *testing.T) {
-	t.Setenv("HTTP_PROXY", "")
-	t.Setenv("HTTPS_PROXY", "")
-	t.Setenv("NO_PROXY", "")
+	clearProxyEnv(t)
 
 	got, err := EnvProxyFunc(mustRequest(t, "https://example.com/x"))
 	if err != nil {
@@ -43,6 +46,7 @@ func TestEnvProxyFunc_ReadsEnvironmentPerCall(t *testing.T) {
 }
 
 func TestEnvProxyFunc_HonorsNoProxy(t *testing.T) {
+	clearProxyEnv(t)
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:7890")
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
 	t.Setenv("NO_PROXY", "internal.example.com")
@@ -59,15 +63,11 @@ func TestEnvProxyFunc_HonorsNoProxy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnvProxyFunc() error = %v", err)
 	}
-	if got == nil {
-		t.Fatal("proxy = nil for a host outside NO_PROXY, want the configured proxy")
+	if got == nil || got.Host != "127.0.0.1:7890" {
+		t.Fatalf("proxy = %v, want 127.0.0.1:7890 for a host outside NO_PROXY", got)
 	}
 }
 
-// TestIsEnvProxyAddr matters for SSRF filtering: a DialContext that rejects
-// private/loopback addresses must recognize a dial aimed at the user's own proxy
-// (typically 127.0.0.1) and let it through, while still guarding every dial that
-// goes straight to a target host.
 func TestIsEnvProxyAddr(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -89,13 +89,10 @@ func TestIsEnvProxyAddr(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			clearProxyEnv(t)
 			t.Setenv("HTTP_PROXY", tt.httpProxy)
 			t.Setenv("HTTPS_PROXY", tt.httpsProxy)
 			t.Setenv("ALL_PROXY", tt.allProxy)
-			// Lowercase forms must not leak in from the developer's shell.
-			t.Setenv("http_proxy", "")
-			t.Setenv("https_proxy", "")
-			t.Setenv("all_proxy", "")
 			if got := IsEnvProxyAddr(tt.addr); got != tt.want {
 				t.Fatalf("IsEnvProxyAddr(%q) = %v, want %v", tt.addr, got, tt.want)
 			}

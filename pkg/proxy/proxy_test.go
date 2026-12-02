@@ -893,9 +893,13 @@ func TestFileEventStoreGetTimelineFromDisk(t *testing.T) {
 // Without it, `deepai proxy` cannot reach the upstreams from behind a firewall
 // even though direct model calls can.
 func TestProxyUpstreamClientHonorsEnvProxy(t *testing.T) {
+	for _, name := range []string{
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"http_proxy", "https_proxy", "all_proxy", "no_proxy",
+	} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
-	t.Setenv("NO_PROXY", "")
-	t.Setenv("no_proxy", "")
 
 	p, err := NewProxy(slog.Default(), Config{Addr: "127.0.0.1:0"})
 	if err != nil {

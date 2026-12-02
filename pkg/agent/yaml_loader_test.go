@@ -66,8 +66,6 @@ func TestMergeConfig(t *testing.T) {
 	})
 
 	t.Run("no tools + builtin base stays nil (unrestricted)", func(t *testing.T) {
-		// A real builtin's nil DefaultTools (e.g. general-purpose) means
-		// "unrestricted" and must be respected as-is.
 		builtinLikeBase := AgentTypeConfig{Type: AgentTypeGeneral}
 		result := mergeConfig(builtinLikeBase, &AgentTypeConfig{}, true)
 		if result.DefaultTools != nil {
@@ -75,9 +73,7 @@ func TestMergeConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("no tools + non-builtin base falls back to read-only five", func(t *testing.T) {
-		// An unknown/custom type has no builtin profile to be unrestricted by
-		// default — an absent tools: key there is conservative, not wide-open.
+	t.Run("no tools + non-builtin base falls back to read-only three", func(t *testing.T) {
 		nonBuiltinBase := AgentTypeConfig{Type: AgentType("custom")}
 		result := mergeConfig(nonBuiltinBase, &AgentTypeConfig{}, false)
 		want := []string{"read_file", "glob", "grep"}
@@ -122,13 +118,6 @@ func TestMergeConfig(t *testing.T) {
 	})
 }
 
-// TestMergeConfig_ChainedMergePreservesExplicitZero: mergeConfig's result
-// must mark maxToolCallsSet/temperatureSet = true whenever an override explicitly
-// set them (including to zero), so that if this result is later fed as the
-// OVERRIDE into a further merge layer, the explicit zero is not resurrected
-// by that layer's base value. Without this, result.temperatureSet would stay
-// false (copied from base's zero-value flag), and a subsequent merge using
-// this result as an override would silently discard the explicit 0.
 func TestMergeConfig_ChainedMergePreservesExplicitZero(t *testing.T) {
 	base := AgentTypeConfig{Type: AgentType("reviewer"), Temperature: 0.2, MaxToolCalls: 8}
 	explicitZero := &AgentTypeConfig{temperatureSet: true, maxToolCallsSet: true}
@@ -137,14 +126,13 @@ func TestMergeConfig_ChainedMergePreservesExplicitZero(t *testing.T) {
 		t.Fatalf("r1 = %+v, want Temperature=0 MaxToolCalls=0", r1)
 	}
 
-	// r1 becomes the override for a second merge layer.
 	base2 := AgentTypeConfig{Temperature: 0.9, MaxToolCalls: 20}
 	r2 := mergeConfig(base2, &r1, true)
 	if r2.Temperature != 0 {
-		t.Errorf("r2.Temperature = %v, want 0 (explicit zero must survive being re-merged as an override)", r2.Temperature)
+		t.Errorf("r2.Temperature = %v, want 0", r2.Temperature)
 	}
 	if r2.MaxToolCalls != 0 {
-		t.Errorf("r2.MaxToolCalls = %v, want 0 (explicit zero must survive being re-merged as an override)", r2.MaxToolCalls)
+		t.Errorf("r2.MaxToolCalls = %v, want 0", r2.MaxToolCalls)
 	}
 }
 
@@ -260,9 +248,6 @@ system_prompt_file: ../../etc/passwd
 	})
 }
 
-// TestLoadAgentYAML_Skills is the RED test for M5-1 §2.4: a project agent
-// YAML's `skills:` list must load into AgentTypeConfig.Skills so the profile
-// can carry L2 playbooks (AGENT_CAPABILITY_DESIGN.md §1).
 func TestLoadAgentYAML_Skills(t *testing.T) {
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, ".deepai", "agents")
@@ -289,10 +274,6 @@ skills:
 	}
 }
 
-// TestLoadAgentYAML_OutputSchema is the M5-3 YAML-wiring requirement (design
-// §3): `output_schema: <name>` resolves through the closed namedSchemas
-// table, not an inline JSON Schema — the Go type stays the sole anchor for
-// both ParseOutput and the eval harness's field assertions.
 func TestLoadAgentYAML_OutputSchema(t *testing.T) {
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, ".deepai", "agents")
@@ -314,18 +295,11 @@ func TestLoadAgentYAML_OutputSchema(t *testing.T) {
 	if cfg.OutputSchema == nil {
 		t.Fatal("OutputSchema = nil, want the review schema")
 	}
-	// review is the one surviving named schema (M5-4) and it IS Strict —
-	// it is the only contract with a real program consumer
-	// (pkg/chat/review.go parses it to drive the gate).
 	if !cfg.OutputSchema.Strict {
 		t.Error("OutputSchema.Strict = false, want true (review is Strict)")
 	}
 }
 
-// TestLoadAgentYAML_OutputSchemaUnknownNameErrors: an unknown output_schema
-// name is a hard load-time error — the same policy already applied to an
-// unknown agent_type (yaml_loader.go/subagent.go comments) — not a silent
-// no-schema fallback.
 func TestLoadAgentYAML_OutputSchemaUnknownNameErrors(t *testing.T) {
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, ".deepai", "agents")
@@ -346,13 +320,8 @@ func TestLoadAgentYAML_OutputSchemaUnknownNameErrors(t *testing.T) {
 	}
 }
 
-// TestMergeConfig_OutputSchema: a non-nil override.OutputSchema replaces the
-// base's wholesale, mirroring the Skills/DefaultTools merge contract.
 func TestMergeConfig_OutputSchema(t *testing.T) {
 	reviewSchema := namedSchemas["review"]
-	// A DIFFERENT instance on purpose: base and override must be
-	// distinguishable pointers, or "override replaces base" cannot fail
-	// even when mergeConfig stops honoring the override at all.
 	otherSchema := FromStruct[Issue]()
 	base := AgentTypeConfig{Type: AgentTypeArchitect, OutputSchema: otherSchema}
 
@@ -373,12 +342,6 @@ func TestMergeConfig_OutputSchema(t *testing.T) {
 	})
 }
 
-// TestMergeConfig_Skills mirrors the DefaultTools merge contract (§2.4): a
-// non-empty override.Skills replaces the base's list wholesale (with its own
-// slice, not an alias); an EMPTY override.Skills must NOT clear a non-empty
-// base — mergeConfig has no way to distinguish "absent key" from "explicit
-// empty list" for a plain []string (unlike MaxToolCalls/Temperature's *Set
-// flags), so the merge policy is simply "only a non-empty override wins".
 func TestMergeConfig_Skills(t *testing.T) {
 	base := AgentTypeConfig{Type: AgentTypeArchitect, Skills: []string{"role-architect"}}
 
@@ -409,10 +372,6 @@ func TestMergeConfig_Skills(t *testing.T) {
 	})
 }
 
-// TestLoadAgentYAML_ExplicitZeroOverrides: an explicit `temperature: 0` (or
-// `max_turns: 0`) in project YAML must be distinguishable from the field being
-// absent — otherwise a reviewer agent wanting temperature 0 silently keeps
-// the base's non-zero default.
 func TestLoadAgentYAML_ExplicitZeroOverrides(t *testing.T) {
 	base := AgentTypeConfig{
 		Type:         AgentType("reviewer"),
@@ -484,13 +443,6 @@ func TestLoadAgentYAML_ExplicitZeroOverrides(t *testing.T) {
 	})
 }
 
-// TestResolveAgentTypeConfig_GeneralPurposeYAMLNoToolsInheritsBuiltinAllowlist:
-// a project general-purpose.yaml that only sets system_prompt (no tools: key)
-// must inherit the BUILTIN general-purpose allowlist, not be narrowed to the
-// conservative read-only five that a custom (non-builtin) type falls back to.
-// general-purpose used to carry nil DefaultTools ("unrestricted"), which handed
-// a delegated general-purpose subagent every registered tool; it now carries an
-// explicit allowlist, and a tools-less YAML override must leave it intact.
 func TestResolveAgentTypeConfig_GeneralPurposeYAMLNoToolsInheritsBuiltinAllowlist(t *testing.T) {
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, ".deepai", "agents")
@@ -515,10 +467,6 @@ func TestResolveAgentTypeConfig_GeneralPurposeYAMLNoToolsInheritsBuiltinAllowlis
 	}
 }
 
-// TestResolveAgentTypeConfig_CustomTypeYAMLNoToolsGetsReadOnlyFallback: a
-// custom (non-builtin) type's project YAML with only type+system_prompt (no
-// tools: key) must fall back to the conservative read-only five — unlike a
-// real builtin, it has no "unrestricted" default to preserve.
 func TestResolveAgentTypeConfig_CustomTypeYAMLNoToolsGetsReadOnlyFallback(t *testing.T) {
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, ".deepai", "agents")
@@ -542,9 +490,6 @@ func TestResolveAgentTypeConfig_CustomTypeYAMLNoToolsGetsReadOnlyFallback(t *tes
 	}
 }
 
-// TestResolveAgentTypeConfig_GeneralPurposeYAMLExplicitZeroTemperature: an
-// end-to-end check (real builtin base, temperature 0.2) that an explicit
-// `temperature: 0` in project general-purpose.yaml resolves to 0.
 func TestResolveAgentTypeConfig_GeneralPurposeYAMLExplicitZeroTemperature(t *testing.T) {
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, ".deepai", "agents")
@@ -603,9 +548,6 @@ system_prompt: "Custom coder prompt."
 	})
 }
 
-// TestLoadAgentYAML_MaxToolCallsKeyPrecedence: the renamed max_tool_calls key
-// wins over the legacy max_turns key when both are present, and the legacy key
-// alone still parses (kept so pre-rename project YAML keeps working).
 func TestLoadAgentYAML_MaxToolCallsKeyPrecedence(t *testing.T) {
 	dir := t.TempDir()
 	agentsDir := filepath.Join(dir, ".deepai", "agents")
@@ -626,5 +568,26 @@ func TestLoadAgentYAML_MaxToolCallsKeyPrecedence(t *testing.T) {
 	}
 	if !cfg.maxToolCallsSet {
 		t.Error("maxToolCallsSet = false, want true (explicit key)")
+	}
+}
+
+func TestLoadAgentYAML_NormalizesLegacyListDirAndFindTools(t *testing.T) {
+	dir := t.TempDir()
+	agentsDir := filepath.Join(dir, ".deepai", "agents")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	yamlBody := "type: devops\ntools:\n  - read_file\n  - list_dir\n  - glob\n  - find\n  - grep\n"
+	if err := os.WriteFile(filepath.Join(agentsDir, "devops.yaml"), []byte(yamlBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := loadAgentYAML("devops", dir)
+	if err != nil {
+		t.Fatalf("loadAgentYAML: %v", err)
+	}
+	want := "read_file,glob,grep"
+	if got := strings.Join(cfg.DefaultTools, ","); got != want {
+		t.Fatalf("DefaultTools = %q, want %q", got, want)
 	}
 }

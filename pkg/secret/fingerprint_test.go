@@ -13,8 +13,6 @@ func withDisks(t *testing.T, disks []diskInfo) {
 }
 
 func TestDiskSourcesSkipsRemovable(t *testing.T) {
-	// A USB stick attached at seal time would otherwise become an extra
-	// decryption path that travels with whoever holds the stick.
 	withDisks(t, []diskInfo{
 		{Serial: "S7U4NU0Y444140F", Removable: false},
 		{Serial: "USBSTICK12345", Removable: true},
@@ -33,8 +31,6 @@ func TestDiskSourcesSkipsRemovable(t *testing.T) {
 }
 
 func TestDiskSourcesFiltersDegenerateSerials(t *testing.T) {
-	// ghw reports the literal "unknown" when it cannot read a serial. Using
-	// it would hand every such machine the same key.
 	withDisks(t, []diskInfo{
 		{Serial: "unknown"},
 		{Serial: ""},
@@ -73,8 +69,6 @@ func TestDiskSourcesSortedForStableWrapOrder(t *testing.T) {
 }
 
 func TestDiskSourcesDeduplicates(t *testing.T) {
-	// Some controllers report the same serial for multiple namespaces;
-	// duplicate wraps add bytes without adding resilience.
 	withDisks(t, []diskInfo{
 		{Serial: "SAME111111"},
 		{Serial: "SAME111111"},
@@ -124,8 +118,6 @@ func withMachineID(t *testing.T, id string) {
 func TestInstallTierUsedOnlyWhenNoDisks(t *testing.T) {
 	withMachineID(t, "d28d273a06f44c9b9c9c5bc966b0c43d")
 
-	// Disks present: the install tier must stay empty so its copyable
-	// material never joins a hardware-bound seal.
 	withDisks(t, []diskInfo{{Serial: "S7U4NU0Y444140F"}})
 	groups := defaultDiscoverAll()
 	if len(groups[0]) == 0 {
@@ -135,7 +127,6 @@ func TestInstallTierUsedOnlyWhenNoDisks(t *testing.T) {
 		t.Errorf("install tier = %+v, want empty while disks exist", groups[1])
 	}
 
-	// No disks: the install tier takes over.
 	withDisks(t, nil)
 	groups = defaultDiscoverAll()
 	if len(groups[1]) != 1 {
@@ -157,16 +148,12 @@ func TestInstallTierRejectsDegenerateMachineID(t *testing.T) {
 	if len(groups[1]) != 0 {
 		t.Errorf("install tier = %+v, want empty for an unreadable machine ID", groups[1])
 	}
-	// The constant tier must still be there, so sealing never fails and
-	// never falls back to plaintext.
 	if len(groups[2]) != 1 {
 		t.Errorf("constant tier = %+v, want exactly one source", groups[2])
 	}
 }
 
 func TestSealOnCloudHostStillProducesCiphertext(t *testing.T) {
-	// A cloud instance with no disk serial and no machine ID must still
-	// seal: the alternative is storing the key in plaintext.
 	withDisks(t, nil)
 	withMachineID(t, "")
 
@@ -191,6 +178,36 @@ func TestSealOnCloudHostStillProducesCiphertext(t *testing.T) {
 	got, err := Reveal(sealed)
 	if err != nil {
 		t.Fatalf("Reveal: %v", err)
+	}
+	if got != testKey {
+		t.Errorf("Reveal = %q, want %q", got, testKey)
+	}
+}
+
+func TestRevealModeInstallBlobWhenHardwareDisksPresent(t *testing.T) {
+	prev := discoverAll
+	discoverAll = defaultDiscoverAll
+	t.Cleanup(func() { discoverAll = prev })
+
+	withMachineID(t, "d28d273a06f44c9b9c9c5bc966b0c43d")
+
+	withDisks(t, nil)
+	sealed, err := Seal(testKey)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	h, err := Inspect(sealed)
+	if err != nil || h.Mode != ModeInstall {
+		t.Fatalf("Inspect = (%+v, %v), want ModeInstall", h, err)
+	}
+
+	withDisks(t, []diskInfo{{Serial: "0ba012418434d401"}})
+	if fp := Fingerprint(); fp.Mode != ModeHardware {
+		t.Fatalf("Fingerprint().Mode = %v, want ModeHardware", fp.Mode)
+	}
+	got, err := Reveal(sealed)
+	if err != nil {
+		t.Fatalf("Reveal ModeInstall blob with disks present: %v", err)
 	}
 	if got != testKey {
 		t.Errorf("Reveal = %q, want %q", got, testKey)

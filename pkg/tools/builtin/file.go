@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/millken/deepai/pkg/models"
@@ -35,16 +37,8 @@ func ReadFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 	if err != nil {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("read failed: %w", err)
 	}
-	// gateBytes holds the whole-file bytes this read observed; the limit
-	// branch below re-slices data to a prefix, but the gate fingerprints
-	// entire files.
 	gateBytes := data
 
-	// Binary content must never reach the model: this repo's own bin/deepai is
-	// 79 MB with no extension, and reading it would blow the context window on
-	// bytes that are useless as text. Reported as a normal result rather than
-	// an error — it is a complete, final answer about the file, so the model
-	// moves on instead of retrying.
 	if isBinaryContent(data) {
 		return models.ToolResult{
 			CallID:   call.ID,
@@ -58,23 +52,13 @@ func ReadFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 	startLine, _ := args["start_line"].(float64)
 	endLine, _ := args["end_line"].(float64)
 	withLineNumbers, lineNumbersSet := args["line_numbers"].(bool)
-	// Numbered output is the default everywhere, not just in range mode:
-	// a whole-file read that returned raw text left the model with no hashes
-	// for that file, so every follow-up edit had to fall back to restating
-	// old_string. line_numbers=false is the way out when a raw span is what
-	// is wanted.
 	rawRequested := lineNumbersSet && !withLineNumbers
 	text := string(data)
 	lines := splitFileLines(text)
 
-	// Line-range slicing takes precedence over byte limit; line numbers are
-	// implicitly enabled when a range is requested so the AI can refer back to
-	// specific lines for follow-up edits.
 	if startLine > 0 || endLine > 0 {
 		total := len(lines)
 		if total == 0 {
-			// Empty file: the empty text IS the whole file, so this read saw
-			// everything there is to edit.
 			stampTrackedFile(ctx, path, gateBytes)
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: ""}, nil
 		}
@@ -102,16 +86,8 @@ func ReadFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: ""}, nil
 		}
 		selected := lines[s-1 : e]
-		// Range mode renders line numbers by default so follow-up edits can
-		// reference exact positions, but line_numbers=false returns the raw span
-		// — the numbers are otherwise pasted straight into edit_file's old_string
-		// and can never match the file.
 		if rawRequested {
 			raw := strings.Join(selected, "\n")
-			// Terminate the span only where the file itself does. Inventing a
-			// final newline on a file that lacks one makes the span unmatchable
-			// when it is pasted into edit_file's old_string — which is the whole
-			// reason this mode exists.
 			if e < total || strings.HasSuffix(text, "\n") {
 				raw += "\n"
 			}
@@ -127,20 +103,11 @@ func ReadFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: b.String()}, nil
 	}
 
-	// T2a structural outline: a large CODE file read without a range, byte
-	// limit, or full=true returns head + symbol signatures + tail instead of
-	// full content. Restricted to extensions with a symbol extractor — for
-	// non-code files (CSV, YAML, wordlists) an outline is silent data loss, so
-	// they keep the original full-content behavior. limit=0 counts as "no
-	// limit" (matching the limit branch below), not as an outline bypass.
 	limitArg, hasLimit := args["limit"].(float64)
 	hasLimit = hasLimit && limitArg > 0
 	full, _ := args["full"].(bool)
 	if ReadFileOutlineThreshold > 0 && !full && !hasLimit &&
 		len(lines) > ReadFileOutlineThreshold && extToLang(filepath.Ext(path)) != "" {
-		// No read-gate stamp on this branch or the binary one above: neither
-		// hands the model the file's editable body, so the file stays unedited
-		// until a real range/full read.
 		return models.ToolResult{
 			CallID:   call.ID,
 			ToolName: call.Name,
@@ -156,8 +123,6 @@ func ReadFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 
 	if !rawRequested {
 		if len(lines) == 0 {
-			// Empty file: the empty text IS the whole file, so this read saw
-			// everything there is to edit.
 			stampTrackedFile(ctx, path, gateBytes)
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: ""}, nil
 		}
@@ -216,8 +181,6 @@ func WriteFileHandler(ctx context.Context, call models.ToolCall) (models.ToolRes
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("mkdir failed: %w", err)
 	}
 	perm := filePerm(path, 0644)
-	// start_line is the 1-based file line where the written content begins.
-	// Overwrite starts at line 1; append starts after the file's existing lines.
 	startLine := 1
 	if appendMode {
 		if existing, rerr := os.ReadFile(path); rerr == nil {
@@ -231,7 +194,6 @@ func WriteFileHandler(ctx context.Context, call models.ToolCall) (models.ToolRes
 		if _, err := file.WriteString(content); err != nil {
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("append failed: %w", err)
 		}
-		// Append wrote only a tail; no whole-file bytes exist at this site.
 		stampTrackedFileFresh(ctx, path)
 	} else if err := os.WriteFile(path, []byte(content), perm); err != nil {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("write failed: %w", err)
@@ -247,10 +209,7 @@ func WriteFileHandler(ctx context.Context, call models.ToolCall) (models.ToolRes
 	}, nil
 }
 
-// stampTrackedFile records the file's state as the model just saw it. data
-// is the content the CALLER itself read or wrote — its fingerprint is the
-// gate's reference, never recomputed from a fresh read here, which would
-// observe a different moment than the Stat below.
+// stampTrackedFile records the file's state as the model just saw it.
 func stampTrackedFile(ctx context.Context, path string, data []byte) {
 	tracker := tools.ReadTrackerFromContext(ctx)
 	if tracker == nil {
@@ -262,9 +221,7 @@ func stampTrackedFile(ctx context.Context, path string, data []byte) {
 }
 
 // stampTrackedFileFresh is for call sites that satisfied the gate without
-// holding whole-file bytes (grep hands the model line hashes; append writes
-// just a tail): one fresh read, outside any tracker lock, per successful
-// tool call.
+// holding whole-file bytes.
 func stampTrackedFileFresh(ctx context.Context, path string) {
 	tracker := tools.ReadTrackerFromContext(ctx)
 	if tracker == nil {
@@ -279,8 +236,12 @@ func stampTrackedFileFresh(ctx context.Context, path string) {
 	}
 }
 
+// GlobMaxResults bounds one glob call so an unanchored '**/*.go' on a huge tree
+// cannot flood context or run_code memory.
+const GlobMaxResults = 1000
+
 func globSkipDir(name string) bool {
-	return name == ".git" || name == "node_modules" || name == "vendor"
+	return codeMapFoldDirs[name]
 }
 
 func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, error) {
@@ -295,7 +256,7 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	dirListing := strings.TrimSpace(pattern) == ""
 	if dirListing {
 		if strings.TrimSpace(root) == "" {
-			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("pattern or root is required")
+			root = "."
 		}
 		pattern = "*"
 	}
@@ -308,19 +269,10 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	}
 
 	var matches []string
+	var truncated bool
 	var err error
 	if strings.Contains(pattern, "**") {
-		slashed := filepath.ToSlash(pattern)
-		before, after, _ := strings.Cut(slashed, "**")
-		baseRoot := filepath.FromSlash(strings.TrimSuffix(before, "/"))
-		if baseRoot == "" {
-			baseRoot = "."
-		}
-		suffix := strings.TrimPrefix(after, "/")
-		if suffix == "" {
-			suffix = "*"
-		}
-		suffixSegs := strings.Count(suffix, "/")
+		baseRoot, patSegs := splitGlobBase(pattern)
 		err = filepath.WalkDir(baseRoot, func(p string, d os.DirEntry, werr error) error {
 			if werr != nil {
 				return nil
@@ -331,26 +283,21 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 				}
 				return nil
 			}
-			if suffixSegs == 0 {
-				if ok, merr := filepath.Match(suffix, filepath.Base(p)); merr == nil && ok {
-					matches = append(matches, p)
-				}
-				return nil
-			}
 			rel, rerr := filepath.Rel(baseRoot, p)
 			if rerr != nil {
 				return nil
 			}
-			parts := strings.Split(filepath.ToSlash(rel), "/")
-			if len(parts) <= suffixSegs {
-				return nil
-			}
-			tail := strings.Join(parts[len(parts)-(suffixSegs+1):], "/")
-			if ok, merr := filepath.Match(suffix, tail); merr == nil && ok {
+			pathSegs := strings.Split(filepath.ToSlash(rel), "/")
+			if matchGlobSegments(patSegs, pathSegs) {
+				if len(matches) >= GlobMaxResults {
+					truncated = true
+					return fs.SkipAll
+				}
 				matches = append(matches, p)
 			}
 			return nil
 		})
+		sort.Strings(matches)
 	} else if dirListing {
 		entries, rerr := os.ReadDir(root)
 		if rerr != nil {
@@ -361,34 +308,112 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 				if strings.HasPrefix(name, ".") {
 					continue
 				}
+				if len(matches) >= GlobMaxResults {
+					truncated = true
+					break
+				}
 				matches = append(matches, filepath.Join(root, name))
 			}
 		}
 	} else {
 		matches, err = filepath.Glob(pattern)
+		if len(matches) > GlobMaxResults {
+			matches = matches[:GlobMaxResults]
+			truncated = true
+		}
 	}
 	if err != nil {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("glob failed: %w", err)
 	}
 
+	if matches == nil {
+		matches = []string{}
+	}
 	for i, match := range matches {
 		matches[i] = displayVirtualPath(ctx, match)
 	}
+	// Content must remain a pure JSON array (run_code scripts JSON.parse it).
 	data, _ := json.Marshal(matches)
-	return models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: string(data)}, nil
+	res := models.ToolResult{CallID: call.ID, ToolName: call.Name, Content: string(data)}
+	if truncated {
+		res.Data = map[string]any{"truncated": true, "limit": GlobMaxResults}
+	}
+	return res, nil
+}
+
+func splitGlobBase(pattern string) (string, []string) {
+	slashed := filepath.ToSlash(pattern)
+	rawSegs := strings.Split(slashed, "/")
+	splitIdx := len(rawSegs)
+	for i, seg := range rawSegs {
+		if strings.ContainsAny(seg, "*?[") {
+			splitIdx = i
+			break
+		}
+	}
+	prefix := strings.Join(rawSegs[:splitIdx], "/")
+	var baseRoot string
+	switch {
+	case prefix == "" && strings.HasPrefix(slashed, "/"):
+		baseRoot = "/"
+	case prefix == "":
+		baseRoot = "."
+	default:
+		baseRoot = filepath.FromSlash(prefix)
+	}
+	var patSegs []string
+	for _, seg := range rawSegs[splitIdx:] {
+		if seg == "" {
+			continue
+		}
+		if seg == "**" && len(patSegs) > 0 && patSegs[len(patSegs)-1] == "**" {
+			continue
+		}
+		patSegs = append(patSegs, seg)
+	}
+	if len(patSegs) == 0 {
+		patSegs = []string{"**"}
+	}
+	return baseRoot, patSegs
+}
+
+func matchGlobSegments(patSegs, pathSegs []string) bool {
+	for len(patSegs) > 0 {
+		if patSegs[0] == "**" {
+			if len(patSegs) == 1 {
+				return true
+			}
+			for i := 0; i <= len(pathSegs); i++ {
+				if matchGlobSegments(patSegs[1:], pathSegs[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(pathSegs) == 0 {
+			return false
+		}
+		ok, err := filepath.Match(patSegs[0], pathSegs[0])
+		if err != nil || !ok {
+			return false
+		}
+		patSegs = patSegs[1:]
+		pathSegs = pathSegs[1:]
+	}
+	return len(pathSegs) == 0
 }
 
 func GlobTool() models.Tool {
 	return models.Tool{
 		Name:         "glob",
-		Description:  "List directory entries or find files matching a glob pattern (e.g. '*.go', '**/*.go'). Omit pattern with root/path to list a directory.",
+		Description:  "List directory entries or find files matching a glob pattern (e.g. '*.go', '**/*.go'). Omit pattern to list root/path (defaults to '.').",
 		Groups:       []string{"builtin", "file_ops"},
 		ParallelSafe: true,
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "Glob pattern (e.g. '*.go', '**/*.go'; defaults to '*' when root/path is given)"},
-				"root":    map[string]any{"type": "string", "description": "Root directory for relative patterns or directory listing"},
+				"pattern": map[string]any{"type": "string", "description": "Glob pattern (e.g. '*.go', '**/*.go'; defaults to '*' when omitted)"},
+				"root":    map[string]any{"type": "string", "description": "Root directory for relative patterns or directory listing (defaults to '.')"},
 				"path":    map[string]any{"type": "string", "description": "Alias of root"},
 			},
 		},

@@ -19,10 +19,8 @@ tools:
   - read_file
   - write_file
   - edit_file
-  - list_dir
   - glob
   - grep
-  - find
   - present_file
   - ask_clarification
 temperature: 0.15

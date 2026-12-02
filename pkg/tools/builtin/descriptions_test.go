@@ -11,7 +11,7 @@ import (
 func allBuiltinTools() []models.Tool {
 	var all []models.Tool
 	all = append(all, BashTool())
-	all = append(all, FileTools()...) // includes read/write/edit/list/glob/grep/find/code_map
+	all = append(all, FileTools()...) // includes read/write/edit/glob/grep/code_map
 	all = append(all, WebTools()...)
 	return all
 }
@@ -46,7 +46,7 @@ func TestT3a_BashKeepsFileOpNudge(t *testing.T) {
 		t.Errorf("bash must keep the file-op nudge, got: %q", d)
 	}
 	// But it must NOT re-enumerate every dedicated tool (that's the system prompt's job).
-	if strings.Contains(d, "read_file") && strings.Contains(d, "list_dir") {
+	if strings.Contains(d, "read_file") && strings.Contains(d, "glob") {
 		t.Errorf("bash description should not re-list the full tool routing table: %q", d)
 	}
 }

@@ -388,36 +388,32 @@ func applyEdit(content, oldS, newS string, replaceAll bool, displayPath string) 
 	return "", 0, 0, "", nil
 }
 
-// locateOldString resolves an old_string hunk to a byte span of content
-// without writing anything, running the same normalization ladder and
-// whitespace fallback as old_string mode. It exists so edits can carry raw
-// hunks alongside hash hunks (the observed failure was models sending
-// {old_string, new_string} objects in edits and getting nothing written);
-// multi-hunk resolution must happen for every hunk before the first byte is
-// spliced, so applyEdit's replace-in-place shape does not fit. replace_all has
-// no meaning here — a hunk is one place — so a repeated match is an error.
-func locateOldString(content, oldStr, newStr, scope string) (from, to int, body, note string, err error) {
+// locateOldString resolves an old_string hunk within region (starting at
+// winStart in content) to an exact byte span of content without writing
+// anything, running the same normalization ladder and whitespace fallback as
+// single-edit mode.
+func locateOldString(content, region string, winStart int, oldStr, newStr, scope string) (from, to int, body, note string, err error) {
 	for _, c := range editCandidates(oldStr, newStr) {
-		if n := strings.Count(content, c.oldS); n > 0 {
+		if n := strings.Count(region, c.oldS); n > 0 {
 			if n > 1 {
 				return 0, 0, "", "", fmt.Errorf(
-					"old_string matches %d times in %s; add surrounding context to make it unique (replace_all does not apply inside edits)",
+					"old_string matches %d times in %s; add surrounding context or set start_line/end_line to make it unique (replace_all does not apply inside edits)",
 					n, scope,
 				)
 			}
-			i := strings.Index(content, c.oldS)
-			return i, i + len(c.oldS), c.newS, c.note, nil
+			i := strings.Index(region, c.oldS)
+			return winStart + i, winStart + i + len(c.oldS), c.newS, c.note, nil
 		}
 		if len(strings.TrimSpace(normalizeWhitespace(c.oldS))) < 8 {
 			continue
 		}
-		spans := findWhitespaceTolerantSpans(content, c.oldS)
+		spans := findWhitespaceTolerantSpans(region, c.oldS)
 		if len(spans) == 0 {
 			continue
 		}
 		if len(spans) > 1 {
 			return 0, 0, "", "", fmt.Errorf(
-				"old_string matches %d locations in %s after whitespace normalization; add surrounding context to make it unique",
+				"old_string matches %d locations in %s after whitespace normalization; add surrounding context or set start_line/end_line to make it unique",
 				len(spans), scope,
 			)
 		}
@@ -425,10 +421,10 @@ func locateOldString(content, oldStr, newStr, scope string) (from, to int, body,
 		if c.note != "" {
 			notes = c.note + ", " + notes
 		}
-		return spans[0][0], spans[0][1], conformLineEndings(c.newS, content), notes, nil
+		return winStart + spans[0][0], winStart + spans[0][1], conformLineEndings(c.newS, content), notes, nil
 	}
 
-	if hint := nearestMissHint(content, oldStr); hint != "" {
+	if hint := nearestMissHint(region, oldStr); hint != "" {
 		return 0, 0, "", "", fmt.Errorf(
 			"old_string not found in %s. %s Re-read that range with read_file and copy the file's own text",
 			scope, hint,
@@ -637,7 +633,7 @@ func EditFileTool() models.Tool {
 		Name: "edit_file",
 		Description: "Replace text in a file. old_string must be the file's own exact text and uniquely match (use replace_all for multiple matches); strip the line-number prefix that read_file adds. " +
 			"Optional start_line/end_line (1-based, inclusive) scope an old_string search to that line window, so a short old_string that repeats elsewhere still resolves uniquely without replace_all. " +
-			"edits applies several non-overlapping {old_string, new_string} hunks atomically against the same read — any bad hunk means nothing is written. " +
+			"edits applies several non-overlapping {old_string, new_string, start_line?, end_line?} hunks atomically against the same read — any bad hunk means nothing is written. " +
 			"old_string falls back to whitespace-tolerant matching (tab vs space, CRLF vs LF, collapsed runs) when literal match fails. " +
 			"A file not previously read in this session (or changed on disk since your last read) is rejected — read it with read_file first.",
 		Groups: []string{"builtin", "file_ops"},
@@ -647,12 +643,14 @@ func EditFileTool() models.Tool {
 				"path": map[string]any{"type": "string", "description": "File path to edit"},
 				"edits": map[string]any{
 					"type":        "array",
-					"description": "Multi-hunk mode: non-overlapping {old_string, new_string} hunks applied atomically against the same read",
+					"description": "Multi-hunk mode: non-overlapping {old_string, new_string, start_line?, end_line?} hunks applied atomically against the same read",
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"old_string": map[string]any{"type": "string", "description": "Exact text to replace in this hunk; must match uniquely"},
+							"old_string": map[string]any{"type": "string", "description": "Exact text to replace in this hunk; must match uniquely within its window"},
 							"new_string": map[string]any{"type": "string"},
+							"start_line": map[string]any{"type": "number", "description": "Optional 1-based inclusive first line to scope this hunk"},
+							"end_line":   map[string]any{"type": "number", "description": "Optional 1-based inclusive last line to scope this hunk"},
 						},
 					},
 				},
