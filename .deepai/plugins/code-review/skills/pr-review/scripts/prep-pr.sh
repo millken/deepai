@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Prepare untruncated PR dossier in /tmp for the code-review plugin.
-# Compatible with macOS Bash 3.2+ and Linux; uses only git, gh (optional fallback to git), and POSIX awk.
-set -uo pipefail
+# macOS Bash 3.2+ compatible; noglob prevents focus notes like pkg/* from expanding.
+set -fuo pipefail
 
 RAW_ARGS="${SKILL_ARGS:-$*}"
 
@@ -13,14 +12,19 @@ FORCE_INITIAL=0
 ALLOW_POST=0
 FOCUS_NOTES=""
 
-for tok in $RAW_ARGS; do
+TOKENS=()
+if [ -n "$RAW_ARGS" ]; then
+  read -r -a TOKENS <<< "$RAW_ARGS"
+fi
+
+for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
   case "$tok" in
     --fast) FORCE_FAST=1 ;;
     --deep) FORCE_DEEP=1 ;;
     --rereview|rereview|re-review|复审|再审) FORCE_REREVIEW=1 ;;
     --initial|initial|初审) FORCE_INITIAL=1 ;;
     --comment|--post) ALLOW_POST=1 ;;
-    https://github.com/*/pull/*)
+    https://github.com/*/pull/*|*..*)
       if [ -z "$PR_TARGET" ]; then
         PR_TARGET="$tok"
       else
@@ -36,8 +40,6 @@ for tok in $RAW_ARGS; do
         case "$tok" in
           *复审*|*再审*) FORCE_REREVIEW=1 ;;
         esac
-      elif [ -z "$PR_TARGET" ] && printf '%s' "$tok" | grep -Eq '\.\.'; then
-        PR_TARGET="$tok"
       else
         FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$tok"
       fi
@@ -65,36 +67,48 @@ HEAD_SHA=""
 PR_URL=""
 PR_TITLE=""
 
-META_PROBE="${BASE_TMP}/probe_meta.tsv"
+META_RAW="${BASE_TMP}/probe_pr_raw.$$"
+trap 'rm -f "$META_RAW"' EXIT
+
+# Single gh pr view call emits TSV metadata on line 1 and summary markdown from line 2.
+GH_JQ='([.number, .state, .isDraft, .baseRefName, .baseRefOid, .headRefName, .headRefOid, .url, (.title | gsub("[\t\r\n]"; " "))] | @tsv) + "\n# PR #\(.number): \(.title)\n- URL: \(.url)\n- Author: \(.author.login // "unknown")\n- State: \(.state) (draft=\(.isDraft))\n- Branches: \(.headRefName) -> \(.baseRefName)\n\n## Description\n\(.body // "(empty)")\n\n## Recent PR Comments\n" + (if (.comments | length) == 0 then "(none)\n" else (.comments[-8:] | map("- **@\(.author.login // "user")** (\(.createdAt)): \(.body | gsub("\r"; ""))") | join("\n\n")) end) + "\n\n## Recent Reviews\n" + (if (.reviews | length) == 0 then "(none)\n" else (.reviews[-8:] | map("- **@\(.author.login // "user")** [\(.state)]: \(.body // "" | gsub("\r"; ""))") | join("\n\n")) end)'
+
 if command -v gh >/dev/null 2>&1 && ! printf '%s' "$PR_TARGET" | grep -Eq '\.\.'; then
   if [ -n "$PR_TARGET" ]; then
     gh pr view "$PR_TARGET" \
-      --json number,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url,title \
-      --jq '[.number, .state, .isDraft, .baseRefName, .baseRefOid, .headRefName, .headRefOid, .url, (.title | gsub("[\t\r\n]"; " "))] | @tsv' \
-      > "$META_PROBE" 2>/dev/null || SOURCE_MODE="git"
+      --json number,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url,title,author,body,comments,reviews \
+      --jq "$GH_JQ" > "$META_RAW" 2>/dev/null || SOURCE_MODE="git"
   else
     gh pr view \
-      --json number,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url,title \
-      --jq '[.number, .state, .isDraft, .baseRefName, .baseRefOid, .headRefName, .headRefOid, .url, (.title | gsub("[\t\r\n]"; " "))] | @tsv' \
-      > "$META_PROBE" 2>/dev/null || SOURCE_MODE="git"
+      --json number,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url,title,author,body,comments,reviews \
+      --jq "$GH_JQ" > "$META_RAW" 2>/dev/null || SOURCE_MODE="git"
   fi
 else
   SOURCE_MODE="git"
 fi
 
-if [ "$SOURCE_MODE" = "gh" ] && [ -s "$META_PROBE" ]; then
-  IFS=$'\t' read -r PR_NUM PR_STATE IS_DRAFT BASE_REF BASE_SHA HEAD_REF HEAD_SHA PR_URL PR_TITLE < "$META_PROBE"
-  OUT_DIR="${BASE_TMP}/pr-${PR_NUM}"
-  mkdir -p "$OUT_DIR"
-  rm -rf "$OUT_DIR/patches"
-  mkdir -p "$OUT_DIR/patches"
+reset_dossier() {
+  local dir="$1"
+  mkdir -p "$dir"
+  rm -rf \
+    "$dir/patches" \
+    "$dir/manifest_raw.tsv" \
+    "$dir/manifest.tsv" \
+    "$dir/deleted_guards.md" \
+    "$dir/skipped_generated.md" \
+    "$dir/stats.tsv" \
+    "$dir/incremental.patch" \
+    "$dir/checks.txt" \
+    "$dir/full.patch" \
+    "$dir/diff.err"
+  mkdir -p "$dir/patches"
+}
 
-  # Fetch summary/comments, full diff, and CI checks concurrently.
-  gh pr view "$PR_NUM" \
-    --json number,title,url,state,isDraft,author,baseRefName,headRefName,body,comments,reviews \
-    --jq '"# PR #\(.number): \(.title)\n- URL: \(.url)\n- Author: \(.author.login // "unknown")\n- State: \(.state) (draft=\(.isDraft))\n- Branches: \(.headRefName) -> \(.baseRefName)\n\n## Description\n\(.body // "(empty)")\n\n## Recent PR Comments\n" + (if (.comments | length) == 0 then "(none)\n" else (.comments[-8:] | map("- **@\(.author.login // "user")** (\(.createdAt)): \(.body | gsub("\r"; ""))") | join("\n\n")) end) + "\n\n## Recent Reviews\n" + (if (.reviews | length) == 0 then "(none)\n" else (.reviews[-8:] | map("- **@\(.author.login // "user")** [\(.state)]: \(.body // "" | gsub("\r"; ""))") | join("\n\n")) end)' \
-    > "$OUT_DIR/meta_summary.md" 2>/dev/null &
-  PID_META=$!
+if [ "$SOURCE_MODE" = "gh" ] && [ -s "$META_RAW" ]; then
+  IFS=$'\t' read -r PR_NUM PR_STATE IS_DRAFT BASE_REF BASE_SHA HEAD_REF HEAD_SHA PR_URL PR_TITLE < "$META_RAW"
+  OUT_DIR="${BASE_TMP}/pr-${PR_NUM}"
+  reset_dossier "$OUT_DIR"
+  tail -n +2 "$META_RAW" > "$OUT_DIR/meta_summary.md"
 
   gh pr diff "$PR_NUM" > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" &
   PID_DIFF=$!
@@ -102,16 +116,13 @@ if [ "$SOURCE_MODE" = "gh" ] && [ -s "$META_PROBE" ]; then
   gh pr checks "$PR_NUM" > "$OUT_DIR/checks.txt" 2>&1 &
   PID_CHECKS=$!
 
-  wait "$PID_META" || true
   wait "$PID_DIFF" || true
   wait "$PID_CHECKS" || true
 
-  # Ensure PR head commit objects are reachable locally for `git show <HEAD_SHA>:<path>` without touching working tree.
   if [ -n "$HEAD_SHA" ] && ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
     git fetch --quiet origin "pull/${PR_NUM}/head" 2>/dev/null || true
   fi
 else
-  # Local git fallback (no open GitHub PR or explicit rev range like main..HEAD).
   SOURCE_MODE="git"
   RANGE="$PR_TARGET"
   if [ -z "$RANGE" ]; then
@@ -138,9 +149,7 @@ else
   HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
   SLUG=$(printf '%s' "${RANGE}-${HEAD_REF}" | tr '/: .' '____')
   OUT_DIR="${BASE_TMP}/local-${SLUG}"
-  mkdir -p "$OUT_DIR"
-  rm -rf "$OUT_DIR/patches"
-  mkdir -p "$OUT_DIR/patches"
+  reset_dossier "$OUT_DIR"
 
   PR_NUM="local (${RANGE})"
   PR_TITLE="Local branch changes (${HEAD_REF}: ${RANGE})"
@@ -152,6 +161,7 @@ else
     git log --oneline -n 10 "$RANGE" 2>/dev/null || true
   } > "$OUT_DIR/meta_summary.md"
 
+  # --no-ext-diff bypasses user-configured external diff drivers so awk parses standard unified diffs.
   if [ "$RANGE" = "HEAD" ]; then
     git diff --no-ext-diff -U5 HEAD > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" || true
   else
@@ -172,7 +182,6 @@ if [ ! -s "$OUT_DIR/full.patch" ]; then
   exit 0
 fi
 
-# Detect re-review state and compute incremental diff when prior SHA exists.
 REVIEW_KIND="INITIAL"
 PREV_SHA=""
 HAS_INCREMENTAL=0
@@ -191,14 +200,16 @@ if [ "$REVIEW_KIND" = "REREVIEW" ] && [ -n "$PREV_SHA" ] && [ -n "$HEAD_SHA" ] &
   if git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
     if git diff --no-ext-diff -U5 "$PREV_SHA" "$HEAD_SHA" > "$OUT_DIR/incremental.patch" 2>/dev/null && [ -s "$OUT_DIR/incremental.patch" ]; then
       HAS_INCREMENTAL=1
-      INCR_FILES=$(grep -c '^diff --git ' "$OUT_DIR/incremental.patch" || echo 0)
-      INCR_LINES=$(grep -Ec '^[+-][^+-]' "$OUT_DIR/incremental.patch" || echo 0)
+      IFS=$'\t' read -r INCR_FILES INCR_LINES <<EOF
+$(awk '
+/^diff --git / { files++; in_hunk = 0; next }
+/^@@ / { in_hunk = 1; next }
+in_hunk && (substr($0, 1, 1) == "+" || substr($0, 1, 1) == "-") { lines++ }
+END { printf "%d\t%d\n", files + 0, lines + 0 }
+' "$OUT_DIR/incremental.patch")
+EOF
     fi
   fi
-fi
-
-if [ -n "$HEAD_SHA" ]; then
-  printf '%s\n' "$HEAD_SHA" > "$OUT_DIR/last_head_sha"
 fi
 
 LOCAL_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
@@ -210,7 +221,6 @@ elif [ -n "$LOCAL_DIRTY" ]; then
   WORKSPACE_DRIFT="LOCAL_DIRTY (working tree has uncommitted edits)"
 fi
 
-# Split full.patch into per-file patches, score risk, and extract deleted guards.
 awk -v outdir="$OUT_DIR" '
 function is_generated(p) {
   if (p ~ /(^|\/)(go\.sum|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|composer\.lock|Gemfile\.lock)$/) return 1
@@ -220,6 +230,9 @@ function is_generated(p) {
 }
 function is_test(p) {
   return (p ~ /(_test\.go|\.test\.[jt]sx?|\.spec\.[jt]sx?|^test\/|\/tests?\/)/)
+}
+function is_non_code(p) {
+  return (p ~ /\.(md|markdown|txt|rst|json|yaml|yml|toml|ini|csv|svg|html|css|xml)$/)
 }
 function flush_file(   safe, patchfile, score) {
   if (cur_path == "") return
@@ -241,7 +254,7 @@ function flush_file(   safe, patchfile, score) {
   close(patchfile)
 
   score = 0
-  if (!is_test(cur_path)) score += 10
+  if (!is_test(cur_path) && !is_non_code(cur_path)) score += 10
   if (guard_hits > 0) score += 30 + (guard_hits * 5)
   if (conc_hits > 0) score += 20
   if (sec_hits > 0) score += 20
@@ -253,6 +266,7 @@ function flush_file(   safe, patchfile, score) {
 }
 BEGIN {
   cur_path = ""
+  in_hunk = 0
   idx = 0
   active_files = 0
   skipped_count = 0
@@ -266,6 +280,7 @@ BEGIN {
   sub(/^diff --git a\/.* b\//, "", line)
   cur_path = line
   buf = $0 "\n"
+  in_hunk = 0
   add_cnt = 0
   del_cnt = 0
   guard_hits = 0
@@ -279,15 +294,20 @@ BEGIN {
   buf = buf $0 "\n"
   if ($0 ~ /^@@ /) {
     hunk = $0
+    in_hunk = 1
     next
   }
-  if ($0 ~ /^\+[^\+]/) {
+  if (!in_hunk) next
+  ch = substr($0, 1, 1)
+  if (ch == "+") {
     add_cnt++
-    if ($0 ~ /(go[[:space:]]+[A-Za-z_]|chan[[:space:]]|Mutex|RWMutex|atomic\.|WaitGroup|errgroup|context\.With|select[[:space:]]*\{)/) conc_hits++
-    if ($0 ~ /(exec\.Command|os\.Remove|filepath\.Join|http\.|sql\.|unsafe\.|tls\.|jwt|token|secret|password|chmod)/) sec_hits++
-  } else if ($0 ~ /^-[^-]/) {
+    if (!is_non_code(cur_path)) {
+      if ($0 ~ /(go[[:space:]]+[A-Za-z_]|chan[[:space:]]|Mutex|RWMutex|atomic\.|WaitGroup|errgroup|context\.With|select[[:space:]]*\{)/) conc_hits++
+      if ($0 ~ /(exec\.Command|os\.Remove|filepath\.Join|http\.|sql\.|unsafe\.|tls\.|jwt|token|secret|password|chmod)/) sec_hits++
+    }
+  } else if (ch == "-") {
     del_cnt++
-    if (!is_test(cur_path) && $0 ~ /(Lock\(|Unlock\(|RLock\(|RUnlock\(|defer[[:space:]]|if[[:space:]]+err[[:space:]]*!=[[:space:]]*nil|==[[:space:]]*nil|!=[[:space:]]*nil|Close\(|Cancel\(|Rollback|ctx\.Err\(|ctx\.Done\(|atomic\.|validate|check|auth|permission)/) {
+    if (!is_test(cur_path) && !is_non_code(cur_path) && $0 ~ /(Lock\(|Unlock\(|RLock\(|RUnlock\(|defer[[:space:]]|if[[:space:]]+err[[:space:]]*!=[[:space:]]*nil|==[[:space:]]*nil|!=[[:space:]]*nil|Close\(|Cancel\(|Rollback\(|ctx\.Err\(|ctx\.Done\(|atomic\.)/) {
       guard_hits++
       total_guards++
       if (total_guards <= 40) {
@@ -311,7 +331,6 @@ else
   : > "$OUT_DIR/manifest.tsv"
 fi
 
-# Decide FAST vs MULTI_ANGLE mode.
 MODE="MULTI_ANGLE"
 if [ "$FORCE_FAST" -eq 1 ]; then
   MODE="FAST"
@@ -340,7 +359,8 @@ echo "POST_TO_GITHUB: ${ALLOW_POST}"
 echo "MODE: ${MODE}"
 echo "DOSSIER_DIR: ${OUT_DIR}"
 echo "SUMMARY_FILE: ${OUT_DIR}/meta_summary.md"
-[ -f "$OUT_DIR/deleted_guards.md" ] && echo "DELETED_GUARDS_FILE: ${OUT_DIR}/deleted_guards.md"
+[ -s "$OUT_DIR/last_review.md" ] && echo "PRIOR_REVIEW_FILE: ${OUT_DIR}/last_review.md"
+[ -s "$OUT_DIR/deleted_guards.md" ] && echo "DELETED_GUARDS_FILE: ${OUT_DIR}/deleted_guards.md"
 [ "$HAS_INCREMENTAL" -eq 1 ] && echo "INCREMENTAL_PATCH_FILE: ${OUT_DIR}/incremental.patch (${INCR_FILES} files, ${INCR_LINES} changed lines)"
 
 echo ""
@@ -357,16 +377,39 @@ fi
 
 if [ -s "$OUT_DIR/deleted_guards.md" ]; then
   echo ""
-  echo "--- DELETED GUARD / ERROR / LOCK LINES (verify none dropped an invariant) ---"
+  echo "--- DELETED GUARD / ERROR / LOCK LINES ---"
   head -n 20 "$OUT_DIR/deleted_guards.md"
 fi
 
+# 16KB cap stays safely below bash's 24KB offload and 50KB truncation thresholds.
 if [ "$MODE" = "FAST" ]; then
-  echo ""
-  echo "--- INLINE PATCH FOR FAST-PATH REVIEW ---"
+  INLINE_MAX_BYTES=16384
+  INLINE_BYTES=0
   if [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ]; then
-    cat "$OUT_DIR/incremental.patch"
+    INLINE_BYTES=$(wc -c < "$OUT_DIR/incremental.patch" | tr -d ' ')
+    if [ "${INLINE_BYTES:-0}" -le "$INLINE_MAX_BYTES" ]; then
+      echo ""
+      echo "--- INLINE PATCH FOR FAST-PATH REVIEW ---"
+      cat "$OUT_DIR/incremental.patch"
+    else
+      echo ""
+      echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > ${INLINE_MAX_BYTES}; read ${OUT_DIR}/incremental.patch via read_file)"
+    fi
   else
-    cat "$OUT_DIR/patches/"*.patch 2>/dev/null || cat "$OUT_DIR/full.patch"
+    while IFS=$'\t' read -r _ _ _ pf; do
+      [ -f "$pf" ] || continue
+      sz=$(wc -c < "$pf" | tr -d ' ')
+      INLINE_BYTES=$((INLINE_BYTES + sz))
+    done < "$OUT_DIR/manifest.tsv"
+    if [ "${INLINE_BYTES:-0}" -le "$INLINE_MAX_BYTES" ]; then
+      echo ""
+      echo "--- INLINE PATCH FOR FAST-PATH REVIEW ---"
+      while IFS=$'\t' read -r _ _ _ pf; do
+        [ -f "$pf" ] && cat "$pf"
+      done < "$OUT_DIR/manifest.tsv"
+    else
+      echo ""
+      echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > ${INLINE_MAX_BYTES}; read the .patch files listed in manifest.tsv via read_file)"
+    fi
   fi
 fi
