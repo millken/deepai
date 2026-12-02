@@ -164,6 +164,11 @@ type AgentConfig struct {
 	// it always has.
 	DeferPlanApproval bool
 
+	// KeepReadOnlyOnPlanExit clears planMode when the user approves
+	// exit_plan_mode (so the next turn gets full tools) while keeping the
+	// current turn's tool set read-only so the turn ends without modifying files.
+	KeepReadOnlyOnPlanExit bool
+
 	// NonInteractive marks delegated sub-agents and other headless contexts.
 	// It disables plan mode (no user to approve) and suppresses team-delegation
 	// prompt injection (sub-agents don't orchestrate).

@@ -345,9 +345,12 @@ type ChatRepl struct {
 	// mode overrides the mission loop forces by phase (R9/R21/C3) and passes
 	// straight through to AgentConfig. All three are zero for every
 	// non-mission turn, which is exactly today's behavior.
-	planFile          string
-	disableEnterPlan  bool
-	deferPlanApproval bool
+	planFile               string
+	disableEnterPlan       bool
+	deferPlanApproval      bool
+	keepReadOnlyOnPlanExit bool
+	turnSystemPrompt       string
+	skipFactFeedback       bool
 
 	// reviewPrev is the failing verdict from the previous review round of the
 	// CURRENT episode, replayed to the next round's reviewer so a re-review
@@ -1478,7 +1481,9 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 	})
 
 	// Evaluate fact feedback from previous turn (consume-once).
-	r.evaluateFactFeedback(r.sess.ID, r.turn, userInput)
+	if !r.skipFactFeedback {
+		r.evaluateFactFeedback(r.sess.ID, r.turn, userInput)
+	}
 
 	// Parse @path image references from the input text.
 	cleanedInput, pathImages := parseImageReferences(userInput, r.cfg.WorkDir)
@@ -1510,6 +1515,11 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		return fmt.Errorf("resolve model %q: %w", r.currentModel, err)
 	}
 
+	planFile := r.planFile
+	if planFile == "" && r.planMode && r.lastPlanFile != "" {
+		planFile = r.lastPlanFile
+	}
+
 	// Create a fresh agent for this turn.
 	agentCfg := agent.AgentConfig{
 		LLMProvider:     provider,
@@ -1534,9 +1544,10 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		// the design phase's several agents, keep the implementation phase
 		// from re-entering plan mode, and route plan approval to the design
 		// gate instead of a blocking prompt.
-		PlanFile:          r.planFile,
-		DisableEnterPlan:  r.disableEnterPlan,
-		DeferPlanApproval: r.deferPlanApproval,
+		PlanFile:               planFile,
+		DisableEnterPlan:       r.disableEnterPlan,
+		DeferPlanApproval:      r.deferPlanApproval,
+		KeepReadOnlyOnPlanExit: r.keepReadOnlyOnPlanExit,
 		WorkDir:           r.cfg.WorkDir,
 		MemoryService:     r.cfg.MemoryService,
 		MemoryExtractor:   r.cfg.MemoryExtractor,
@@ -1557,6 +1568,9 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		if desc := r.cfg.SkillRegistry.Descriptions(); desc != "" {
 			runAgent.AppendSystemPrompt(desc)
 		}
+	}
+	if r.turnSystemPrompt != "" {
+		runAgent.AppendSystemPrompt(r.turnSystemPrompt)
 	}
 	if r.cfg.SystemPrompt != "" {
 		runAgent.AppendSystemPrompt(r.cfg.SystemPrompt)
@@ -2038,6 +2052,9 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 	case "undo":
 		r.undoLastTurn()
 	case "plan":
+		if !r.planMode {
+			r.lastPlanFile = ""
+		}
 		r.planMode = true
 		r.ui.SetStatus(r.currentModel, r.planMode)
 		r.ui.Info("  Plan mode enabled. Agent will explore and plan before writing code.\n  Use /run to disable, or the agent will ask you to approve the plan.")
@@ -2045,6 +2062,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.handleGrillMeCommand(parentCtx, cmd.Args)
 	case "run", "code":
 		r.planMode = false
+		r.lastPlanFile = ""
 		r.ui.SetStatus(r.currentModel, r.planMode)
 		r.ui.Info("  Plan mode disabled. Agent has full tool access.")
 	case "model":
@@ -2349,6 +2367,7 @@ func (r *ChatRepl) clearSession() {
 	}
 	r.sess.Messages = nil
 	r.turn = 0
+	r.lastPlanFile = ""
 	// M4-3: the message history is gone, so any carried cross-turn Agent
 	// state (breaker counters, active skill, compaction anchors) referring
 	// to it must go too — a fresh SessionCarry, not a reset of the old
@@ -2421,6 +2440,7 @@ func (r *ChatRepl) startNewSession() {
 
 	r.sess = sess
 	r.turn = 0
+	r.lastPlanFile = ""
 	// M4-3 (review r1 F1): a new session must not inherit the previous
 	// conversation's carried Agent state — same reset as clearSession, for
 	// the same reason (see SessionCarry's doc comment).

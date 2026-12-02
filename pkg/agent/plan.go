@@ -304,6 +304,16 @@ func (a *Agent) makeExitPlanModeTool() models.Tool {
 
 				switch {
 				case strings.HasPrefix(strings.ToLower(answer), "yes"), strings.HasPrefix(strings.ToLower(answer), "proceed"):
+					if a.keepReadOnlyOnPlanExit {
+						a.planMode.Store(false)
+						return models.ToolResult{
+							CallID:      call.ID,
+							ToolName:    call.Name,
+							Status:      models.CallStatusCompleted,
+							Content:     fmt.Sprintf("Plan approved and saved to %s. Summarize the finalized plan and stop — do not edit files or run commands in this turn; the user will trigger implementation on the next turn.", a.planFile),
+							CompletedAt: time.Now().UTC(),
+						}, nil
+					}
 					a.exitPlanMode()
 					return models.ToolResult{
 						CallID:      call.ID,

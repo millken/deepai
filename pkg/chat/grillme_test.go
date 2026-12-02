@@ -47,20 +47,24 @@ func TestGrillMe_SlashCommandRegistryAndConflict(t *testing.T) {
 	}
 }
 
-func TestBuildGrillMePrompt(t *testing.T) {
-	withArgs := buildGrillMePrompt("add redis cache layer")
-	for _, want := range []string{"ask_clarification", "write_plan", "exit_plan_mode", "Topic / plan to grill:\nadd redis cache layer"} {
+func TestBuildGrillMePrompts(t *testing.T) {
+	if got := buildGrillMeUserMessage("  add redis cache layer  "); got != "/grill-me add redis cache layer" {
+		t.Errorf("buildGrillMeUserMessage(args) = %q", got)
+	}
+	if got := buildGrillMeUserMessage("   "); got != "/grill-me" {
+		t.Errorf("buildGrillMeUserMessage(empty) = %q", got)
+	}
+
+	withArgs := buildGrillMeSystemPrompt("add redis cache layer")
+	for _, want := range []string{"ask_clarification", "write_plan", "exit_plan_mode", "summarize the finalized plan and stop"} {
 		if !strings.Contains(withArgs, want) {
-			t.Errorf("buildGrillMePrompt(args) missing %q", want)
+			t.Errorf("buildGrillMeSystemPrompt(args) missing %q", want)
 		}
 	}
 
-	empty := buildGrillMePrompt("   ")
-	if strings.Contains(empty, "Topic / plan to grill:") {
-		t.Errorf("buildGrillMePrompt(empty) should not contain topic header")
-	}
+	empty := buildGrillMeSystemPrompt("   ")
 	if !strings.Contains(empty, "already been discussed") {
-		t.Errorf("buildGrillMePrompt(empty) should instruct grilling existing conversation context")
+		t.Errorf("buildGrillMeSystemPrompt(empty) should instruct grilling existing conversation context")
 	}
 }
 
@@ -86,10 +90,7 @@ func (p *grillMeCaptureProvider) Stream(_ context.Context, req llm.ChatRequest) 
 	return ch, nil
 }
 
-func TestHandleSlashCommand_GrillMe_EntersPlanModeAndRestrictsTools(t *testing.T) {
-	prov := &grillMeCaptureProvider{}
-	r, ui := newSessionCarryTestRepl(t, prov)
-
+func registerGrillMeTestTools(r *ChatRepl) {
 	for _, name := range []string{"read_file", "grep", "glob", "code_map", "ask_clarification", "present_file", "bash", "write_file", "edit_file"} {
 		_ = r.cfg.ToolRegistry.Register(models.Tool{
 			Name: name,
@@ -98,6 +99,12 @@ func TestHandleSlashCommand_GrillMe_EntersPlanModeAndRestrictsTools(t *testing.T
 			},
 		})
 	}
+}
+
+func TestHandleSlashCommand_GrillMe_EntersPlanModeAndRestrictsTools(t *testing.T) {
+	prov := &grillMeCaptureProvider{}
+	r, ui := newSessionCarryTestRepl(t, prov)
+	registerGrillMeTestTools(r)
 
 	if r.handleSlashCommand(context.Background(), SlashCommand{Name: "grill-me", Args: "auth refactor"}) {
 		t.Fatal("handleSlashCommand(/grill-me) returned exit=true")
@@ -111,6 +118,14 @@ func TestHandleSlashCommand_GrillMe_EntersPlanModeAndRestrictsTools(t *testing.T
 	}
 	if len(prov.reqs) != 1 {
 		t.Fatalf("provider calls = %d, want 1", len(prov.reqs))
+	}
+
+	// User message stays concise (for auto-title & history) while rules live in system prompt.
+	if len(r.sess.Messages) == 0 || r.sess.Messages[0].Content != "/grill-me auth refactor" {
+		t.Fatalf("first saved human message = %+v, want %q", r.sess.Messages, "/grill-me auth refactor")
+	}
+	if !strings.Contains(prov.reqs[0].SystemPrompt, "ask_clarification") {
+		t.Fatalf("system prompt missing grill-me instructions")
 	}
 
 	toolSet := make(map[string]bool, len(prov.reqs[0].Tools))
@@ -129,14 +144,18 @@ func TestHandleSlashCommand_GrillMe_EntersPlanModeAndRestrictsTools(t *testing.T
 	}
 }
 
-type grillMePlanFinishProvider struct{ calls int }
+type grillMePlanFinishProvider struct {
+	calls int
+	reqs  []llm.ChatRequest
+}
 
 func (p *grillMePlanFinishProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
 	return llm.ChatResponse{}, nil
 }
 
-func (p *grillMePlanFinishProvider) Stream(_ context.Context, _ llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+func (p *grillMePlanFinishProvider) Stream(_ context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
 	p.calls++
+	p.reqs = append(p.reqs, req)
 	ch := make(chan llm.StreamChunk, 1)
 	switch p.calls {
 	case 1:
@@ -178,8 +197,10 @@ func (p *grillMePlanFinishProvider) Stream(_ context.Context, _ llm.ChatRequest)
 	return ch, nil
 }
 
-func TestHandleSlashCommand_GrillMe_ExitPlanModeRestoresStatus(t *testing.T) {
-	r, ui := newSessionCarryTestRepl(t, &grillMePlanFinishProvider{})
+func TestHandleSlashCommand_GrillMe_ExitPlanModeKeepsTurnReadOnlyAndUnlocksNextTurn(t *testing.T) {
+	prov := &grillMePlanFinishProvider{}
+	r, ui := newSessionCarryTestRepl(t, prov)
+	registerGrillMeTestTools(r)
 	ui.askResult = "Yes, proceed"
 
 	r.handleSlashCommand(context.Background(), SlashCommand{Name: "grill-me", Args: "cache design"})
@@ -199,6 +220,126 @@ func TestHandleSlashCommand_GrillMe_ExitPlanModeRestoresStatus(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "Converged Plan") {
 		t.Fatalf("unexpected plan file content: %q", string(data))
+	}
+
+	// Post-approval LLM step in the SAME /grill-me turn must still lack write tools.
+	if len(prov.reqs) < 3 {
+		t.Fatalf("expected at least 3 provider calls, got %d", len(prov.reqs))
+	}
+	postApprovalTools := make(map[string]bool)
+	for _, td := range prov.reqs[2].Tools {
+		postApprovalTools[td.Name] = true
+	}
+	for _, forbidden := range []string{"bash", "write_file", "edit_file"} {
+		if postApprovalTools[forbidden] {
+			t.Errorf("write tool %q was unlocked inside the same /grill-me turn after approval", forbidden)
+		}
+	}
+
+	// Next user turn must have full tool access restored.
+	if err := r.runTurn(context.Background(), "implement the approved plan", nil, false); err != nil {
+		t.Fatalf("follow-up runTurn failed: %v", err)
+	}
+	nextTurnTools := make(map[string]bool)
+	for _, td := range prov.reqs[len(prov.reqs)-1].Tools {
+		nextTurnTools[td.Name] = true
+	}
+	for _, want := range []string{"bash", "write_file", "edit_file"} {
+		if !nextTurnTools[want] {
+			t.Errorf("expected write tool %q to be available on the turn after approval", want)
+		}
+	}
+}
+
+type grillMeCrossTurnProvider struct{ calls int }
+
+func (p *grillMeCrossTurnProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+	return llm.ChatResponse{}, nil
+}
+
+func (p *grillMeCrossTurnProvider) Stream(_ context.Context, _ llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	p.calls++
+	ch := make(chan llm.StreamChunk, 1)
+	switch p.calls {
+	case 1:
+		// Turn 1: write_plan, then end turn (e.g. model pauses for user reply).
+		go func() {
+			defer close(ch)
+			ch <- llm.StreamChunk{
+				ToolCalls: []models.ToolCall{{
+					ID:        "t1-c1",
+					Name:      "write_plan",
+					Arguments: map[string]any{"content": "# Cross-Turn Plan\n\n- Keep one plan file."},
+				}},
+				Stop: "tool_calls",
+				Done: true,
+			}
+		}()
+	case 2:
+		go func() {
+			defer close(ch)
+			ch <- llm.StreamChunk{
+				Message: &models.Message{Role: models.RoleAI, Content: "any more constraints?"},
+				Done:    true,
+				Stop:    "stop",
+			}
+		}()
+	case 3:
+		// Turn 2: call exit_plan_mode WITHOUT inline fallback — must read Turn 1's pinned file.
+		go func() {
+			defer close(ch)
+			ch <- llm.StreamChunk{
+				ToolCalls: []models.ToolCall{{
+					ID:        "t2-c1",
+					Name:      "exit_plan_mode",
+					Arguments: map[string]any{},
+				}},
+				Stop: "tool_calls",
+				Done: true,
+			}
+		}()
+	default:
+		go func() {
+			defer close(ch)
+			ch <- llm.StreamChunk{
+				Message: &models.Message{Role: models.RoleAI, Content: "done"},
+				Done:    true,
+				Stop:    "stop",
+			}
+		}()
+	}
+	return ch, nil
+}
+
+func TestHandleSlashCommand_GrillMe_CrossTurnPinsPlanFile(t *testing.T) {
+	r, ui := newSessionCarryTestRepl(t, &grillMeCrossTurnProvider{})
+	ui.askResult = "Yes, proceed"
+
+	r.handleSlashCommand(context.Background(), SlashCommand{Name: "grill-me", Args: "multi-turn plan"})
+	if !r.planMode {
+		t.Fatal("r.planMode = false after turn 1, want true")
+	}
+	firstPlanFile := r.lastPlanFile
+	if firstPlanFile == "" {
+		t.Fatal("lastPlanFile empty after turn 1")
+	}
+
+	// Turn 2: user replies in plan mode; exit_plan_mode must read the same plan file.
+	if err := r.runTurn(context.Background(), "looks good, submit it", nil, false); err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+	if r.planMode {
+		t.Fatal("r.planMode = true after turn 2 exit_plan_mode approval, want false")
+	}
+	if r.lastPlanFile != firstPlanFile {
+		t.Fatalf("turn 2 opened a different plan file: got %q, want %q", r.lastPlanFile, firstPlanFile)
+	}
+	entries, err := os.ReadDir(filepath.Join(r.cfg.WorkDir, ".deepai", "plans"))
+	if err != nil {
+		t.Fatalf("read plans dir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("plans dir has %d files, want 1 (cross-turn must reuse pinned plan file)", len(entries))
 	}
 }
 
