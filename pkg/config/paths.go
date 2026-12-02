@@ -58,14 +58,14 @@ func InputHistoryFile() string {
 	return filepath.Join(Home(), "input_history")
 }
 
-// GlobalInstructions returns the path to the global DEEPAI.md.
+// GlobalInstructions returns the path to the global AGENTS.md.
 func GlobalInstructions() string {
-	return filepath.Join(Home(), "DEEPAI.md")
+	return filepath.Join(Home(), "AGENTS.md")
 }
 
-// ProjectInstructions returns the path to the project-level DEEPAI.md.
+// ProjectInstructions returns the path to the project-level AGENTS.md.
 func ProjectInstructions(workDir string) string {
-	return filepath.Join(workDir, appName, "DEEPAI.md")
+	return filepath.Join(workDir, "AGENTS.md")
 }
 
 // EnsureHome creates ~/.deepai and all standard sub-directories.

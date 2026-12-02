@@ -43,7 +43,7 @@ var providerInfo = map[string]struct {
 	"openai-compat": {"OPENAI_API_KEY", []string{}},
 }
 
-const defaultDeepaiMD = `# DEEPAI.md
+const defaultAgentsMD = `# AGENTS.md
 
 Project instructions for deepai agent.
 
@@ -134,7 +134,7 @@ func runSetup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	createDefaultDeepaiMD(deepaiDir)
+	createDefaultAgentsMD(deepaiDir)
 
 	fmt.Println()
 	fmt.Println("Setup complete! Config saved to", configPath)
@@ -420,11 +420,11 @@ func sealWarning() string {
 	}
 }
 
-func createDefaultDeepaiMD(dir string) {
-	p := filepath.Join(dir, "DEEPAI.md")
+func createDefaultAgentsMD(dir string) {
+	p := filepath.Join(dir, "AGENTS.md")
 	if _, err := os.Stat(p); os.IsNotExist(err) {
-		if err := os.WriteFile(p, []byte(defaultDeepaiMD), 0644); err != nil {
-			slog.Warn("failed to create DEEPAI.md", "err", err)
+		if err := os.WriteFile(p, []byte(defaultAgentsMD), 0644); err != nil {
+			slog.Warn("failed to create AGENTS.md", "err", err)
 		} else {
 			fmt.Printf("  Created %s\n", p)
 		}

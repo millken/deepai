@@ -232,7 +232,7 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 		slog.Warn("skill load issue", "source", w.Source, "dir", w.Dir, "err", w.Msg)
 	}
 
-	// Load DEEPAI.md operator instructions once, for BOTH consumers: the REPL
+	// Load AGENTS.md operator instructions once, for BOTH consumers: the REPL
 	// agent's system prompt and every dispatched subagent's (WithInstructions
 	// in registerChatTools) — a reviewer that never sees “使用中文” cannot obey it.
 	var systemPrompt string

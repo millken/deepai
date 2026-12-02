@@ -22,10 +22,10 @@ func DBFile() string { return config.DBFile() }
 // InputHistoryFile returns the path to the CLI input history file.
 func InputHistoryFile() string { return config.InputHistoryFile() }
 
-// GlobalInstructions returns the path to the global DEEPAI.md.
+// GlobalInstructions returns the path to the global AGENTS.md.
 func GlobalInstructions() string { return config.GlobalInstructions() }
 
-// ProjectInstructions returns the path to the project-level DEEPAI.md.
+// ProjectInstructions returns the path to the project-level AGENTS.md.
 func ProjectInstructions(workDir string) string { return config.ProjectInstructions(workDir) }
 
 // EnsureHome creates ~/.deepai and all standard sub-directories.

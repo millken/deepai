@@ -82,3 +82,20 @@ func TestUnknownConfigKeys_HookKeysTypedRight(t *testing.T) {
 		t.Errorf("line = %d, want 3", got[0].line)
 	}
 }
+
+func TestInstructionsPaths(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	wantGlobal := filepath.Join(home, ".deepai", "AGENTS.md")
+	if got := GlobalInstructions(); got != wantGlobal {
+		t.Errorf("GlobalInstructions() = %q, want %q", got, wantGlobal)
+	}
+
+	workDir := t.TempDir()
+	wantProject := filepath.Join(workDir, "AGENTS.md")
+	if got := ProjectInstructions(workDir); got != wantProject {
+		t.Errorf("ProjectInstructions(%q) = %q, want %q", workDir, got, wantProject)
+	}
+}
