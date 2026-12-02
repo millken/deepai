@@ -36,11 +36,11 @@ func TestMemoryFileTool_ReadAppendWrite(t *testing.T) {
 		t.Fatalf("got %q, want %q", res.Content, want)
 	}
 
-	if _, err := tool.Handler(ctx, models.ToolCall{ID: "5", Name: "memory_file", Arguments: map[string]any{"action": "write", "content": "# Notes\n"}}); err != nil {
+	if _, err := tool.Handler(ctx, models.ToolCall{ID: "5", Name: "memory_file", Arguments: map[string]any{"action": "write", "content": "# Notes\n- Use Go 1.26\n- Prefer table-driven tests\n"}}); err != nil {
 		t.Fatalf("write: %v", err)
 	}
 	res, err = tool.Handler(ctx, models.ToolCall{ID: "6", Name: "memory_file", Arguments: map[string]any{"action": "read"}})
-	if err != nil || res.Content != "# Notes\n" {
+	if err != nil || res.Content != "# Notes\n- Use Go 1.26\n- Prefer table-driven tests\n" {
 		t.Fatalf("read after write: %q, err=%v", res.Content, err)
 	}
 }
@@ -79,15 +79,39 @@ func TestMemoryFileTool_WriteRejectsBlankAndAccidentalTruncation(t *testing.T) {
 	tool := MemoryFileTool(dir)
 	ctx := context.Background()
 
+	// Even a short (<200 byte) non-empty MEMORY.md must be protected from
+	// accidental >50% truncation unless force=true.
+	shortInitial := "## Build\n- Run `go test ./pkg/...` before opening a PR.\n"
+	if _, err := tool.Handler(ctx, models.ToolCall{
+		ID:        "seed-short",
+		Name:      "memory_file",
+		Arguments: map[string]any{"action": "write", "content": shortInitial},
+	}); err != nil {
+		t.Fatalf("seed short write: %v", err)
+	}
+	res, err := tool.Handler(ctx, models.ToolCall{
+		ID:        "shrink-short",
+		Name:      "memory_file",
+		Arguments: map[string]any{"action": "write", "content": "- go test\n"},
+	})
+	if err == nil || res.Status != models.CallStatusFailed || !strings.Contains(res.Error, "shrink") {
+		t.Fatalf("expected short-file shrink guard failure, got res=%+v err=%v", res, err)
+	}
+	gotShort, err := tool.Handler(ctx, models.ToolCall{
+		ID:        "check-short",
+		Name:      "memory_file",
+		Arguments: map[string]any{"action": "read"},
+	})
+	if err != nil || gotShort.Content != shortInitial {
+		t.Fatalf("short MEMORY.md modified after rejected write: got=%q, err=%v", gotShort.Content, err)
+	}
+
 	initial := "## Build & Test\n" +
 		"- Run `go test ./pkg/...` before opening a PR.\n" +
 		"- Always pass `-race` on concurrency tests in `pkg/agent`.\n\n" +
 		"## Conventions\n" +
 		"- Keep position-0 system prompt byte-stable for prefix caching.\n" +
 		"- Do not commit generated artifacts or local scratch files.\n"
-	if len(strings.TrimSpace(initial)) < writeShrinkGuardMinBytes {
-		t.Fatalf("test fixture too short (%d < %d)", len(strings.TrimSpace(initial)), writeShrinkGuardMinBytes)
-	}
 
 	if _, err := tool.Handler(ctx, models.ToolCall{
 		ID:        "seed",
@@ -98,7 +122,7 @@ func TestMemoryFileTool_WriteRejectsBlankAndAccidentalTruncation(t *testing.T) {
 	}
 
 	// Blank / whitespace-only write must fail and leave MEMORY.md intact.
-	res, err := tool.Handler(ctx, models.ToolCall{
+	res, err = tool.Handler(ctx, models.ToolCall{
 		ID:        "blank",
 		Name:      "memory_file",
 		Arguments: map[string]any{"action": "write", "content": "   \n\t  "},

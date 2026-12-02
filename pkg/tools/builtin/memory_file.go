@@ -10,10 +10,7 @@ import (
 	"github.com/millken/deepai/pkg/models"
 )
 
-const (
-	maxMemoryFileBytes       = 64 << 10
-	writeShrinkGuardMinBytes = 200
-)
+const maxMemoryFileBytes = 64 << 10
 
 func writeMemoryFileAtomic(memPath string, data []byte) error {
 	dir := filepath.Dir(memPath)
@@ -205,7 +202,7 @@ func MemoryFileTool(workDir string) models.Tool {
 				}
 				if err == nil && !force {
 					trimmedExisting := strings.TrimSpace(string(existingBytes))
-					if len(trimmedExisting) >= writeShrinkGuardMinBytes && len(trimmedNew)*2 < len(trimmedExisting) {
+					if len(trimmedExisting) > 0 && len(trimmedNew)*2 < len(trimmedExisting) {
 						return fail(fmt.Errorf("write would shrink memory file from %d to %d bytes; preserve existing sections, use action=\"replace\"/\"append\", or pass force=true when intentionally pruning", len(trimmedExisting), len(trimmedNew)))
 					}
 				}
