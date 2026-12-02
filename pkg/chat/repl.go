@@ -2041,6 +2041,8 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.planMode = true
 		r.ui.SetStatus(r.currentModel, r.planMode)
 		r.ui.Info("  Plan mode enabled. Agent will explore and plan before writing code.\n  Use /run to disable, or the agent will ask you to approve the plan.")
+	case "grill-me":
+		r.handleGrillMeCommand(parentCtx, cmd.Args)
 	case "run", "code":
 		r.planMode = false
 		r.ui.SetStatus(r.currentModel, r.planMode)
