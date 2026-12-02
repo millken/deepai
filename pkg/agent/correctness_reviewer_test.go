@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -119,7 +120,6 @@ func TestCorrectnessReviewerProfile(t *testing.T) {
 func TestReviewerProfiles_CarryAToolCallCap(t *testing.T) {
 	for _, at := range []AgentType{
 		AgentTypeCorrectnessReviewer,
-		AgentTypeDesignReviewer,
 	} {
 		cfg := GetAgentTypeConfig(at)
 		if cfg.MaxToolCalls != defaultReviewerMaxToolCalls {
@@ -131,6 +131,31 @@ func TestReviewerProfiles_CarryAToolCallCap(t *testing.T) {
 		}
 		if !cfg.Internal {
 			t.Errorf("%s Internal = false, want true (gate-bound Strict reviewer should not be advertised in public catalog)", at)
+		}
+	}
+}
+
+func TestCorrectnessReviewerPrompt_SeverityScaleAndFocus(t *testing.T) {
+	p := correctnessReviewerSystemPrompt
+	for _, want := range []string{
+		"Severity scale: critical",
+		"at most 3 low issues",
+		"A pre-existing problem in code the diff does not touch is out of scope no matter how real it is — do not report it.",
+		"cheapest decisive signal",
+		"never issues — report only observably wrong behavior",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("correctness-reviewer prompt missing %q:\n%s", want, p)
+		}
+	}
+	for _, dead := range []string{
+		"locked charter",
+		"fault_layer",
+		"PR claim",
+		"Comments already on this PR",
+	} {
+		if strings.Contains(p, dead) {
+			t.Errorf("correctness-reviewer prompt still carries dead clause %q:\n%s", dead, p)
 		}
 	}
 }

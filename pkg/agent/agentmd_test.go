@@ -496,14 +496,14 @@ func TestEnumerateAgents_OmitsInternalGateReviewers(t *testing.T) {
 	for _, a := range agents {
 		byType[a.Type] = true
 	}
-	for _, internal := range []AgentType{AgentTypeCorrectnessReviewer, AgentTypeDesignReviewer} {
+	for _, internal := range []AgentType{AgentTypeCorrectnessReviewer} {
 		if byType[internal] {
 			t.Errorf("EnumerateAgents advertised internal gate profile %q in public catalog", internal)
 		}
 	}
 	// Internal gate profiles must still resolve when dispatched directly by
-	// pkg/chat's review/design gates.
-	for _, internal := range []AgentType{AgentTypeCorrectnessReviewer, AgentTypeDesignReviewer} {
+	// pkg/chat's review gate.
+	for _, internal := range []AgentType{AgentTypeCorrectnessReviewer} {
 		cfg, _, ok := resolveAgentTypeConfigResolved(internal, "", nil)
 		if !ok || cfg.Type != internal {
 			t.Errorf("resolveAgentTypeConfigResolved(%q) = (%q, ok=%v), want resolved gate profile", internal, cfg.Type, ok)

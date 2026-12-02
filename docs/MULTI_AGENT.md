@@ -27,14 +27,13 @@ deepai 的多 agent 协同只有一条通道：**主 agent 通过 `task` 工具�
 | `product-manager` | 产品经理（可证伪的验收） | read_file, grep, glob, list_dir, find, code_map, ask_clarification | 不限 | — |
 | `architect` | 架构师（设计决策记录） | read_file, grep, glob, list_dir, find, code_map | 不限 | — |
 | `correctness-reviewer` | 对抗式正确性审查（内部评审门专用，不公开广播） | read_file, grep, glob, code_map, bash | 20 | ReviewResult |
-| `design-reviewer` | 对抗式方案审查（内部设计门专用，不公开广播） | read_file, grep, glob, code_map | 20 | DesignReviewResult |
 | `document-editor` | .docx 编辑（默认开修订痕迹） | docx_read, docx_edit, docx_format, docx_write, read_file, write_file, ask_clarification | 30 | — |
 | `frontend` | 前端开发 | 通用集 + web_search, web_fetch, image_search | 不限 | — |
 | `ui-designer` | UI 设计 | read_file, write_file, edit_file, list_dir, glob, grep, find, code_map, present_file, ask_clarification, web_search, web_fetch, image_search | 不限 | — |
 | `news` | 新闻获取 | web_search, web_fetch, web_fetch_batch, read_file, present_file, ask_clarification | 不限 | — |
 | `bash` | 命令执行 | bash | 3 | — |
 
-两个内部门控审查类 agent（`correctness-reviewer` / `design-reviewer`）标记为 `Internal: true`（不出现在公开 `agentCatalog`，避免主模型在普通 PR review 对话中盲目外包），并自动配置 `OutputSchema` 供程序化闸门解析结构化 JSON。`correctness-reviewer` 使用 `ReviewResult`：
+内部门控审查 agent `correctness-reviewer` 标记为 `Internal: true`（不出现在公开 `agentCatalog`，避免主模型在普通 PR review 对话中盲目外包），并自动配置 `OutputSchema`（`ReviewResult`）供程序化评审闸门解析结构化 JSON：
 
 ```json
 {

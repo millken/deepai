@@ -268,12 +268,9 @@ func TestEnumTagIsRejectedByJSONSchemaGo(t *testing.T) {
 // requirements/research/analysis/test-report) are gone — they had no real
 // program consumer, only the eval harness reading its own invention.
 //
-// The surviving entries are exactly the ones a PROGRAM reads: "review"
-// (pkg/chat's post-edit gate parses ReviewResult) and "design_review"
-// (LONG_TASK_LOOP_DESIGN §5.2 — the mission loop's design gate parses
-// scope_files/acceptance out of it to lock the charter). Both are Strict.
-// Adding a third entry means demonstrating the same thing: code reads it,
-// not just another model.
+// The surviving entry is the sole one a PROGRAM reads: "review"
+// (pkg/chat's post-edit gate parses ReviewResult). Adding another entry means
+// demonstrating the same thing: code reads it, not just another model.
 func TestNamedSchemasTable(t *testing.T) {
 	reviewSchema, ok := namedSchemas["review"]
 	if !ok || reviewSchema == nil {
@@ -282,20 +279,12 @@ func TestNamedSchemasTable(t *testing.T) {
 	if !reviewSchema.Strict {
 		t.Error("namedSchemas[\"review\"].Strict = false, want true (matches builtin reviewer profiles)")
 	}
-
-	designSchema, ok := namedSchemas["design_review"]
-	if !ok || designSchema == nil {
-		t.Fatal("namedSchemas[\"design_review\"] missing")
+	if len(namedSchemas) != 1 {
+		t.Errorf("namedSchemas has %d entries, want exactly 1 (\"review\"): %v", len(namedSchemas), namedSchemas)
 	}
-	if !designSchema.Strict {
-		t.Error("namedSchemas[\"design_review\"].Strict = false, want true — the mission gate parses it")
-	}
-	if len(namedSchemas) != 2 {
-		t.Errorf("namedSchemas has %d entries, want exactly 2 (\"review\" and \"design_review\"): %v", len(namedSchemas), namedSchemas)
-	}
-	for _, removed := range []string{"design", "requirements", "research", "analysis", "test-report"} {
+	for _, removed := range []string{"design", "design_review", "requirements", "research", "analysis", "test-report"} {
 		if _, ok := namedSchemas[removed]; ok {
-			t.Errorf("namedSchemas[%q] still present, want it removed (M5-4 rollback)", removed)
+			t.Errorf("namedSchemas[%q] still present, want it removed", removed)
 		}
 	}
 }

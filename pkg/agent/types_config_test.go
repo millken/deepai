@@ -27,7 +27,7 @@ func TestBuiltinOutputSchemaMounting(t *testing.T) {
 	}
 
 	strictWant := []AgentType{
-		AgentTypeCorrectnessReviewer, AgentTypeDesignReviewer,
+		AgentTypeCorrectnessReviewer,
 	}
 	for _, at := range strictWant {
 		cfg := GetAgentTypeConfig(at)
@@ -38,9 +38,9 @@ func TestBuiltinOutputSchemaMounting(t *testing.T) {
 }
 
 func TestRemovedRedundantReviewerBuiltins(t *testing.T) {
-	for _, removed := range []AgentType{"security-reviewer", "arch-reviewer", "perf-reviewer"} {
+	for _, removed := range []AgentType{"security-reviewer", "arch-reviewer", "perf-reviewer", "design-reviewer"} {
 		if _, ok := BuiltinAgentTypes[removed]; ok {
-			t.Errorf("%s is still in BuiltinAgentTypes; redundant domain reviewers should be converged", removed)
+			t.Errorf("%s is still in BuiltinAgentTypes; redundant/orphaned reviewers should be removed", removed)
 		}
 	}
 }

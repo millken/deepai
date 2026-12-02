@@ -35,7 +35,7 @@ DeepAI 在终端中以交互式 REPL 运行，也可作为 HTTP 网关服务对�
 
 - **ReAct 智能体循环**：思考 → 工具调用 → 观察 → 再思考，支持并行与串行工具调用、流式输出、上下文压缩。
 - **多 LLM 提供商**：OpenAI、Anthropic、Qwen、DeepSeek、Gemini、Groq、GLM、Ollama、Bedrock、OpenAI 兼容网关，统一抽象。
-- **子代理编排**：通过 `task` 工具把任务委派给独立的专家代理（coder、researcher、architect 等 12 种内置类型），池化并发、超时控制、事件流回传。
+- **子代理编排**：通过 `task` 工具把任务委派给独立的专家代理（coder、researcher、architect 等 11 种内置类型），池化并发、超时控制、事件流回传。
 - **对抗式自审**：可选的编辑后审查闭环——独立上下文的 correctness-reviewer 对改动出具结构化裁决，不通过则有界回注修复（最多 2 轮），审查者写树即弃裁决。
 - **丰富的内置工具**：bash、文件读写编辑、代码地图、git 全家桶、web 搜索/抓取/图片搜索、图像查看、记忆等。
 - **技能系统**：用 `SKILL.md` + YAML frontmatter 定义可复用工作流，支持动态注入、模型/effort 覆盖、路径匹配。
@@ -385,7 +385,7 @@ DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口�
 4. 子代理独立运行，事件流回传给主 agent
 5. 主 agent 阻塞等待结果，把最终输出作为工具返回值
 
-### 内置 Agent 类型（12 种）
+### 内置 Agent 类型（11 种）
 
 | 类型 | 用途 | 默认工具集 |
 |------|------|-----------|
@@ -394,7 +394,6 @@ DeepAI 通过 `pkg/llm` 抽象所有提供商，统一为 `LLMProvider` 接口�
 | `researcher` | 研究、阅读、综合 | 只读工具+task |
 | `analyst` | 结构化分析 | 文件+分析工具 |
 | `correctness-reviewer` | 正确性对抗审查（内部评审门专用，不公开广播） | 只读+bash+JSON OutputSchema |
-| `design-reviewer` | 方案对抗审查（内部设计门专用，不公开广播） | 只读+JSON OutputSchema |
 | `product-manager` | 产品规划 | 只读+ask_clarification |
 | `architect` | 系统设计 | 只读工具 |
 | `bash` | 命令执行 | 仅 bash |
