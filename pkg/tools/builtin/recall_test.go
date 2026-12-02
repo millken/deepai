@@ -79,6 +79,44 @@ func TestRecallPage_TinyLimitAdvances(t *testing.T) {
 	}
 }
 
+func TestRecallPage_ExactEndBoundary(t *testing.T) {
+	// Reproduces offset+limit == len(data), e.g. a caller passing the exact
+	// remaining byte count reported by the previous page notice, or a file
+	// whose length matches the default page size.
+	t.Run("offset plus limit equals total", func(t *testing.T) {
+		body := strings.Repeat("A", 32768) + strings.Repeat("B", 11745)
+		chunk, notice := recallPage([]byte(body), 32768, 11745)
+		if chunk != strings.Repeat("B", 11745) {
+			t.Fatalf("got %d bytes, want 11745", len(chunk))
+		}
+		if !strings.Contains(notice, "bytes 32768-44513 of 44513. End of output.") {
+			t.Fatalf("unexpected notice: %q", notice)
+		}
+	})
+
+	t.Run("default limit equals total", func(t *testing.T) {
+		body := strings.Repeat("X", recallDefaultBytes)
+		chunk, notice := recallPage([]byte(body), 0, 0)
+		if chunk != body {
+			t.Fatalf("got %d bytes, want %d", len(chunk), len(body))
+		}
+		if notice != "" {
+			t.Fatalf("expected empty notice for full read from 0, got %q", notice)
+		}
+	})
+
+	t.Run("multibyte ending exactly at total", func(t *testing.T) {
+		body := strings.Repeat("中", 200) // 600 bytes
+		chunk, notice := recallPage([]byte(body), 300, 300)
+		if chunk != body[300:] {
+			t.Fatalf("got %q, want %q", chunk, body[300:])
+		}
+		if !strings.Contains(notice, "bytes 300-600 of 600. End of output.") {
+			t.Fatalf("unexpected notice: %q", notice)
+		}
+	})
+}
+
 func TestRecallOutputPath_RejectsEscape(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := recallOutputPath(dir, ""); err == nil {

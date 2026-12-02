@@ -140,7 +140,7 @@ func recallPage(data []byte, offset, limit int) (chunk, notice string) {
 		limit = recallMaxBytes
 	}
 	end := offset + limit
-	if end > total {
+	if end >= total {
 		end = total
 	} else {
 		for end > offset && !utf8.RuneStart(data[end]) {
