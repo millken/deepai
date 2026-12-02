@@ -1,0 +1,84 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestUnknownConfigKeys_CatchesTheTypoThatCostASession(t *testing.T) {
+	data := []byte("provider: anthropic\nmodel: glm-5.2\ncotext_window: 1000000\nrequest_timeout: 0\ntoken_aging: true\n")
+
+	got := unknownConfigKeys(data)
+	if len(got) != 1 {
+		t.Fatalf("want exactly 1 unknown key, got %+v", got)
+	}
+	if got[0].name != "cotext_window" {
+		t.Errorf("name = %q, want cotext_window", got[0].name)
+	}
+	if got[0].line != 3 {
+		t.Errorf("line = %d, want 3", got[0].line)
+	}
+}
+
+func TestLoadConfig_UnknownKeyIsNotFatal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(
+		"provider: anthropic\nmodel: glm-5.2\ncotext_window: 1000000\ntoken_aging: true\nsome_future_knob: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("unknown keys must not fail the load: %v", err)
+	}
+	if cfg.Provider != "anthropic" || cfg.Model != "glm-5.2" || !cfg.TokenAging {
+		t.Errorf("recognized fields were lost: %+v", cfg)
+	}
+	if cfg.ContextWindow != 0 {
+		t.Errorf("the typo'd key must stay ignored, got ContextWindow=%d", cfg.ContextWindow)
+	}
+}
+
+func TestUnknownConfigKeys_CleanConfigIsSilent(t *testing.T) {
+	data := []byte("provider: anthropic\nmodel: glm-5.2\ncontext_window: 1000000\ntoken_aging: true\n")
+	if got := unknownConfigKeys(data); len(got) != 0 {
+		t.Errorf("a valid config reported unknown keys: %+v", got)
+	}
+}
+
+func TestUnknownConfigKeys_EmptyAndTypeErrorsAreSilent(t *testing.T) {
+	if got := unknownConfigKeys(nil); len(got) != 0 {
+		t.Errorf("empty config reported unknown keys: %+v", got)
+	}
+	if got := unknownConfigKeys([]byte("context_window: not-a-number\n")); len(got) != 0 {
+		t.Errorf("type error was misreported as an unknown key: %+v", got)
+	}
+}
+
+func TestUnknownConfigKeys_HookKeysTypedRight(t *testing.T) {
+	data := []byte("provider: anthropic\n" +
+		"notifications:\n" +
+		"  - events: [ask, idle]\n" +
+		"    webhook_url: https://example.com/hook\n" +
+		"  - events: [turn_end]\n" +
+		"    command: [\"/Users/x/.deepai/hooks/notify.sh\"]\n" +
+		"control:\n" +
+		"  command: [\"/Users/x/.deepai/hooks/control.sh\"]\n" +
+		"  poll_seconds: 5\n")
+	if got := unknownConfigKeys(data); len(got) != 0 {
+		t.Fatalf("valid hook config reported unknown keys: %+v", got)
+	}
+
+	bad := []byte("notifications:\n  - events: [ask]\n    webhook_ur: https://example.com/hook\n")
+	got := unknownConfigKeys(bad)
+	if len(got) != 1 {
+		t.Fatalf("want exactly 1 unknown key, got %+v", got)
+	}
+	if got[0].name != "webhook_ur" {
+		t.Errorf("name = %q, want webhook_ur", got[0].name)
+	}
+	if got[0].line != 3 {
+		t.Errorf("line = %d, want 3", got[0].line)
+	}
+}

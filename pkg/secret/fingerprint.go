@@ -110,14 +110,9 @@ func candidates() []source {
 	return out
 }
 
-// placeholderIDs are values that firmware, DMI tables, and ghw itself report
-// when a real identifier is unavailable — ghw returns the literal "unknown".
-// Any of them would become key material shared by every machine that reports
-// it, so none may ever be used for binding.
-//
-// "none", "n/a", and "na" are deliberately absent: all three are shorter
-// than minIDLen and are already rejected by the length check below, so
-// listing them here would be dead code.
+// placeholderIDs are values that firmware and DMI tables report when a real
+// identifier is unavailable. Any of them would become key material shared by
+// every machine that reports it, so none may ever be used for binding.
 var placeholderIDs = map[string]bool{
 	"unknown":                true,
 	"not specified":          true,
@@ -164,23 +159,12 @@ type diskInfo struct {
 	Removable bool
 }
 
-// listDisks enumerates block devices. Defaults to nil (relying on the native
-// OS machine ID tier in machineid_*.go without pulling in heavy hardware
-// enumeration dependencies); replaced in tests.
-var listDisks = func() []diskInfo { return nil }
+// listDisks enumerates fixed block devices natively per OS without external
+// hardware-probing dependencies; replaced in tests.
+var listDisks = nativeListDisks
 
 // diskSources returns one binding source per fixed disk with a usable
 // serial number, sorted so wrap order is stable across runs.
-//
-// Only SerialNumber is used, never WWN: cheap NVMe firmware reports
-// meaningless near-zero WWNs (eui.0000000000000002 on one of the
-// development machine's drives) while the serial is fine. Removable
-// devices are skipped so a USB stick present at seal time does not become
-// an extra decryption path.
-//
-// Motherboard and chassis serials are not used at all: on modern Linux
-// kernels /sys/class/dmi/id/product_uuid, product_serial, and board_serial
-// are 0400 root-only, precisely to prevent fingerprinting.
 func diskSources() []source {
 	seen := make(map[string]bool)
 	var serials []string

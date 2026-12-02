@@ -157,6 +157,12 @@ func Reveal(raw string) (string, error) {
 	// pair matches avoids a whole class of source-matching bugs.
 	uid := userID()
 	cands := candidates()
+	// A value sealed at ModeInstall (e.g. before native disk enumeration or
+	// migrated from a VM image) must still open when ModeHardware disks are
+	// present and defaultDiscoverAll omitted the install tier from Seal/Fingerprint.
+	if p.mode == ModeInstall && !hasCandidateMode(cands, ModeInstall) {
+		cands = append(cands, installSources()...)
+	}
 	for _, s := range cands {
 		k, err := deriveKEK(s, uid)
 		if err != nil {
@@ -297,4 +303,13 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 		return nil, fmt.Errorf("secret: init GCM: %w", err)
 	}
 	return a, nil
+}
+
+func hasCandidateMode(cands []source, mode Mode) bool {
+	for _, c := range cands {
+		if c.mode == mode {
+			return true
+		}
+	}
+	return false
 }

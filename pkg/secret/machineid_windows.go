@@ -28,3 +28,5 @@ func machineID() string {
 	}
 	return strings.TrimSpace(v)
 }
+
+func nativeListDisks() []diskInfo { return nil }

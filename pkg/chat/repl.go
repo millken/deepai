@@ -24,6 +24,7 @@ import (
 	"github.com/millken/deepai/pkg/skill"
 	"github.com/millken/deepai/pkg/subagent"
 	"github.com/millken/deepai/pkg/tools"
+	builtin "github.com/millken/deepai/pkg/tools/builtin"
 )
 
 // ReplConfig holds configuration for the chat REPL.
@@ -1542,11 +1543,12 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		MemoryUserID:      r.cfg.WorkDir,
 		ImageDetail:       r.currentImageDetail(),
 		AgentCatalog:      r.cfg.AgentCatalog,
-		Session:           r.carry,
-		KeepFullTurns:     r.cfg.KeepFullTurns,
-		OffloadBytes:      r.cfg.ToolOffloadBytes,
-		ToolSearch:        r.cfg.ToolSearch,
-		Summarizer:        r.sessionSummarizer(),
+		Session:            r.carry,
+		KeepFullTurns:      r.cfg.KeepFullTurns,
+		OffloadBytes:       r.cfg.ToolOffloadBytes,
+		ToolSearch:         r.cfg.ToolSearch,
+		Summarizer:         r.sessionSummarizer(),
+		TurnInjectionExtra: func() string { return builtin.LoadProjectMemoryNote(r.cfg.WorkDir) },
 	}
 
 	runAgent := agent.New(agentCfg)

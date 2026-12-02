@@ -20,12 +20,13 @@ type resolvedHunk struct {
 	startOff int
 	endOff   int
 	newStr   string
+	rawNew   string
 	note     string
 }
 
-// editByHunks applies an array of {old_string, new_string} hunks atomically
-// against a single file read. Overlapping or failing hunks abort the entire
-// edit without modifying disk.
+// editByHunks applies an array of {old_string, new_string, start_line?, end_line?}
+// hunks atomically against a single file read. Overlapping or failing hunks
+// abort the entire edit without modifying disk.
 func editByHunks(ctx context.Context, call models.ToolCall, path, displayPath string, editsRaw any) (models.ToolResult, error) {
 	rawList, ok := editsRaw.([]any)
 	if !ok || len(rawList) == 0 {
@@ -57,41 +58,40 @@ func editByHunks(ctx context.Context, call models.ToolCall, path, displayPath st
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("edits[%d]: old_string and new_string are identical", i)
 		}
 
-		matched := false
-		for _, c := range editCandidates(oldStr, newStr) {
-			updated, n, offset, kind, err := applyEdit(content, c.oldS, c.newS, false, displayPath)
+		startLine, hasStart, err := optionalLineArg(m, "start_line")
+		if err != nil {
+			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("edits[%d]: %w", i, err)
+		}
+		endLine, hasEnd, err := optionalLineArg(m, "end_line")
+		if err != nil {
+			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("edits[%d]: %w", i, err)
+		}
+
+		winStart, winEnd := 0, len(content)
+		scope := displayPath
+		if hasStart || hasEnd {
+			var firstLine, lastLine int
+			winStart, winEnd, firstLine, lastLine, err = lineWindow(content, startLine, endLine, displayPath)
 			if err != nil {
 				return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("edits[%d]: %w", i, err)
 			}
-			if n == 0 {
-				continue
+			if winStart > 0 || winEnd < len(content) {
+				scope = fmt.Sprintf("lines %d-%d of %s", firstLine, lastLine, displayPath)
 			}
-			// Compute exact matched byte span in content from updated length delta.
-			matchedLen := len(content) - len(updated) + len(c.newS)
-			note := kind
-			if c.note != "" {
-				if note != "" {
-					note += ", " + c.note
-				} else {
-					note = c.note
-				}
-			}
-			resolved = append(resolved, resolvedHunk{
-				index:    i,
-				startOff: offset,
-				endOff:   offset + matchedLen,
-				newStr:   c.newS,
-				note:     note,
-			})
-			matched = true
-			break
 		}
-		if !matched {
-			if hint := nearestMissHint(content, oldStr); hint != "" {
-				return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("edits[%d]: old_string not found in %s. %s Re-read that range with read_file and copy the file's own text", i, displayPath, hint)
-			}
-			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("edits[%d]: %w", i, oldStringNotFoundErr(displayPath, oldStr))
+
+		from, to, body, note, lerr := locateOldString(content, content[winStart:winEnd], winStart, oldStr, newStr, scope)
+		if lerr != nil {
+			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("edits[%d]: %w", i, lerr)
 		}
+		resolved = append(resolved, resolvedHunk{
+			index:    i,
+			startOff: from,
+			endOff:   to,
+			newStr:   body,
+			rawNew:   newStr,
+			note:     note,
+		})
 	}
 
 	sort.Slice(resolved, func(i, j int) bool {
@@ -108,10 +108,24 @@ func editByHunks(ctx context.Context, call models.ToolCall, path, displayPath st
 
 	var b strings.Builder
 	cursor := 0
+	hunksData := make([]map[string]any, 0, len(resolved))
+	var notes []string
+	seenNotes := make(map[string]bool)
 	for _, h := range resolved {
 		b.WriteString(content[cursor:h.startOff])
 		b.WriteString(h.newStr)
 		cursor = h.endOff
+
+		startLine := 1 + strings.Count(content[:h.startOff], "\n")
+		hunksData = append(hunksData, map[string]any{
+			"start_line": startLine,
+			"old_text":   content[h.startOff:h.endOff],
+			"new_string": h.rawNew,
+		})
+		if h.note != "" && !seenNotes[h.note] {
+			seenNotes[h.note] = true
+			notes = append(notes, h.note)
+		}
 	}
 	b.WriteString(content[cursor:])
 	updated := b.String()
@@ -122,13 +136,18 @@ func editByHunks(ctx context.Context, call models.ToolCall, path, displayPath st
 	stampTrackedFile(ctx, path, []byte(updated))
 
 	msg := fmt.Sprintf("Applied %d edit(s) in %s", len(resolved), displayPath)
+	if len(notes) > 0 {
+		msg += " (" + strings.Join(notes, "; ") + ")"
+	}
 	return models.ToolResult{
 		CallID:   call.ID,
 		ToolName: call.Name,
 		Content:  msg,
 		Data: map[string]any{
-			"path":  displayPath,
-			"count": len(resolved),
+			"path":       displayPath,
+			"count":      len(resolved),
+			"start_line": hunksData[0]["start_line"],
+			"hunks":      hunksData,
 		},
 	}, nil
 }

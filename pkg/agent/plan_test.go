@@ -14,7 +14,7 @@ import (
 // helper: create a registry with standard tools for plan mode tests.
 func newTestRegistry() *tools.Registry {
 	r := tools.NewRegistry()
-	for _, name := range []string{"read_file", "list_dir", "glob", "grep", "find",
+	for _, name := range []string{"read_file", "glob", "grep",
 		"ask_clarification", "present_file", "bash", "write_file", "edit_file"} {
 		_ = r.Register(models.Tool{
 			Name: name,

@@ -44,3 +44,32 @@ func TestMemoryFileTool_ReadAppendWrite(t *testing.T) {
 		t.Fatalf("read after write: %q, err=%v", res.Content, err)
 	}
 }
+
+func TestLoadProjectMemoryNote_AndFailedStatus(t *testing.T) {
+	dir := t.TempDir()
+	if got := LoadProjectMemoryNote(dir); got != "" {
+		t.Fatalf("missing MEMORY.md should return empty note, got %q", got)
+	}
+
+	tool := MemoryFileTool(dir)
+	ctx := context.Background()
+
+	res, err := tool.Handler(ctx, models.ToolCall{ID: "bad", Name: "memory_file", Arguments: map[string]any{"action": "append", "content": "   "}})
+	if err == nil {
+		t.Fatal("expected error for empty append content")
+	}
+	if res.Status != models.CallStatusFailed || res.Error == "" {
+		t.Fatalf("failed result = %+v, want CallStatusFailed with Error populated", res)
+	}
+
+	if _, err := tool.Handler(ctx, models.ToolCall{ID: "ok", Name: "memory_file", Arguments: map[string]any{"action": "write", "content": "- Run go test ./...\n"}}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	note := LoadProjectMemoryNote(dir)
+	if !strings.HasPrefix(note, "<memory-context>\n") || !strings.HasSuffix(note, "\n</memory-context>") {
+		t.Fatalf("unexpected note wrapper: %q", note)
+	}
+	if !strings.Contains(note, "- Run go test ./...") {
+		t.Fatalf("note missing memory content: %q", note)
+	}
+}

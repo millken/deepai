@@ -119,7 +119,7 @@ func TestEngineRejectsInvisibleTool(t *testing.T) {
 func TestExcludedToolsReject(t *testing.T) {
 	want := map[string]bool{
 		"run_code": true, "task": true, "invoke_acp_agent": true,
-		"todo_write": true, "skill": true, "enter_plan_mode": true,
+		"todo_write": true, "memory_file": true, "skill": true, "enter_plan_mode": true,
 		"exit_plan_mode": true, "write_plan": true,
 		"ask_clarification": true, "present_file": true,
 	}

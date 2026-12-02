@@ -2,15 +2,15 @@ package commands
 
 import (
 	"fmt"
-	"runtime/debug"
 
+	"github.com/millken/deepai/pkg/config"
 	"github.com/spf13/cobra"
 )
 
-// Version is provided by govvv at compile-time
+// Version may be set at compile-time via -ldflags on either commands.Version
+// or config.Version.
 var Version string
 
-// addVersion augments our CLI surface with version.
 func addVersion(topLevel *cobra.Command) {
 	topLevel.AddCommand(&cobra.Command{
 		Use:   "version",
@@ -27,12 +27,12 @@ func addVersion(topLevel *cobra.Command) {
 }
 
 func version() string {
-	if Version == "" {
-		i, ok := debug.ReadBuildInfo()
-		if !ok {
-			return ""
-		}
-		Version = i.Main.Version
+	if Version != "" && config.Version == "" {
+		config.Version = Version
 	}
-	return Version
+	v := config.ResolveVersion()
+	if Version == "" {
+		Version = v
+	}
+	return v
 }

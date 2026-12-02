@@ -20,6 +20,7 @@ var ExcludedTools = []string{
 	"task",
 	"invoke_acp_agent",
 	"todo_write",
+	"memory_file",
 	"skill",
 	"enter_plan_mode",
 	"exit_plan_mode",

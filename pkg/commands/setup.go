@@ -1,15 +1,11 @@
 package commands
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 
 	"charm.land/huh/v2"
@@ -105,8 +101,6 @@ storage. Leave blank to keep using the default local SQLite database at
 	topLevel.AddCommand(cmd)
 }
 
-// --- Full wizard ---
-
 func runSetup(cmd *cobra.Command, args []string) error {
 	deepaiDir, configPath, envPath, err := ConfigPaths()
 	if err != nil {
@@ -140,7 +134,6 @@ func runSetup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Create default DEEPAI.md if not exists.
 	createDefaultDeepaiMD(deepaiDir)
 
 	fmt.Println()
@@ -148,8 +141,6 @@ func runSetup(cmd *cobra.Command, args []string) error {
 	printSummary(&cfg)
 	return nil
 }
-
-// --- Subcommand: provider ---
 
 func runSetupProvider(cmd *cobra.Command, args []string) error {
 	deepaiDir, configPath, envPath, err := ConfigPaths()
@@ -178,8 +169,6 @@ func runSetupProvider(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// --- Subcommand: model ---
-
 func runSetupModel(cmd *cobra.Command, args []string) error {
 	deepaiDir, configPath, _, err := ConfigPaths()
 	if err != nil {
@@ -206,8 +195,6 @@ func runSetupModel(cmd *cobra.Command, args []string) error {
 	fmt.Println("Model saved:", cfg.Model)
 	return nil
 }
-
-// --- Subcommand: database ---
 
 func runSetupDatabase(cmd *cobra.Command, args []string) error {
 	deepaiDir, configPath, _, err := ConfigPaths()
@@ -240,8 +227,6 @@ func runSetupDatabase(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// --- Setup sections ---
-
 func setupProvider(cfg *Config, envPath string) error {
 	provider := cfg.Provider
 	providerOpts := huh.NewOptions[string]()
@@ -259,9 +244,6 @@ func setupProvider(cfg *Config, envPath string) error {
 	cfg.Provider = provider
 
 	info := providerInfo[provider]
-	// The stored key is sealed on disk. Prefilling the form would mean
-	// decrypting it back into memory for no benefit, so an empty answer
-	// means "keep what is there".
 	title := fmt.Sprintf("API key (%s)", info.envVar)
 	if loadEnvValue(envPath, info.envVar) != "" {
 		title += " — leave blank to keep the current key"
@@ -290,7 +272,6 @@ func setupProvider(cfg *Config, envPath string) error {
 		}
 	}
 
-	// Base URL (optional for any provider).
 	if provider == "openai" || provider == "openai-compat" || provider == "anthropic" {
 		if err := huh.NewInput().
 			Title("Base URL (empty for default)").
@@ -333,8 +314,6 @@ func setupDatabase(cfg *Config) error {
 	return nil
 }
 
-// --- Helpers ---
-
 func ensureDeepaiHome(dir string) error {
 	if err := EnsureHome(); err != nil {
 		return err
@@ -345,70 +324,6 @@ func ensureDeepaiHome(dir string) error {
 
 func LoadConfig(path string) (Config, error) {
 	return config.LoadConfig(path)
-}
-
-// warnUnknownConfigKeys reports config keys the decoder did not recognize.
-//
-// A mistyped key is silently dropped by yaml.Unmarshal, and a silently dropped
-// key means the setting the user wrote is simply not in effect — with no
-// feedback anywhere. That is not hypothetical: `cotext_window: 1000000`
-// (missing an "n") left the context window at the 192k default, which moved
-// aging's 40% gate and compaction's 75% trigger about 5x earlier than intended
-// and helped drive a read loop through a whole session before anyone noticed.
-//
-// Deliberately a warning, not an error: a config file written by a newer or
-// older deepai must keep loading. Unrecognized keys are ignored exactly as
-// before — the only change is that you hear about it.
-func warnUnknownConfigKeys(path string, data []byte) {
-	for _, key := range unknownConfigKeys(data) {
-		msg := fmt.Sprintf("%s: unknown key %q was ignored — check for a typo", path, key.name)
-		if key.line > 0 {
-			msg = fmt.Sprintf("%s line %d: unknown key %q was ignored — check for a typo",
-				path, key.line, key.name)
-		}
-		fmt.Fprintf(os.Stderr, "  config warning: %s\n", msg)
-		slog.Warn("unknown config key ignored", "path", path, "key", key.name, "line", key.line)
-	}
-}
-
-// configKeyIssue is one unrecognized key: its name and, when yaml reported it,
-// the line it sits on.
-type configKeyIssue struct {
-	name string
-	line int
-}
-
-// unknownFieldRE matches gopkg.in/yaml.v3's KnownFields complaint, e.g.
-// `line 5: field cotext_window not found in type commands.Config`. The line
-// prefix is absent for some documents, hence the optional group.
-var unknownFieldRE = regexp.MustCompile(`(?:line (\d+): )?field (\S+) not found in type`)
-
-// unknownConfigKeys re-decodes data in strict mode purely to collect the keys
-// Config does not declare. Type errors (a string where an int belongs) are
-// skipped: those are the business of the real Unmarshal in LoadConfig, which
-// reports them as errors and whose verdict must not be second-guessed here.
-func unknownConfigKeys(data []byte) []configKeyIssue {
-	var probe Config
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	err := dec.Decode(&probe)
-	if err == nil {
-		return nil
-	}
-	var typeErr *yaml.TypeError
-	if !errors.As(err, &typeErr) {
-		return nil // EOF on an empty file, or a syntax error LoadConfig already surfaced
-	}
-	var out []configKeyIssue
-	for _, e := range typeErr.Errors {
-		m := unknownFieldRE.FindStringSubmatch(e)
-		if m == nil {
-			continue
-		}
-		line, _ := strconv.Atoi(m[1])
-		out = append(out, configKeyIssue{name: m[2], line: line})
-	}
-	return out
 }
 
 func saveConfig(path string, cfg *Config) error {
@@ -462,11 +377,6 @@ func saveEnvValue(path, key, value string) error {
 	return writeEnvAtomic(path, []byte(content))
 }
 
-// writeEnvAtomic replaces path's contents without ever exposing a partial
-// or world-readable file. os.CreateTemp creates at 0600, so the mode is
-// right from creation rather than being widened and then narrowed. The temp
-// file is made in the same directory because rename is only atomic within
-// one filesystem.
 func writeEnvAtomic(path string, content []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -477,8 +387,6 @@ func writeEnvAtomic(path string, content []byte) error {
 		return fmt.Errorf("create temp file: %w", err)
 	}
 	tmp := f.Name()
-	// A no-op once the rename below succeeds; on any earlier failure it
-	// keeps a copy of the credentials from being left behind.
 	defer os.Remove(tmp)
 
 	if _, err := f.Write(content); err != nil {
@@ -495,9 +403,6 @@ func writeEnvAtomic(path string, content []byte) error {
 	return os.Rename(tmp, path)
 }
 
-// sealWarning returns a message when this host cannot bind sealed keys to
-// hardware, and "" when it can. Degrading is a silent loss of protection,
-// so it must be stated rather than assumed.
 func sealWarning() string {
 	info := secret.Fingerprint()
 	switch info.Mode {

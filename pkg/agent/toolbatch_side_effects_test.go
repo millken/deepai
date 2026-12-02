@@ -20,6 +20,7 @@ var toolBatchSideEffects = map[string]string{
 	// tool → side effect applied in toolBatchState (not in the handler)
 	"skill":            "applySkillResult — system-prompt/skill state applied by the agent loop",
 	"todo_write":       "applyTodoResult — todo state applied by the agent loop",
+	"memory_file":      "applyMemoryFileResult — project memory injection rebuilt by the agent loop",
 	"task":             "addSubagentUsage — subagent token usage accounted at the top level only",
 	"invoke_acp_agent": "addSubagentUsage — subagent token usage accounted at the top level only",
 	"edit_file":        "recordEditedFile — review-gate attribution",
@@ -79,7 +80,7 @@ func TestToolBatchSideEffectsExclusionListCoversUsageTools(t *testing.T) {
 	for _, n := range runcode.ExcludedTools {
 		excluded[n] = true
 	}
-	for _, tool := range []string{"task", "invoke_acp_agent", "skill", "todo_write"} {
+	for _, tool := range []string{"task", "invoke_acp_agent", "skill", "todo_write", "memory_file"} {
 		if !excluded[tool] {
 			t.Errorf("%s carries toolBatchState-side effects but is callable inside run_code scripts", tool)
 		}
