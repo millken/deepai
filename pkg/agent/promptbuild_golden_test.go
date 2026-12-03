@@ -213,9 +213,11 @@ func TestBuildSystemPrompt_SkillRoutingGatedOnSkillTool(t *testing.T) {
 		t.Fatalf("shared skillRoutingPrompt must not hardcode plugin-specific phrases:\n%s", sp)
 	}
 
-	// 4. Once a skill is already active in this session, omit Skill routing so follow-ups don't re-trigger it.
+	// 4. Keep Skill routing present when a skill is active so the session can switch
+	// to a different skill later, while instructing not to reload the active one.
 	a.activeSkill.Store("demo")
-	if strings.Contains(a.BuildSystemPrompt(), "Skill routing:") {
-		t.Fatal("skillRoutingPrompt must be omitted while an active skill is already loaded")
+	activeSP := a.BuildSystemPrompt()
+	if !strings.Contains(activeSP, "Skill routing:") || !strings.Contains(activeSP, "not already loaded") {
+		t.Fatalf("skillRoutingPrompt must remain available for mid-session skill switching while guarding against reloads:\n%s", activeSP)
 	}
 }
