@@ -1,11 +1,13 @@
 package skill
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestRegistry_LoadFromDir(t *testing.T) {
@@ -685,5 +687,50 @@ Body.
 	}
 	if !found {
 		t.Fatalf("want a warning about stray-agent's agent binding without context: fork, got %+v", warnings)
+	}
+}
+
+func TestDescriptions_PrioritizesPluginAndProjectOverGlobal(t *testing.T) {
+	globalHome := isolateGlobalSkills(t)
+	projectDir := t.TempDir()
+	pluginRoot := t.TempDir()
+
+	for i := range 120 {
+		name := fmt.Sprintf("aaa-global-%03d", i)
+		createSkillDir(t, filepath.Join(globalHome, ".deepai", "skills", name), name, strings.Repeat("globalfiller ", 18))
+	}
+	// Directory basename ("zig") intentionally differs from Meta.Name ("zig-017").
+	createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", "zig"), "zig-017", "Project Zig skill")
+	createSkillDir(t, filepath.Join(pluginRoot, "skills", "pr-review"), "pr-review", "Plugin PR review skill")
+
+	reg := NewRegistry()
+	reg.LoadAll(projectDir, []string{pluginRoot})
+
+	if got := reg.Get("zig-017"); got == nil || got.Source != "project" {
+		t.Fatalf("zig-017 source = %v, want project", got)
+	}
+	desc := reg.Descriptions()
+	prIdx := strings.Index(desc, "- /pr-review ")
+	zigIdx := strings.Index(desc, "- /zig-017 ")
+	globIdx := strings.Index(desc, "- /aaa-global-000 ")
+	if prIdx < 0 || zigIdx < 0 {
+		t.Fatalf("plugin/project skills must survive global budget pressure; prIdx=%d zigIdx=%d", prIdx, zigIdx)
+	}
+	if !(prIdx < zigIdx && zigIdx < globIdx) {
+		t.Fatalf("want plugin < project < global order, got pr=%d zig=%d global=%d", prIdx, zigIdx, globIdx)
+	}
+}
+
+func TestParseSkill_TruncatesMultiByteUTF8Cleanly(t *testing.T) {
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "zh-skill")
+	// 83 ASCII bytes + 60 Chinese chars (180 bytes) = 263 bytes; byte 250 lands inside a 3-byte rune.
+	createSkillDir(t, skillDir, "zh-skill", strings.Repeat("a", 83)+strings.Repeat("审", 60))
+	sk, err := ParseSkill(skillDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sk.Meta.Description) > maxDescription || !utf8.ValidString(sk.Meta.Description) {
+		t.Fatalf("invalid or overlong UTF-8 description: len=%d valid=%v", len(sk.Meta.Description), utf8.ValidString(sk.Meta.Description))
 	}
 }

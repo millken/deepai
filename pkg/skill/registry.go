@@ -13,7 +13,7 @@ import (
 
 const (
 	skillFile           = "SKILL.md"
-	descriptionKB       = 8000 // fallback char budget for descriptions
+	descriptionKB       = 24 * 1024 // char budget for skill catalog descriptions
 	defaultDescRefresh  = 60 * time.Second
 	defaultNestedExpiry = 5 * time.Minute
 )
@@ -144,33 +144,21 @@ func (r *Registry) loadDirReported(dir string, source string) []SkillWarning {
 		return nil
 	}
 
-	// Collect skill names that exist in this directory
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if _, err := os.ReadDir(dir); err != nil {
 		return []SkillWarning{{Source: source, Dir: dir, Msg: "read dir: " + err.Error()}}
-	}
-	localNames := make(map[string]struct{})
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		skillPath := filepath.Join(dir, entry.Name(), skillFile)
-		if _, err := os.Stat(skillPath); err == nil {
-			localNames[entry.Name()] = struct{}{}
-		}
 	}
 
 	if err := r.LoadFromDir(dir); err != nil {
 		return []SkillWarning{{Source: source, Dir: dir, Msg: err.Error()}}
 	}
 
-	// Tag skills that came from this dir, and lint the fork/agent binding
-	// (M5-1 §2.1) while we already hold the lock and know which skills this
-	// directory just (re)loaded.
+	// Match by parent dir rather than entry.Name() so skills whose SKILL.md
+	// `name:` differs from their directory basename still get Source + lint.
+	cleanDir := filepath.Clean(dir)
 	var warnings []SkillWarning
 	r.mu.Lock()
-	for name := range localNames {
-		if s, ok := r.skills[name]; ok {
+	for _, s := range r.skills {
+		if filepath.Clean(filepath.Dir(s.Dir)) == cleanDir {
 			s.Source = source
 			if msg := lintForkBinding(s.Meta); msg != "" {
 				warnings = append(warnings, SkillWarning{Source: source, Dir: s.Dir, Msg: msg})
@@ -375,6 +363,10 @@ func (r *Registry) describeSkills(include func(*Skill) bool) (string, bool) {
 	}
 
 	sort.Slice(skills, func(i, j int) bool {
+		ri, rj := skillSourceRank(skills[i].Source), skillSourceRank(skills[j].Source)
+		if ri != rj {
+			return ri < rj
+		}
 		return skills[i].Meta.Name < skills[j].Meta.Name
 	})
 
@@ -657,4 +649,17 @@ func (r *Registry) Clone() *Registry {
 		out.skills[name] = &cp
 	}
 	return out
+}
+
+func skillSourceRank(source string) int {
+	switch source {
+	case "plugin":
+		return 0
+	case "project":
+		return 1
+	case "":
+		return 2
+	default:
+		return 3
+	}
 }

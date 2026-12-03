@@ -148,6 +148,9 @@ func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInter
 	if !nonInteractive && toolReg.Get("task") != nil && len(agentCatalog) > 0 {
 		sections = append(sections, renderDelegationPrompt(agentCatalog))
 	}
+	if toolReg.Get("skill") != nil {
+		sections = append(sections, skillRoutingPrompt)
+	}
 	if toolReg.Get("run_code") != nil {
 		sections = append(sections, runCodePrompt)
 	}
@@ -228,6 +231,8 @@ const todoUsagePrompt = "Task planning: before starting a multi-step task (anyth
 	"When every item is finished, call it once more with every item marked done — do not clear the list to signal " +
 	"completion; a cleared list looks identical to a task that was never planned. Skip it for a quick single-step " +
 	"request."
+
+const skillRoutingPrompt = "Skill routing: before calling todo_write, bash, or file tools (including on PR or code reviews such as \"#N 待评审\", \"#N 复审\", or \"review PR\"), check Available skills — when a skill's description matches the request or domain, call the `skill` tool FIRST (passing any target/PR/args in `arguments`) to load its workflow instead of improvising."
 
 const runCodePrompt = "Programmatic tool batching (run_code): when exploring, reviewing, or editing across multiple files or symbols — " +
 	"such as grepping symbols then reading matching line ranges (`start_line`/`end_line`), tracing callers across packages, filtering noisy search results, or applying repetitive edits — " +

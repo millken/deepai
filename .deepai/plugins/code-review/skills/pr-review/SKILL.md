@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Single-pass multi-angle PR side-effect review (triggers on "review PR #N", "#N 待评审", "#N 复审", or /pr-review). Pre-indexes per-file diffs, deleted guards, and 1-hop untouched callers via script, then audits side effects in one unified main-agent pass without spawning subagents.
+description: "Use when reviewing or re-reviewing a PR or branch diff (e.g. 'review PR #N', '#N 待评审', '#N 复审', /pr-review). Pre-indexes diffs, deleted guards, and 1-hop external callers for a single-pass side-effect audit."
 argument-hint: "[pr-number-or-url-or-range] [--rereview|--initial] [focus-notes]"
 ---
 # Single-Pass Multi-Angle PR Side-Effect Review
