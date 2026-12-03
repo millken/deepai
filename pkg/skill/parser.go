@@ -15,7 +15,7 @@ import (
 const (
 	frontmatterOpen  = "---\n"
 	frontmatterClose = "\n---\n"
-	maxDescription   = 250
+	maxDescription   = 512
 	maxNameLength    = 64
 )
 

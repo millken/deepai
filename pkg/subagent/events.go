@@ -31,9 +31,10 @@ type TaskEvent struct {
 	Phase string `json:"phase,omitempty"`
 	// ToolName/ToolArgs/ToolStatus describe the tool this event is about.
 	// ToolStatus is "running", "ok" or "error".
-	ToolName   string `json:"tool_name,omitempty"`
-	ToolArgs   string `json:"tool_args,omitempty"`
-	ToolStatus string `json:"tool_status,omitempty"`
+	ToolName   string   `json:"tool_name,omitempty"`
+	ToolArgs   string   `json:"tool_args,omitempty"`
+	ToolStatus string   `json:"tool_status,omitempty"`
+	Skills     []string `json:"skills,omitempty"`
 	// WoundDownReason is set on a terminal event when the subagent was forced
 	// into a graceful wrap-up rather than finishing on its own terms: the
 	// wall-clock deadline came due ("deadline") or the tool-call budget ran

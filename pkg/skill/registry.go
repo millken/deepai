@@ -1,6 +1,7 @@
 package skill
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -99,6 +100,7 @@ func (r *Registry) maybeRefreshDescriptions() {
 		}
 		if !skill.mtime.Equal(existing.mtime) {
 			skill.Source = existing.Source
+			skill.Plugin = existing.Plugin
 			r.skills[name] = skill
 		}
 	}
@@ -110,7 +112,7 @@ func (r *Registry) maybeRefreshDescriptions() {
 // ---------------------------------------------------------------------------
 
 // LoadAll loads skills from all standard locations.
-// Priority (highest wins): plugin > project > global.
+// Priority (highest wins): project > plugin > global.
 // Non-existent directories are silently skipped; load errors (read/parse) are
 // logged via slog. For access to the warnings (e.g. to surface plugin-skill
 // failures in the UI), use LoadAllReported.
@@ -134,24 +136,34 @@ type SkillWarning struct {
 // (legitimate); ReadDir/LoadFromDir failures are.
 func (r *Registry) LoadAllReported(projectDir string, pluginDirs []string) []SkillWarning {
 	var warnings []SkillWarning
-	// Global: ~/.deepai/skills/
 	if home, err := os.UserHomeDir(); err == nil {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(home, ".deepai", "skills"), sourceGlobal)...)
+		warnings = append(warnings, r.loadDirReported(filepath.Join(home, ".deepai", "skills"), sourceGlobal, "")...)
 	}
-	// Project: <projectDir>/.deepai/skills/
-	if projectDir != "" {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(projectDir, ".deepai", "skills"), sourceProject)...)
-	}
-	// Plugin: <pluginDir>/skills/
 	for _, pDir := range pluginDirs {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(pDir, "skills"), sourcePlugin)...)
+		warnings = append(warnings, r.loadDirReported(filepath.Join(pDir, "skills"), sourcePlugin, readPluginName(pDir))...)
+	}
+	if projectDir != "" {
+		warnings = append(warnings, r.loadDirReported(filepath.Join(projectDir, ".deepai", "skills"), sourceProject, "")...)
 	}
 	return warnings
 }
 
+func readPluginName(pluginRoot string) string {
+	data, err := os.ReadFile(filepath.Join(pluginRoot, ".claude-plugin", "plugin.json"))
+	if err == nil {
+		var m struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(data, &m) == nil && strings.TrimSpace(m.Name) != "" {
+			return strings.TrimSpace(m.Name)
+		}
+	}
+	return filepath.Base(filepath.Clean(pluginRoot))
+}
+
 // loadDirReported loads skills from dir, tagging them with source. Missing dir
 // → nil (legitimate); ReadDir/LoadFromDir failure → a warning describing it.
-func (r *Registry) loadDirReported(dir string, source string) []SkillWarning {
+func (r *Registry) loadDirReported(dir, source, pluginName string) []SkillWarning {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return nil
 	}
@@ -168,6 +180,7 @@ func (r *Registry) loadDirReported(dir string, source string) []SkillWarning {
 	for _, s := range r.skills {
 		if filepath.Clean(filepath.Dir(s.Dir)) == cleanDir {
 			s.Source = source
+			s.Plugin = pluginName
 			if msg := lintForkBinding(s.Meta); msg != "" {
 				warnings = append(warnings, SkillWarning{Source: source, Dir: s.Dir, Msg: msg})
 			}
@@ -282,6 +295,7 @@ func (r *Registry) loadSkill(dir string) error {
 
 	if exists {
 		skill.Source = existing.Source
+		skill.Plugin = existing.Plugin
 	}
 	r.skills[skill.Meta.Name] = skill
 	return nil
@@ -562,16 +576,16 @@ func (r *Registry) ResolveCommand(input string) (string, string, bool) {
 	name := strings.TrimPrefix(parts[0], "/")
 
 	r.mu.RLock()
-	_, ok := r.skills[name]
+	sk, ok := r.skills[name]
 	r.mu.RUnlock()
 
-	if !ok {
+	if !ok || !sk.Meta.IsUserInvocable() {
 		return "", "", false
 	}
 
 	args := ""
 	if len(parts) > 1 {
-		args = parts[1]
+		args = strings.TrimSpace(parts[1])
 	}
 
 	return name, args, true
@@ -661,9 +675,9 @@ func (r *Registry) Clone() *Registry {
 
 func skillSourceRank(source string) int {
 	switch source {
-	case sourcePlugin:
-		return 0
 	case sourceProject:
+		return 0
+	case sourcePlugin:
 		return 1
 	case sourceGlobal:
 		return 2

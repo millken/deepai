@@ -128,6 +128,15 @@ func (e *SubagentExecutor) WithInstructions(s string) *SubagentExecutor {
 	return e
 }
 
+func (e *SubagentExecutor) skillLabel(name string) string {
+	if e != nil && e.skills != nil {
+		if sk := e.skills.Get(name); sk != nil {
+			return sk.UsageLabel()
+		}
+	}
+	return name
+}
+
 // mergeWoundDownReason folds one attempt's WoundDownReason into a task's
 // accumulated stats (M7, M6 review): a later attempt's non-empty reason wins
 // — it describes why the attempt whose output actually landed wound down,
@@ -422,6 +431,27 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 	// retry re-enters runOnce, and the tool/token totals the UI shows are the
 	// task's, not the attempt's.
 	progress := &subagentProgress{agentType: string(agentType)}
+	if emit != nil {
+		var initialSkills []string
+		if profileCfg.Plugin != "" {
+			initialSkills = append(initialSkills, fmt.Sprintf("agent:%s (plugin: %s)", agentType, profileCfg.Plugin))
+		}
+		for _, sName := range profileCfg.Skills {
+			initialSkills = append(initialSkills, e.skillLabel(sName))
+		}
+		if forkName := strings.TrimSpace(task.Config.Skill); forkName != "" {
+			initialSkills = append(initialSkills, e.skillLabel(forkName))
+		}
+		if len(initialSkills) > 0 {
+			emit(subagent.TaskEvent{
+				Type:        "task_running",
+				TaskID:      task.ID,
+				Description: task.Description,
+				AgentType:   string(agentType),
+				Skills:      initialSkills,
+			})
+		}
+	}
 
 	runOnce := func(msgs []models.Message, tokenBudget, toolCallBudget int) (*RunResult, error) {
 		runAgent := New(buildAgentConfig(tokenBudget, toolCallBudget))
@@ -895,6 +925,13 @@ func (p *subagentProgress) event(evt AgentEvent) (subagent.TaskEvent, bool) {
 	if evt.ToolEvent != nil {
 		if evt.Type == AgentEventToolCallEnd {
 			p.toolCalls++
+			if evt.ToolEvent.Name == "skill" && evt.ToolEvent.Error == "" && evt.ToolEvent.Result != nil {
+				if label, _ := evt.ToolEvent.Result.Data["skill_label"].(string); label != "" {
+					out.Skills = []string{label}
+				} else if label, _ := evt.ToolEvent.Result.Data["skill_name"].(string); label != "" {
+					out.Skills = []string{label}
+				}
+			}
 		}
 		out.ToolName = evt.ToolEvent.Name
 		out.ToolArgs = summarizeToolArgs(evt.ToolEvent.ArgumentsText)

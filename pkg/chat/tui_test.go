@@ -666,3 +666,75 @@ func TestRemoteInputMsg_AnswerAsk(t *testing.T) {
 		t.Fatal("remoteInputMsg did not answer the pending ask")
 	}
 }
+
+func TestSkillToolAndSubagentEventsShowUsingSkills(t *testing.T) {
+	m := newTUIModel(BannerInfo{})
+
+	start := m.toolStartLine(agent.AgentEvent{
+		Type: agent.AgentEventToolCallStart,
+		ToolCall: &models.ToolCall{
+			Name:      "skill",
+			Arguments: map[string]any{"name": "pr-review", "arguments": "#3"},
+		},
+	})
+	if !strings.Contains(start, "skill(pr-review)") {
+		t.Fatalf("skill start line should preview skill name, got %q", start)
+	}
+
+	end := m.toolEndLine(agent.AgentEvent{
+		Type: agent.AgentEventToolCallEnd,
+		ToolEvent: &agent.ToolCallEvent{
+			Name:          "skill",
+			ResultPreview: `Skill "pr-review" loaded.`,
+			Result: &models.ToolResult{
+				Status: models.CallStatusCompleted,
+				Data: map[string]any{
+					"skill_name":  "pr-review",
+					"skill_label": "pr-review (plugin: code-review)",
+				},
+			},
+		},
+	})
+	if !strings.Contains(end, "Using skill: pr-review (plugin: code-review)") {
+		t.Fatalf("skill end line missing Using skill notice: %q", end)
+	}
+
+	forkEnd := m.toolEndLine(agent.AgentEvent{
+		Type: agent.AgentEventToolCallEnd,
+		ToolEvent: &agent.ToolCallEvent{
+			Name: "skill",
+			Result: &models.ToolResult{
+				Status: models.CallStatusCompleted,
+				Data: map[string]any{
+					"fork_skill_label": "docx-polish",
+					"fork_agent_type":  "coder",
+				},
+			},
+		},
+	})
+	if !strings.Contains(forkEnd, "Using skill: docx-polish → coder") {
+		t.Fatalf("fork skill end line missing Using skill notice: %q", forkEnd)
+	}
+
+	failedEnd := m.toolEndLine(agent.AgentEvent{
+		Type: agent.AgentEventToolCallEnd,
+		ToolEvent: &agent.ToolCallEvent{
+			Name:  "skill",
+			Error: "not found",
+		},
+	})
+	if strings.Contains(failedEnd, "Using skill:") {
+		t.Fatalf("failed skill call must not emit Using skill: %q", failedEnd)
+	}
+
+	m.handleSubagentEvent(subagent.TaskEvent{Type: "task_started", TaskID: "sub1", AgentType: "code-simplifier", Description: "simplify"})
+	cmd := m.handleSubagentEvent(subagent.TaskEvent{
+		Type:      "task_running",
+		TaskID:    "sub1",
+		AgentType: "code-simplifier",
+		Skills:    []string{"agent:code-simplifier (plugin: code-simplifier)"},
+	})
+	if cmd == nil {
+		t.Fatal("expected commit command when subagent reports Skills")
+	}
+}

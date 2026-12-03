@@ -848,14 +848,12 @@ func TestSessionCarry_CarriedSkillThenSameSkillReloadDoesNotDuplicate(t *testing
 // (and anything the caller appended after it) stays untouched, since the
 // catalog must remain resident for the model to be able to switch skills at
 // all (2026-09 fix; see removeAppliedSkillBody's doc comment).
-func TestApplySkillResult_SwitchingBackAndForthReplacesBody(t *testing.T) {
+func TestApplySkillResult_MultiSkillCoexistenceAndInPlaceReload(t *testing.T) {
 	const catalogMarker = "Available skills (use the matching skill when the user request fits):"
 	const tail = "DEEPAI_MD_TAIL: house style, follow it."
 
-	a := New(AgentConfig{SystemPrompt: "BASE"})
-	// Mirrors the REPL's real construction order: base prompt, then the
-	// skill catalog, then more content appended after it (repl.go's
-	// runTurn: catalog, then the CLI/DEEPAI.md system prompt).
+	session := NewSessionCarry()
+	a := New(AgentConfig{SystemPrompt: "BASE", Session: session})
 	a.AppendSystemPrompt(catalogMarker + "\n- a: does a\n- b: does b")
 	a.AppendSystemPrompt(tail)
 
@@ -867,30 +865,50 @@ func TestApplySkillResult_SwitchingBackAndForthReplacesBody(t *testing.T) {
 		}, nil)
 	}
 
-	// A -> B -> A, all within the same Agent (mirrors three mid-Run "skill"
-	// tool calls in one Run).
+	// Load workflow skill A and language skill B, then reload A identically:
+	// both A and B must coexist without duplicating A or evicting B.
 	loadSkill("a", "SKILL_BODY_A")
 	loadSkill("b", "SKILL_BODY_B")
 	loadSkill("a", "SKILL_BODY_A")
 
 	prompt := a.BuildSystemPrompt()
 	if got := strings.Count(prompt, "SKILL_BODY_A"); got != 1 {
-		t.Fatalf("SKILL_BODY_A appears %d time(s) after A -> B -> A, want exactly 1 (switching back to A "+
-			"must not duplicate its body), got prompt: %q", got, prompt)
+		t.Fatalf("SKILL_BODY_A count = %d, want 1, got prompt: %q", got, prompt)
 	}
-	if got := strings.Count(prompt, "SKILL_BODY_B"); got != 0 {
-		t.Fatalf("SKILL_BODY_B appears %d time(s) after switching away from B back to A, want 0 (B's body "+
-			"must be removed when superseded, not just left behind), got prompt: %q", got, prompt)
+	if got := strings.Count(prompt, "SKILL_BODY_B"); got != 1 {
+		t.Fatalf("SKILL_BODY_B count = %d, want 1 (multi-skill coexistence must keep B when A is also active), got prompt: %q", got, prompt)
 	}
-	if !strings.Contains(prompt, catalogMarker) {
-		t.Fatalf("skill catalog missing after switching skills twice — it must stay resident so the model "+
-			"can keep switching skills for the rest of the session, got: %q", prompt)
+	if strings.Index(prompt, "SKILL_BODY_A") > strings.Index(prompt, "SKILL_BODY_B") {
+		t.Fatalf("expected SKILL_BODY_A before SKILL_BODY_B (load order preserved), got: %q", prompt)
 	}
-	if !strings.Contains(prompt, tail) {
-		t.Fatalf("content the caller appended after the catalog (e.g. DEEPAI.md) was lost, got: %q", prompt)
+	if !strings.Contains(prompt, catalogMarker) || !strings.Contains(prompt, tail) {
+		t.Fatalf("catalog or trailing instructions lost, got: %q", prompt)
 	}
 	if got := a.ActiveSkill(); got != "a" {
-		t.Fatalf("ActiveSkill() = %q, want %q (the last skill loaded)", got, "a")
+		t.Fatalf("ActiveSkill() = %q, want %q", got, "a")
+	}
+
+	// Reloading A with new arguments/body updates A in place while keeping B.
+	loadSkill("a", "SKILL_BODY_A_V2")
+	promptV2 := a.BuildSystemPrompt()
+	if strings.Contains(promptV2, "SKILL_BODY_A\n") || strings.Count(promptV2, "SKILL_BODY_A_V2") != 1 {
+		t.Fatalf("expected SKILL_BODY_A replaced by SKILL_BODY_A_V2, got: %q", promptV2)
+	}
+	if got := strings.Count(promptV2, "SKILL_BODY_B"); got != 1 {
+		t.Fatalf("SKILL_BODY_B count after updating A = %d, want 1, got: %q", got, promptV2)
+	}
+
+	// Carried across a fresh Agent Run: both A_V2 and B remain present.
+	p2 := &multiTurnCaptureProvider{toolTurns: 0}
+	a2 := New(AgentConfig{LLMProvider: p2, Tools: tools.NewRegistry(), SystemPrompt: "BASE", Session: session})
+	a2.AppendSystemPrompt(catalogMarker + "\n- a: does a\n- b: does b")
+	a2.AppendSystemPrompt(tail)
+	if _, err := a2.Run(ctx, "s1", []models.Message{{Role: models.RoleHuman, Content: "next"}}); err != nil {
+		t.Fatalf("Run 2: %v", err)
+	}
+	prompt2 := a2.BuildSystemPrompt()
+	if strings.Count(prompt2, "SKILL_BODY_A_V2") != 1 || strings.Count(prompt2, "SKILL_BODY_B") != 1 {
+		t.Fatalf("Run 2 carried prompt missing coexisting skills, got: %q", prompt2)
 	}
 }
 

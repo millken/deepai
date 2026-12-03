@@ -232,7 +232,7 @@ const todoUsagePrompt = "Task planning: before starting a multi-step task (anyth
 	"completion; a cleared list looks identical to a task that was never planned. Skip it for a quick single-step " +
 	"request."
 
-const skillRoutingPrompt = "Skill routing: when the user's request matches a skill in Available skills that is not already loaded in this system prompt, call the `skill` tool first (passing any target or arguments in `arguments`) to load its workflow instead of improvising with bash or file tools; skip it for follow-ups on the already-loaded skill or when no listed skill applies."
+const skillRoutingPrompt = "Skill routing: before reading, editing, reviewing, or generating files — or running workflows — check Available skills and call the `skill` tool first for EVERY matching skill that is not already loaded in this system prompt (emit parallel `skill` calls when multiple apply, e.g. a workflow skill plus a language or guidelines skill, passing any target in `arguments`). Even when a programming language or file format feels familiar, load its listed skill first so version-specific APIs and tool rules apply instead of improvising; skip reloading any skill already loaded in this system prompt, or when no listed skill applies."
 
 const runCodePrompt = "Programmatic tool batching (run_code): when exploring, reviewing, or editing across multiple files or symbols — " +
 	"such as grepping symbols then reading matching line ranges (`start_line`/`end_line`), tracing callers across packages, filtering noisy search results, or applying repetitive edits — " +

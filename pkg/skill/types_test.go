@@ -134,19 +134,24 @@ Some background info.
 
 func TestParseSkill_DescriptionTruncation(t *testing.T) {
 	dir := t.TempDir()
-	longDesc := "This is a very long description that exceeds 250 characters. " +
-		"123456789012345678901234567890123456789012345678901234567890" +
-		"123456789012345678901234567890123456789012345678901234567890" +
-		"123456789012345678901234567890123456789012345678901234567890"
-	writeSKILL(t, dir, "---\nname: test\ndescription: "+longDesc+"\n---\nBody.\n")
+	bilingualDesc := strings.Repeat("a", 300) + " 排版这个文档、调整行距、套用模板"
+	writeSKILL(t, dir, "---\nname: bilingual\ndescription: "+bilingualDesc+"\n---\nBody.\n")
+	bilingual, err := ParseSkill(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bilingual.Meta.Description != bilingualDesc {
+		t.Fatalf("Description <= 512 bytes was truncated: got %d bytes, want %d", len(bilingual.Meta.Description), len(bilingualDesc))
+	}
 
+	longDesc := strings.Repeat("x", 600)
+	writeSKILL(t, dir, "---\nname: test\ndescription: "+longDesc+"\n---\nBody.\n")
 	skill, err := ParseSkill(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	if len(skill.Meta.Description) > 250 {
-		t.Errorf("Description length = %d, want <= 250", len(skill.Meta.Description))
+	if len(skill.Meta.Description) != 512 {
+		t.Errorf("Description length = %d, want 512", len(skill.Meta.Description))
 	}
 }
 

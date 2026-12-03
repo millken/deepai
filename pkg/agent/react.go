@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -197,6 +198,7 @@ type Agent struct {
 	//     exact-match rather than substring, for the same false-positive
 	//     reason.
 	appliedSkillPrompt string
+	appliedSkills      []appliedSkill
 
 	// User interaction
 	userInteraction tools.UserInteraction
@@ -609,10 +611,15 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 	initialSkill := ""
 	if a.session != nil {
 		initialSkill = a.session.activeSkill
-		if a.session.skillPrompt != "" {
+		if len(a.session.appliedSkills) > 0 {
+			a.appliedSkills = slices.Clone(a.session.appliedSkills)
+		} else if a.session.skillPrompt != "" {
+			a.appliedSkills = []appliedSkill{{name: initialSkill, prompt: a.session.skillPrompt}}
+		}
+		if combined := joinAppliedSkills(a.appliedSkills); combined != "" {
 			a.removeAppliedSkillBody()
-			a.AppendSystemPrompt(a.session.skillPrompt)
-			a.appliedSkillPrompt = a.session.skillPrompt
+			a.AppendSystemPrompt(combined)
+			a.appliedSkillPrompt = combined
 		}
 	}
 	a.activeSkill.Store(initialSkill)

@@ -1283,6 +1283,13 @@ func (m *tuiModel) handleSubagentEvent(evt subagent.TaskEvent) tea.Cmd {
 		if msg := strings.TrimSpace(evt.Message); msg != "" && msg != "task started" {
 			m.setSubagentMessage(evt.TaskID, msg)
 		}
+		if len(evt.Skills) > 0 {
+			label := strings.Join(evt.Skills, ", ")
+			if evt.AgentType != "" {
+				label += " [" + evt.AgentType + "]"
+			}
+			return m.commitWithFlush(m.styles.Highlight.Render("  ✦ Using skill: " + label))
+		}
 		return nil
 
 	// Terminal events resolve the entry in place and commit NOTHING: the whole
@@ -1873,7 +1880,34 @@ func (m *tuiModel) toolEndLine(evt agent.AgentEvent) string {
 			rendered += "\n" + m.styles.Dim.Render("  "+w)
 		}
 	}
+	if te.Name == "skill" {
+		if used := skillUsageFromToolEvent(te); used != "" {
+			rendered += "\n" + m.styles.Highlight.Render("  ✦ Using skill: "+used)
+		}
+	}
 	return rendered
+}
+
+func skillUsageFromToolEvent(te *agent.ToolCallEvent) string {
+	if te == nil || te.Error != "" || te.Result == nil {
+		return ""
+	}
+	if s, _ := te.Result.Data["skill_label"].(string); s != "" {
+		return s
+	}
+	if s, _ := te.Result.Data["skill_name"].(string); s != "" {
+		return s
+	}
+	if s, _ := te.Result.Data["fork_skill_label"].(string); s != "" {
+		if a, _ := te.Result.Data["fork_agent_type"].(string); a != "" {
+			return s + " → " + a
+		}
+		return s
+	}
+	if s, _ := te.Arguments["name"].(string); s != "" {
+		return s
+	}
+	return ""
 }
 
 // nestedToolLine renders one run_code child event (§7.2 Phase 2): indented

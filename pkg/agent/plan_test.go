@@ -15,7 +15,7 @@ import (
 func newTestRegistry() *tools.Registry {
 	r := tools.NewRegistry()
 	for _, name := range []string{"read_file", "glob", "grep",
-		"ask_clarification", "present_file", "bash", "write_file", "edit_file"} {
+		"ask_clarification", "present_file", "skill", "bash", "write_file", "edit_file"} {
 		_ = r.Register(models.Tool{
 			Name: name,
 			Handler: func(ctx context.Context, call models.ToolCall) (models.ToolResult, error) {
@@ -49,9 +49,12 @@ func TestPlanMode_EnterRestrictsTools(t *testing.T) {
 	if a.tools.Get("write_file") != nil {
 		t.Fatal("write_file should not be available in plan mode")
 	}
-	// Read tools should remain.
+	// Read tools and skill lookup should remain.
 	if a.tools.Get("read_file") == nil {
 		t.Fatal("read_file should be available in plan mode")
+	}
+	if a.tools.Get("skill") == nil {
+		t.Fatal("skill should be available in plan mode")
 	}
 	// Plan-mode-only tools must be available.
 	if a.tools.Get("exit_plan_mode") == nil {

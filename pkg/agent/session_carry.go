@@ -2,6 +2,7 @@ package agent
 
 import (
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,8 +45,9 @@ type SessionCarry struct {
 	// life of the session, so the model can always see every skill's
 	// description and switch at any time; only the single active body is
 	// ever replaced.
-	activeSkill string
-	skillPrompt string
+	activeSkill   string
+	skillPrompt   string
+	appliedSkills []appliedSkill
 
 	// todos carries the M5 todo_write task list across Runs, exactly like
 	// activeSkill/skillPrompt above: without this, a plan written in turn N
@@ -112,6 +114,70 @@ type SessionCarry struct {
 	// window. It is the one field written from a background goroutine, and
 	// it guards itself. /clear and /new replace the carry, which drops it.
 	summary *sessionSummary
+}
+
+type appliedSkill struct {
+	name   string
+	prompt string
+}
+
+func upsertAppliedSkill(list []appliedSkill, name, prompt string) ([]appliedSkill, bool) {
+	if prompt == "" {
+		return list, false
+	}
+	for i := range list {
+		if list[i].name == name {
+			if list[i].prompt == prompt {
+				return list, false
+			}
+			next := slices.Clone(list)
+			next[i].prompt = prompt
+			return next, true
+		}
+	}
+	next := make([]appliedSkill, len(list)+1)
+	copy(next, list)
+	next[len(list)] = appliedSkill{name: name, prompt: prompt}
+	return next, true
+}
+
+func joinAppliedSkills(list []appliedSkill) string {
+	if len(list) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(list))
+	for _, s := range list {
+		if p := strings.TrimSpace(s.prompt); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// ApplySkill records a loaded skill on the carried session so subsequent turns include its body alongside any previously loaded skills.
+func (s *SessionCarry) ApplySkill(name, prompt string) {
+	if s == nil {
+		return
+	}
+	if p := strings.TrimSpace(prompt); p != "" {
+		s.appliedSkills, _ = upsertAppliedSkill(s.appliedSkills, name, p)
+		s.skillPrompt = joinAppliedSkills(s.appliedSkills)
+	}
+	if name != "" {
+		s.activeSkill = name
+	}
+}
+
+// ActiveSkills returns the names of skills currently applied in load order.
+func (s *SessionCarry) ActiveSkills() []string {
+	if s == nil || len(s.appliedSkills) == 0 {
+		return nil
+	}
+	out := make([]string, len(s.appliedSkills))
+	for i, sk := range s.appliedSkills {
+		out[i] = sk.name
+	}
+	return out
 }
 
 // NewSessionCarry returns a zero-value SessionCarry, ready to be passed as

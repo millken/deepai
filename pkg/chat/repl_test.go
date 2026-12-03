@@ -958,3 +958,121 @@ func TestMainAgentMaxTokens_MatchesResolver(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleSlashCommand_SkillPreloadAndHelp(t *testing.T) {
+	dir := t.TempDir()
+	writeSkill := func(sub, content string) {
+		d := filepath.Join(dir, sub)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill("zig", "---\nname: zig\ndescription: Zig 0.17 patterns\n---\n\nZIG_SKILL_BODY\n")
+	writeSkill("golang", "---\nname: golang\ndescription: Go 1.26 patterns\n---\n\nGO_SKILL_BODY\n")
+	writeSkill("bg", "---\nname: bg\ndescription: Hidden\nuser-invocable: false\n---\n\nHIDDEN_BODY\n")
+
+	skillReg := skill.NewRegistry()
+	if err := skillReg.LoadFromDir(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	ui := &mockUI{}
+	r := &ChatRepl{
+		cfg:   ReplConfig{SkillRegistry: skillReg},
+		ui:    ui,
+		carry: agent.NewSessionCarry(),
+	}
+
+	r.handleSlashCommand(context.Background(), SlashCommand{Name: "help"})
+	help := ui.lastInfo()
+	if !strings.Contains(help, "/zig") || !strings.Contains(help, "/golang") || strings.Contains(help, "/bg") {
+		t.Fatalf("unexpected /help skills section:\n%s", help)
+	}
+
+	r.handleSlashCommand(context.Background(), SlashCommand{Name: "zig"})
+	if !strings.Contains(ui.lastInfo(), "Using skill: zig") {
+		t.Fatalf("expected Using skill notice for /zig, got %q", ui.lastInfo())
+	}
+	r.handleSlashCommand(context.Background(), SlashCommand{Name: "golang"})
+	if !strings.Contains(ui.lastInfo(), "Using skill: golang") {
+		t.Fatalf("expected Using skill notice for /golang, got %q", ui.lastInfo())
+	}
+
+	r.handleSlashCommand(context.Background(), SlashCommand{Name: "status"})
+	if !strings.Contains(ui.lastInfo(), "Active skills: zig, golang") {
+		t.Fatalf("expected active skills in /status, got:\n%s", ui.lastInfo())
+	}
+
+	r.handleSlashCommand(context.Background(), SlashCommand{Name: "bg"})
+	if !strings.Contains(ui.infoMsgs[len(ui.infoMsgs)-2], "Unknown command: /bg") {
+		t.Fatalf("expected /bg to be rejected as unknown command, got %v", ui.infoMsgs)
+	}
+}
+
+type noopTurnProvider struct{}
+
+func (p *noopTurnProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+	return llm.ChatResponse{Message: models.Message{Role: models.RoleAI, Content: "ok"}}, nil
+}
+
+func (p *noopTurnProvider) Stream(context.Context, llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	ch := make(chan llm.StreamChunk, 1)
+	ch <- llm.StreamChunk{Message: &models.Message{Role: models.RoleAI, Content: "done"}, Done: true, Stop: "stop"}
+	close(ch)
+	return ch, nil
+}
+
+func TestRunTurn_ShowsUsingSkillsForCarriedAndPluginCommands(t *testing.T) {
+	r, ui := newSessionCarryTestRepl(t, &noopTurnProvider{})
+	r.setLockedSession(r.sess.ID)
+
+	pluginRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(pluginRoot, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginRoot, ".claude-plugin", "plugin.json"), []byte(`{"name":"code-review"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prSkillDir := filepath.Join(pluginRoot, "skills", "pr-review")
+	if err := os.MkdirAll(prSkillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prSkillDir, "SKILL.md"), []byte("---\nname: pr-review\ndescription: Review PRs\n---\n\nPR_REVIEW_BODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	skillReg := skill.NewRegistry()
+	skillReg.LoadAllReported("", []string{pluginRoot})
+	r.cfg.SkillRegistry = skillReg
+	r.cfg.Commands = map[string]Command{
+		"code-review:pr": {Name: "code-review:pr", Body: "Review $ARGUMENTS", Source: "plugin"},
+	}
+
+	r.carry.ApplySkill("pr-review", "PR_REVIEW_BODY")
+	if err := r.runTurn(context.Background(), "check #3", nil, false); err != nil {
+		t.Fatalf("runTurn: %v", err)
+	}
+	joined := strings.Join(ui.infoMsgs, "\n")
+	if !strings.Contains(joined, "Using skill: pr-review (plugin: code-review)") {
+		t.Fatalf("expected carried plugin skill notice in turn, got:\n%s", joined)
+	}
+
+	r.clearSession()
+	ui.infoMsgs = nil
+	if err := r.runTurn(context.Background(), "plain turn", nil, false); err != nil {
+		t.Fatalf("runTurn after clear: %v", err)
+	}
+	if strings.Contains(strings.Join(ui.infoMsgs, "\n"), "Using skill:") {
+		t.Fatalf("expected no Using skill after /clear, got:\n%s", strings.Join(ui.infoMsgs, "\n"))
+	}
+
+	ui.infoMsgs = nil
+	r.handleFileCommand(context.Background(), SlashCommand{Name: "code-review:pr", Args: "3"}, r.cfg.Commands["code-review:pr"])
+	if !strings.Contains(strings.Join(ui.infoMsgs, "\n"), "Using skill: /code-review:pr (plugin: code-review)") {
+		t.Fatalf("expected plugin command notice, got:\n%s", strings.Join(ui.infoMsgs, "\n"))
+	}
+}
