@@ -1,15 +1,56 @@
 #!/usr/bin/env bash
-# macOS Bash 3.2+ compatible; noglob prevents focus notes like pkg/* from expanding.
+# macOS Bash 3.2+ & BSD awk compatible; noglob prevents focus notes like pkg/* or [2] from expanding.
 set -fuo pipefail
 
 RAW_ARGS="${SKILL_ARGS:-$*}"
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+cd "$REPO_ROOT"
 
 PR_TARGET=""
+IS_EXPLICIT_PR=0
+AUDIT_TARGET=""
+FORCE_AUDIT=0
 FORCE_REREVIEW=0
 FORCE_INITIAL=0
+FINAL_GATE=0
+ROUND_HINT=""
 ALLOW_POST=0
+FIRST_POS_SEEN=0
 FOCUS_NOTES=""
 LEGACY_MODE_FLAG=""
+
+case "$RAW_ARGS" in
+  *--audit*|*审计*|*生产环境*|*模块审查*|*审查模块*) FORCE_AUDIT=1 ;;
+esac
+
+handle_free_token() {
+  local t="$1" cand=""
+  if [ "$t" = "." ] || [ "$t" = "./" ] || [ "$t" = "$REPO_ROOT" ] || [ "$t" = "${REPO_ROOT}/" ]; then
+    cand="."
+  else
+    cand="${t#"$REPO_ROOT"/}"
+    cand="${cand#./}"
+    cand="${cand%/}"
+    if [ -n "$cand" ] && [ ! -e "$cand" ]; then
+      cand=$(printf '%s' "$cand" | sed -E 's/^(请|帮我)?(只读)?(代码|模块)?(审查|审计|评审)//')
+      cand="${cand#"$REPO_ROOT"/}"
+      cand="${cand#./}"
+      cand="${cand%/}"
+      [ -z "$cand" ] && return 0
+    fi
+  fi
+
+  if [ -z "$PR_TARGET" ] && [ -z "$AUDIT_TARGET" ] && [ -n "$cand" ] && [ -e "$cand" ] && { [ "$FIRST_POS_SEEN" -eq 0 ] || [ "$FORCE_AUDIT" -eq 1 ]; }; then
+    AUDIT_TARGET="$cand"
+    FIRST_POS_SEEN=1
+  elif [ "$FIRST_POS_SEEN" -eq 0 ] && [ -z "$PR_TARGET" ] && [ -z "$AUDIT_TARGET" ] && git rev-parse --verify "${t}^{commit}" >/dev/null 2>&1; then
+    PR_TARGET="$t"
+    FIRST_POS_SEEN=1
+  else
+    FIRST_POS_SEEN=1
+    FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$t"
+  fi
+}
 
 TOKENS=()
 if [ -n "$RAW_ARGS" ]; then
@@ -21,10 +62,19 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
     --fast|--deep)
       LEGACY_MODE_FLAG="${LEGACY_MODE_FLAG:+$LEGACY_MODE_FLAG, }$tok"
       ;;
-    --rereview|rereview|re-review|复审|再审) FORCE_REREVIEW=1 ;;
-    --initial|initial|初审) FORCE_INITIAL=1 ;;
+    --audit|audit|审计|模块审查|审查模块) FORCE_AUDIT=1 ;;
     --comment|--post) ALLOW_POST=1 ;;
-    https://github.com/*/pull/*|*..*)
+    https://github.com/*/pull/*)
+      FIRST_POS_SEEN=1
+      if [ -z "$PR_TARGET" ]; then
+        PR_TARGET="$tok"
+        IS_EXPLICIT_PR=1
+      else
+        FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$tok"
+      fi
+      ;;
+    *..*)
+      FIRST_POS_SEEN=1
       if [ -z "$PR_TARGET" ]; then
         PR_TARGET="$tok"
       else
@@ -32,28 +82,62 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
       fi
       ;;
     \#*[0-9]*|[0-9]*)
-      cleaned=$(printf '%s' "$tok" | sed -E 's/^#?([0-9]+)(待评审|评审|复审|再审|终审)?$/\1/')
+      cleaned=$(printf '%s' "$tok" | sed -E 's/^#?([0-9]+)((待)?(审查|评审|初审|复审|再审|终审)(\[[0-9]+\]|[0-9]+)?)?$/\1/')
       if printf '%s' "$cleaned" | grep -Eq '^[0-9]+$'; then
+        FIRST_POS_SEEN=1
         if [ -z "$PR_TARGET" ]; then
           PR_TARGET="$cleaned"
+          if [ "$tok" != "$cleaned" ] || ! git rev-parse --verify "${cleaned}^{commit}" >/dev/null 2>&1; then
+            IS_EXPLICIT_PR=1
+          fi
         fi
         case "$tok" in
-          *复审*|*再审*) FORCE_REREVIEW=1 ;;
+          *终审*) FORCE_REREVIEW=1; FINAL_GATE=1 ;;
+          *复审*|*再审*)
+            FORCE_REREVIEW=1
+            r_num=$(printf '%s' "$tok" | sed -E 's/^.*(复审|再审)\[?([0-9]+)\]?$/\2/')
+            printf '%s' "$r_num" | grep -Eq '^[0-9]+$' && ROUND_HINT="$r_num"
+            ;;
+          *初审*) FORCE_INITIAL=1 ;;
         esac
+      else
+        handle_free_token "$tok"
+      fi
+      ;;
+    --final|final|终审|待终审)
+      FORCE_REREVIEW=1
+      FINAL_GATE=1
+      ;;
+    --rereview|rereview|re-review|*复审*|*再审*)
+      if printf '%s' "$tok" | grep -Eq '^(--rereview|rereview|re-review|(待)?(复审|再审)(\[[0-9]+\]|[0-9]+)?)$'; then
+        FORCE_REREVIEW=1
+        r_num=$(printf '%s' "$tok" | sed -E 's/^.*(复审|再审)\[?([0-9]+)\]?$/\2/')
+        printf '%s' "$r_num" | grep -Eq '^[0-9]+$' && ROUND_HINT="$r_num"
+      else
+        handle_free_token "$tok"
+      fi
+      ;;
+    \[[0-9]*\])
+      r_num="${tok#\[}"
+      r_num="${r_num%\]}"
+      if [ "$FORCE_REREVIEW" -eq 1 ] && [ -n "$r_num" ]; then
+        ROUND_HINT="$r_num"
       else
         FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$tok"
       fi
       ;;
-    待评审|评审|review) ;;
+    --initial|initial|初审|待初审) FORCE_INITIAL=1 ;;
+    待审查|待评审|评审|审查|review) ;;
     *)
-      FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$tok"
+      handle_free_token "$tok"
       ;;
   esac
 done
 
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+TMP_ROOT="${TMPDIR:-/tmp}"
+TMP_ROOT="${TMP_ROOT%/}"
 REPO_KEY=$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1}')
-BASE_TMP="${TMPDIR:-/tmp}/deepai-code-review/repo-${REPO_KEY}"
+BASE_TMP="${TMP_ROOT}/deepai-code-review/repo-${REPO_KEY}"
 mkdir -p "$BASE_TMP"
 
 SOURCE_MODE="gh"
@@ -68,49 +152,83 @@ HEAD_SHA=""
 PR_URL=""
 PR_TITLE=""
 
+if [ -z "$PR_TARGET" ] && { [ "$FORCE_AUDIT" -eq 1 ] || { [ -n "$AUDIT_TARGET" ] && [ "$FORCE_INITIAL" -eq 0 ] && [ "$FORCE_REREVIEW" -eq 0 ]; }; }; then
+  SOURCE_MODE="audit"
+  [ -z "$AUDIT_TARGET" ] && AUDIT_TARGET="."
+fi
+
 META_RAW="${BASE_TMP}/probe_pr_raw.$$"
-trap 'rm -f "$META_RAW"' EXIT
+META_ERR="${BASE_TMP}/probe_pr_err.$$"
+trap 'rm -f "$META_RAW" "$META_ERR"' EXIT
 
 # Single gh pr view call emits TSV metadata on line 1 and summary markdown from line 2.
 GH_JQ='([.number, .state, .isDraft, .baseRefName, .baseRefOid, .headRefName, .headRefOid, .url, (.title | gsub("[\t\r\n]"; " "))] | @tsv) + "\n# PR #\(.number): \(.title)\n- URL: \(.url)\n- Author: \(.author.login // "unknown")\n- State: \(.state) (draft=\(.isDraft))\n- Branches: \(.headRefName) -> \(.baseRefName)\n\n## Description\n\(.body // "(empty)")\n\n## Recent PR Comments\n" + (if (.comments | length) == 0 then "(none)\n" else (.comments[-8:] | map("- **@\(.author.login // "user")** (\(.createdAt)): \(.body | gsub("\r"; ""))") | join("\n\n")) end) + "\n\n## Recent Reviews\n" + (if (.reviews | length) == 0 then "(none)\n" else (.reviews[-8:] | map("- **@\(.author.login // "user")** [\(.state)]: \(.body // "" | gsub("\r"; ""))") | join("\n\n")) end)'
 
-if command -v gh >/dev/null 2>&1 && ! printf '%s' "$PR_TARGET" | grep -Eq '\.\.'; then
-  if [ -n "$PR_TARGET" ]; then
-    gh pr view "$PR_TARGET" \
+if [ "$SOURCE_MODE" = "gh" ]; then
+  if command -v gh >/dev/null 2>&1 && ! printf '%s' "$PR_TARGET" | grep -Eq '\.\.'; then
+    gh pr view ${PR_TARGET:+"$PR_TARGET"} \
       --json number,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url,title,author,body,comments,reviews \
-      --jq "$GH_JQ" > "$META_RAW" 2>/dev/null || SOURCE_MODE="git"
+      --jq "$GH_JQ" > "$META_RAW" 2>"$META_ERR" || SOURCE_MODE="git"
   else
-    gh pr view \
-      --json number,state,isDraft,baseRefName,baseRefOid,headRefName,headRefOid,url,title,author,body,comments,reviews \
-      --jq "$GH_JQ" > "$META_RAW" 2>/dev/null || SOURCE_MODE="git"
+    SOURCE_MODE="git"
   fi
-else
-  SOURCE_MODE="git"
+fi
+
+if [ "$SOURCE_MODE" = "git" ] && [ "$IS_EXPLICIT_PR" -eq 1 ]; then
+  echo "REVIEW_STATUS: PR_NOT_FOUND"
+  echo "TARGET: #${PR_TARGET#\#}"
+  [ -n "$ROUND_HINT" ] && echo "ROUND_HINT: ${ROUND_HINT}"
+  if [ -s "$META_ERR" ]; then
+    echo "ERROR: $(tr '\n' ' ' < "$META_ERR" | sed -E 's/[[:space:]]+/ /g')"
+  else
+    echo "ERROR: Unable to load PR '${PR_TARGET}' via gh CLI (check PR number or gh auth status)."
+  fi
+  exit 0
 fi
 
 reset_dossier() {
   local dir="$1"
   mkdir -p "$dir"
-  rm -rf \
-    "$dir/patches" \
-    "$dir/manifest_raw.tsv" \
-    "$dir/manifest.tsv" \
-    "$dir/deleted_guards.md" \
-    "$dir/skipped_generated.md" \
-    "$dir/changed_paths.txt" \
-    "$dir/changed_symbols_raw.tsv" \
-    "$dir/changed_symbols.txt" \
-    "$dir/blast_radius.md" \
-    "$dir/briefing_head.txt" \
-    "$dir/stats.tsv" \
-    "$dir/incremental.patch" \
-    "$dir/checks.txt" \
-    "$dir/full.patch" \
-    "$dir/diff.err"
+  find "$dir" -mindepth 1 -maxdepth 1 ! -name last_head_sha ! -name last_review.md -exec rm -rf {} +
   mkdir -p "$dir/patches"
 }
 
-if [ "$SOURCE_MODE" = "gh" ] && [ -s "$META_RAW" ]; then
+if [ "$SOURCE_MODE" = "audit" ]; then
+  GREP_WORKTREE=1
+  HEAD_REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
+  HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
+  SLUG=$(printf '%s' "audit-${AUDIT_TARGET}-${HEAD_REF}" | tr '/: .' '____')
+  OUT_DIR="${BASE_TMP}/${SLUG}"
+  reset_dossier "$OUT_DIR"
+
+  PR_NUM="audit:${AUDIT_TARGET}"
+  PR_TITLE="Module production audit (${AUDIT_TARGET} @ ${HEAD_REF})"
+  EMPTY_TREE=$(git hash-object -t tree /dev/null)
+  ISSUE_QUERY="${AUDIT_TARGET##*/}"
+  [ "$ISSUE_QUERY" = "." ] && ISSUE_QUERY=""
+
+  {
+    echo "# Module Audit: ${AUDIT_TARGET}"
+    echo "- Head: ${HEAD_REF} (${HEAD_SHA})"
+    echo ""
+    echo "## Build & Manifest Files"
+    git ls-files -- "$AUDIT_TARGET" 2>/dev/null | grep -E '(^|/)(build\.zig(\.zon)?|go\.mod|Cargo\.toml|package\.json|Makefile)$' | head -n 15 || true
+    echo ""
+    echo "## Recent Commits"
+    git log --oneline -n 10 -- "$AUDIT_TARGET" 2>/dev/null || true
+  } > "$OUT_DIR/meta_summary.md"
+
+  git diff --no-ext-diff -U0 "$EMPTY_TREE" -- "$AUDIT_TARGET" > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" &
+  PID_DIFF=$!
+  if command -v gh >/dev/null 2>&1; then
+    gh issue list --state all --limit 25 ${ISSUE_QUERY:+--search "$ISSUE_QUERY"} > "$OUT_DIR/checks.txt" 2>&1 &
+    PID_CHECKS=$!
+    wait "$PID_CHECKS" || true
+  else
+    echo "(gh unavailable: skip remote issue check)" > "$OUT_DIR/checks.txt"
+  fi
+  wait "$PID_DIFF" || true
+elif [ "$SOURCE_MODE" = "gh" ] && [ -s "$META_RAW" ]; then
   IFS=$'\t' read -r PR_NUM PR_STATE IS_DRAFT BASE_REF BASE_SHA HEAD_REF HEAD_SHA PR_URL PR_TITLE < "$META_RAW"
   OUT_DIR="${BASE_TMP}/pr-${PR_NUM}"
   reset_dossier "$OUT_DIR"
@@ -125,50 +243,58 @@ if [ "$SOURCE_MODE" = "gh" ] && [ -s "$META_RAW" ]; then
   wait "$PID_DIFF" || true
   wait "$PID_CHECKS" || true
 
-  if [ -n "$HEAD_SHA" ] && ! git -C "$REPO_ROOT" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-    git -C "$REPO_ROOT" fetch --quiet origin "pull/${PR_NUM}/head" 2>/dev/null || true
+  if [ -n "$HEAD_SHA" ] && ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+    git fetch --quiet origin "pull/${PR_NUM}/head" 2>/dev/null || true
   fi
 else
   SOURCE_MODE="git"
-  RANGE="$PR_TARGET"
-  if [ -z "$RANGE" ]; then
-    DEFAULT_BASE=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/@@' || true)
-    if [ -z "$DEFAULT_BASE" ]; then
-      for cand in origin/main origin/master main master; do
-        if git rev-parse --verify "$cand" >/dev/null 2>&1; then
-          DEFAULT_BASE="$cand"
-          break
-        fi
-      done
-    fi
-    if [ -n "$DEFAULT_BASE" ]; then
-      MERGE_BASE=$(git merge-base "$DEFAULT_BASE" HEAD 2>/dev/null || echo "$DEFAULT_BASE")
-      RANGE="${MERGE_BASE}..HEAD"
-      BASE_REF="$DEFAULT_BASE"
-      BASE_SHA="$MERGE_BASE"
-    else
-      RANGE="HEAD"
-      BASE_REF="HEAD"
-    fi
-  fi
-
-  case "$RANGE" in
+  TARGET_REF="${PR_TARGET:-HEAD}"
+  case "$TARGET_REF" in
     *..*)
+      RANGE="$TARGET_REF"
       RHS="${RANGE##*..}"
       [ -z "$RHS" ] && RHS="HEAD"
-      if [ "$RHS" = "HEAD" ]; then
-        HEAD_REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
-      else
-        HEAD_REF="$RHS"
-      fi
-      HEAD_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || echo "")
+      RHS_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || echo "")
       ;;
     *)
-      GREP_WORKTREE=1
-      HEAD_REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
-      HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
+      RHS="$TARGET_REF"
+      RHS_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || echo "")
+      if [ -z "$RHS_SHA" ]; then
+        echo "REVIEW_STATUS: INVALID_TARGET"
+        echo "TARGET: ${TARGET_REF}"
+        echo "ERROR: Unknown git revision or path '${TARGET_REF}'."
+        exit 0
+      fi
+      DEFAULT_BASE=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/@@' || true)
+      if [ -z "$DEFAULT_BASE" ]; then
+        for cand in origin/main origin/master main master; do
+          if git rev-parse --verify "$cand" >/dev/null 2>&1; then
+            DEFAULT_BASE="$cand"
+            break
+          fi
+        done
+      fi
+      MERGE_BASE=$([ -n "$DEFAULT_BASE" ] && git merge-base "$DEFAULT_BASE" "$RHS" 2>/dev/null || echo "")
+      if [ -n "$MERGE_BASE" ] && [ "$MERGE_BASE" != "$RHS_SHA" ]; then
+        RANGE="${MERGE_BASE}..${RHS}"
+        BASE_REF="$DEFAULT_BASE"
+        BASE_SHA="$MERGE_BASE"
+      elif [ "$RHS" = "HEAD" ]; then
+        RANGE="HEAD"
+        BASE_REF="HEAD"
+        GREP_WORKTREE=1
+      else
+        RANGE="${RHS}~1..${RHS}"
+        BASE_REF="${RHS}~1"
+      fi
       ;;
   esac
+  if [ "$RHS" = "HEAD" ]; then
+    HEAD_REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
+  else
+    HEAD_REF="$RHS"
+  fi
+  HEAD_SHA="$RHS_SHA"
 
   SLUG=$(printf '%s' "${RANGE}-${HEAD_REF}" | tr '/: .' '____')
   OUT_DIR="${BASE_TMP}/local-${SLUG}"
@@ -185,11 +311,7 @@ else
   } > "$OUT_DIR/meta_summary.md"
 
   # --no-ext-diff bypasses user-configured external diff drivers so awk parses standard unified diffs.
-  if [ "$RANGE" = "HEAD" ]; then
-    git diff --no-ext-diff -U5 HEAD > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" || true
-  else
-    git diff --no-ext-diff -U5 "$RANGE" > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" || true
-  fi
+  git diff --no-ext-diff -U5 "$RANGE" > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" || true
   echo "(local git mode: gh pr checks skipped)" > "$OUT_DIR/checks.txt"
 fi
 
@@ -200,7 +322,7 @@ if [ ! -s "$OUT_DIR/full.patch" ]; then
   if [ -s "$OUT_DIR/diff.err" ]; then
     echo "ERROR: $(cat "$OUT_DIR/diff.err")"
   else
-    echo "NOTE: Diff is empty; nothing to review."
+    echo "NOTE: Diff or tracked target scope is empty; nothing to review."
   fi
   exit 0
 fi
@@ -210,20 +332,23 @@ PREV_SHA=""
 HAS_INCREMENTAL=0
 INCR_LINES=0
 INCR_FILES=0
-if [ -f "$OUT_DIR/last_head_sha" ] && [ "$FORCE_INITIAL" -eq 0 ]; then
-  PREV_SHA=$(tr -d '[:space:]' < "$OUT_DIR/last_head_sha")
-fi
-if [ "$FORCE_REREVIEW" -eq 1 ]; then
-  REVIEW_KIND="REREVIEW"
-elif [ -n "$PREV_SHA" ] && [ -n "$HEAD_SHA" ] && [ "$PREV_SHA" != "$HEAD_SHA" ]; then
-  REVIEW_KIND="REREVIEW"
-fi
+if [ "$SOURCE_MODE" = "audit" ]; then
+  REVIEW_KIND="AUDIT"
+else
+  if [ -f "$OUT_DIR/last_head_sha" ] && [ "$FORCE_INITIAL" -eq 0 ]; then
+    PREV_SHA=$(tr -d '[:space:]' < "$OUT_DIR/last_head_sha")
+  fi
+  if [ "$FORCE_REREVIEW" -eq 1 ]; then
+    REVIEW_KIND="REREVIEW"
+  elif [ -n "$PREV_SHA" ] && [ -n "$HEAD_SHA" ] && [ "$PREV_SHA" != "$HEAD_SHA" ]; then
+    REVIEW_KIND="REREVIEW"
+  fi
 
-if [ "$REVIEW_KIND" = "REREVIEW" ] && [ -n "$PREV_SHA" ] && [ -n "$HEAD_SHA" ] && [ "$PREV_SHA" != "$HEAD_SHA" ]; then
-  if git -C "$REPO_ROOT" cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null && git -C "$REPO_ROOT" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-    if git -C "$REPO_ROOT" diff --no-ext-diff -U5 "$PREV_SHA" "$HEAD_SHA" > "$OUT_DIR/incremental.patch" 2>/dev/null && [ -s "$OUT_DIR/incremental.patch" ]; then
-      HAS_INCREMENTAL=1
-      IFS=$'\t' read -r INCR_FILES INCR_LINES <<EOF
+  if [ "$REVIEW_KIND" = "REREVIEW" ] && [ -n "$PREV_SHA" ] && [ -n "$HEAD_SHA" ] && [ "$PREV_SHA" != "$HEAD_SHA" ]; then
+    if git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+      if git diff --no-ext-diff -U5 "$PREV_SHA" "$HEAD_SHA" > "$OUT_DIR/incremental.patch" 2>/dev/null && [ -s "$OUT_DIR/incremental.patch" ]; then
+        HAS_INCREMENTAL=1
+        IFS=$'\t' read -r INCR_FILES INCR_LINES <<EOF
 $(awk '
 /^diff --git / { files++; in_hunk = 0; next }
 /^@@ / { in_hunk = 1; next }
@@ -231,6 +356,7 @@ in_hunk && (substr($0, 1, 1) == "+" || substr($0, 1, 1) == "-") { lines++ }
 END { printf "%d\t%d\n", files + 0, lines + 0 }
 ' "$OUT_DIR/incremental.patch")
 EOF
+      fi
     fi
   fi
 fi
@@ -244,23 +370,33 @@ elif [ "$GREP_WORKTREE" -eq 0 ] && [ -n "$LOCAL_DIRTY" ]; then
   WORKSPACE_DRIFT="LOCAL_DIRTY (working tree has uncommitted edits)"
 fi
 
-awk -v outdir="$OUT_DIR" '
-function is_generated(p) {
-  if (p ~ /(^|\/)(go\.sum|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|composer\.lock|Gemfile\.lock)$/) return 1
-  if (p ~ /(\.pb\.go|\.gen\.go|\.min\.js|\.min\.css|\.snap)$/) return 1
-  if (p ~ /^(vendor|dist|node_modules)\//) return 1
+awk -v outdir="$OUT_DIR" -v mode="$SOURCE_MODE" '
+function basename(p,   b) {
+  b = p
+  sub(/^.*\//, "", b)
+  return b
+}
+function is_generated(p,   b) {
+  b = basename(p)
+  if (b ~ /^(go\.sum|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|composer\.lock|Gemfile\.lock)$/) return 1
+  if (b ~ /(\.pb\.go|\.gen\.go|\.min\.js|\.min\.css|\.snap)$/) return 1
+  if (p ~ /^(vendor|dist|node_modules|\.zig-cache|zig-out)\//) return 1
   return 0
 }
-function is_test(p) {
-  return (p ~ /(_test\.go|\.test\.[jt]sx?|\.spec\.[jt]sx?|^test\/|\/tests?\/)/)
+function is_test(p,   b) {
+  b = basename(p)
+  if (b ~ /(_test\.(go|zig)$|^test_.*\.zig$|\.test\.[jt]sx?$|\.spec\.[jt]sx?$)/) return 1
+  if (p ~ /(^tests?\/|\/tests?\/)/) return 1
+  return 0
 }
-function is_non_code(p) {
-  return (p ~ /\.(md|markdown|txt|rst|json|yaml|yml|toml|ini|csv|svg|html|css|xml)$/)
+function is_non_code(p,   b) {
+  b = basename(p)
+  return (b ~ /\.(md|markdown|txt|rst|json|yaml|yml|toml|ini|csv|svg|html|css|xml|png|jpg|jpeg|gif|webp|ico|pdf|woff2?|ttf|otf|eot|wasm|bin|zip|tar|gz|zst)$/)
 }
 function record_sym(s, is_ctx) {
   if (length(s) < 4) return
   if (s !~ /^[A-Za-z_][A-Za-z0-9_]*$/) return
-  if (s ~ /^(main|init|New|Run|Close|Error|String|ServeHTTP|Read|Write|Get|Set|List|Load|Save|Parse|Reset|Start|Stop|Wait|Done|Clone|Lock|Unlock|RLock|RUnlock|MarshalJSON|UnmarshalJSON|Test.*|Benchmark.*)$/) return
+  if (s ~ /^(main|init|deinit|format|build|open|close|read|write|flush|next|free|lock|unlock|New|Run|Close|Error|String|ServeHTTP|Read|Write|Get|Set|List|Load|Save|Parse|Reset|Start|Stop|Wait|Done|Clone|Lock|Unlock|RLock|RUnlock|MarshalJSON|UnmarshalJSON|Test.*|Benchmark.*)$/) return
   if (is_ctx) {
     if (ctx_sym_n >= 4 || (s in file_seen_ctx)) return
     file_seen_ctx[s] = 1
@@ -280,16 +416,16 @@ function extract_decl_sym(line, is_ctx,   rest) {
     sub(/^func[[:space:]]*\([^)]*\)[[:space:]]*/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
     record_sym(rest, is_ctx)
-  } else if (rest ~ /^(func|fn|def)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]|\(|\[)/) {
-    sub(/^(func|fn|def)[[:space:]]+/, "", rest)
+  } else if (rest ~ /^((pub|export)[[:space:]]+)?(inline[[:space:]]+)?(func|fn|def)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]|\(|\[|<)/) {
+    sub(/^((pub|export)[[:space:]]+)?(inline[[:space:]]+)?(func|fn|def)[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
     record_sym(rest, is_ctx)
-  } else if (rest ~ /^pub[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]|\(|\[)/) {
-    sub(/^pub[[:space:]]+fn[[:space:]]+/, "", rest)
+  } else if (rest ~ /^(pub[[:space:]]+)?const[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*((packed|extern)[[:space:]]+)?(struct|enum|union|error)([[:space:]]|\(|[{]|$)/) {
+    sub(/^(pub[[:space:]]+)?const[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
     record_sym(rest, is_ctx)
-  } else if (rest ~ /^(type|class|interface|struct)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
-    sub(/^(type|class|interface|struct)[[:space:]]+/, "", rest)
+  } else if (rest ~ /^(pub[[:space:]]+)?(type|class|interface|struct|enum)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
+    sub(/^(pub[[:space:]]+)?(type|class|interface|struct|enum)[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
     record_sym(rest, is_ctx)
   } else if (rest ~ /^export[[:space:]]+(async[[:space:]]+)?(function|class|interface|type)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
@@ -298,10 +434,10 @@ function extract_decl_sym(line, is_ctx,   rest) {
     record_sym(rest, is_ctx)
   }
 }
-function flush_file(   safe, patchfile, score, si) {
+function flush_file(   safe, patchfile, score, sz_bonus, si) {
   if (cur_path == "") return
   print cur_path >> (outdir "/changed_paths.txt")
-  if (is_generated(cur_path)) {
+  if (is_generated(cur_path) || (mode == "audit" && add_cnt == 0 && del_cnt == 0)) {
     skipped_count++
     printf "- `%s` (+%d/-%d)\n", cur_path, add_cnt, del_cnt >> (outdir "/skipped_generated.md")
     return
@@ -310,21 +446,26 @@ function flush_file(   safe, patchfile, score, si) {
   total_add += add_cnt
   total_del += del_cnt
 
-  idx++
-  safe = cur_path
-  gsub(/[^A-Za-z0-9._-]/, "_", safe)
-  if (length(safe) > 90) safe = substr(safe, length(safe) - 89)
-  patchfile = sprintf("%s/patches/%03d-%s.patch", outdir, idx, safe)
-  printf "%s", buf > patchfile
-  close(patchfile)
+  if (mode == "audit") {
+    patchfile = cur_path
+  } else {
+    idx++
+    safe = cur_path
+    gsub(/[^A-Za-z0-9._-]/, "_", safe)
+    if (length(safe) > 90) safe = substr(safe, length(safe) - 89)
+    patchfile = sprintf("%s/patches/%03d-%s.patch", outdir, idx, safe)
+    printf "%s", buf > patchfile
+    close(patchfile)
+  }
 
   score = 0
   if (!is_test(cur_path) && !is_non_code(cur_path)) score += 10
   if (guard_hits > 0) score += 30 + (guard_hits * 5)
   if (conc_hits > 0) score += 20
   if (sec_hits > 0) score += 20
-  chg = add_cnt + del_cnt
-  score += int(chg / 12)
+  sz_bonus = int((add_cnt + del_cnt) / 16)
+  if (sz_bonus > 25) sz_bonus = 25
+  score += sz_bonus
   if (score > 99) score = 99
 
   for (si = 1; si <= decl_sym_n; si++) {
@@ -354,7 +495,7 @@ BEGIN {
   line = $0
   sub(/^diff --git a\/.* b\//, "", line)
   cur_path = line
-  buf = $0 "\n"
+  buf = (mode == "audit") ? "" : ($0 "\n")
   in_hunk = 0
   add_cnt = 0
   del_cnt = 0
@@ -370,7 +511,7 @@ BEGIN {
 }
 {
   if (cur_path == "") next
-  buf = buf $0 "\n"
+  if (mode != "audit") buf = buf $0 "\n"
   if ($0 ~ /^@@ /) {
     hunk = $0
     in_hunk = 1
@@ -387,14 +528,14 @@ BEGIN {
     add_cnt++
     if (!is_non_code(cur_path)) {
       if (!is_test(cur_path)) extract_decl_sym($0, 0)
-      if ($0 ~ /(go[[:space:]]+[A-Za-z_]|chan[[:space:]]|Mutex|RWMutex|atomic\.|WaitGroup|errgroup|context\.With|select[[:space:]]*\{)/) conc_hits++
-      if ($0 ~ /(exec\.Command|os\.Remove|filepath\.Join|http\.|sql\.|unsafe\.|tls\.|jwt|token|secret|password|chmod)/) sec_hits++
+      if ($0 ~ /(go[[:space:]]+[A-Za-z_]|chan[[:space:]]|Mutex|RWMutex|RwLock|Condition|Semaphore|atomic\.|@atomic|@cmpxchg|WaitGroup|errgroup|Thread\.|Io\.Group|io\.(async|concurrent)|context\.With|select[[:space:]]*[{])/) conc_hits++
+      if ($0 ~ /(exec\.Command|os\.Remove|filepath\.Join|http\.|sql\.|unsafe\.|tls\.|jwt|token|secret|password|chmod|@(ptrCast|alignCast|intCast|truncate|bitCast|intFromPtr|ptrFromInt)|allowzero|extern[[:space:]]|cImport|posix\.|mmap)/) sec_hits++
     }
   } else if (ch == "-") {
     del_cnt++
     if (!is_test(cur_path) && !is_non_code(cur_path)) {
       extract_decl_sym($0, 0)
-      if ($0 ~ /(Lock\(|Unlock\(|RLock\(|RUnlock\(|defer[[:space:]]|if[[:space:]]+err[[:space:]]*!=[[:space:]]*nil|==[[:space:]]*nil|!=[[:space:]]*nil|Close\(|Cancel\(|Rollback\(|ctx\.Err\(|ctx\.Done\(|atomic\.)/) {
+      if ($0 ~ /(Lock\(|Unlock\(|RLock\(|RUnlock\(|\.lock\(|\.unlock\(|defer[[:space:]]|errdefer([[:space:]]|[{])|if[[:space:]]+err[[:space:]]*!=[[:space:]]*nil|[!=]=[[:space:]]*(nil|null)|orelse[[:space:]]|catch[[:space:]]|Close\(|Cancel\(|Rollback\(|\.close\(|\.deinit\(|\.free\(|\.release\(|ctx\.(Err|Done)\(|atomic\.|@atomic)/) {
         guard_hits++
         total_guards++
         if (total_guards <= 40) {
@@ -410,7 +551,18 @@ END {
 }
 ' "$OUT_DIR/full.patch"
 
-IFS=$'\t' read -r ACTIVE_FILES TOTAL_ADD TOTAL_DEL SKIPPED_FILES TOTAL_GUARDS < "$OUT_DIR/stats.tsv"
+ACTIVE_FILES=0
+TOTAL_ADD=0
+TOTAL_DEL=0
+SKIPPED_FILES=0
+TOTAL_GUARDS=0
+if [ -s "$OUT_DIR/stats.tsv" ]; then
+  IFS=$'\t' read -r ACTIVE_FILES TOTAL_ADD TOTAL_DEL SKIPPED_FILES TOTAL_GUARDS < "$OUT_DIR/stats.tsv"
+else
+  echo "REVIEW_STATUS: SCRIPT_ERROR"
+  echo "ERROR: Failed to parse diff statistics in ${OUT_DIR}/full.patch"
+  exit 1
+fi
 
 if [ -f "$OUT_DIR/manifest_raw.tsv" ]; then
   sort -t$'\t' -k1,1nr "$OUT_DIR/manifest_raw.tsv" > "$OUT_DIR/manifest.tsv"
@@ -433,7 +585,7 @@ if [ -s "$OUT_DIR/changed_symbols.txt" ] && [ -s "$OUT_DIR/changed_paths.txt" ];
   TREE_PREFIX=""
   if [ "$GREP_WORKTREE" -eq 1 ]; then
     CAN_GREP=1
-  elif [ -n "$HEAD_SHA" ] && git -C "$REPO_ROOT" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+  elif [ -n "$HEAD_SHA" ] && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
     CAN_GREP=1
     TREE_PREFIX="${HEAD_SHA}:"
   else
@@ -442,9 +594,9 @@ if [ -s "$OUT_DIR/changed_symbols.txt" ] && [ -s "$OUT_DIR/changed_paths.txt" ];
   if [ "$CAN_GREP" -eq 1 ]; then
     {
       if [ -n "$TREE_PREFIX" ]; then
-        git -C "$REPO_ROOT" grep -n -I -w -E "$SYM_RE" "$HEAD_SHA" -- 2>/dev/null || true
+        git grep -n -I -w -E "$SYM_RE" "$HEAD_SHA" -- 2>/dev/null || true
       else
-        git -C "$REPO_ROOT" grep -n -I -w -E "$SYM_RE" -- 2>/dev/null || true
+        git grep -n -I -w -E "$SYM_RE" -- 2>/dev/null || true
       fi
     } | awk -v cpaths="$OUT_DIR/changed_paths.txt" -v pfx="$TREE_PREFIX" '
     BEGIN {
@@ -460,7 +612,10 @@ if [ -s "$OUT_DIR/changed_symbols.txt" ] && [ -s "$OUT_DIR/changed_paths.txt" ];
       if (sep1 == 0) next
       f = substr(line, 1, sep1 - 1)
       if (f in changed) next
-      if (f ~ /(^vendor\/|^node_modules\/|^dist\/|_test\.go$|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|\.(md|markdown|txt|rst|json|yaml|yml|toml|ini|csv|svg|html|css|xml)$)/) next
+      fb = f
+      sub(/^.*\//, "", fb)
+      if (fb ~ /^test_.*\.zig$/) next
+      if (f ~ /(^vendor\/|^node_modules\/|^dist\/|^\.zig-cache\/|^zig-out\/|^tests?\/|\/tests?\/|_test\.(go|zig)$|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|\.(md|markdown|txt|rst|json|yaml|yml|toml|ini|csv|svg|html|css|xml)$)/) next
       rest = substr(line, sep1 + 1)
       sep2 = index(rest, ":")
       if (sep2 == 0) next
@@ -480,15 +635,21 @@ if [ -s "$OUT_DIR/changed_symbols.txt" ] && [ -s "$OUT_DIR/changed_paths.txt" ];
 fi
 
 {
-  echo "=== PR REVIEW BRIEFING ==="
+  if [ "$SOURCE_MODE" = "audit" ]; then
+    echo "=== MODULE AUDIT BRIEFING ==="
+  else
+    echo "=== PR REVIEW BRIEFING ==="
+  fi
   echo "SOURCE_MODE: ${SOURCE_MODE}"
   echo "PR_TARGET: ${PR_NUM}"
   echo "PR_TITLE: ${PR_TITLE}"
   [ -n "$PR_URL" ] && echo "PR_URL: ${PR_URL}"
   echo "PR_STATE: ${PR_STATE} (draft=${IS_DRAFT})"
   echo "ROUND: ${REVIEW_KIND}${PREV_SHA:+ (prev_sha=${PREV_SHA:0:8})}"
+  [ -n "$ROUND_HINT" ] && echo "ROUND_HINT: ${ROUND_HINT}"
+  [ "$FINAL_GATE" -eq 1 ] && echo "FINAL_GATE: 1"
   echo "HEAD_SHA: ${HEAD_SHA}"
-  echo "BASE_REF: ${BASE_REF} (${BASE_SHA:0:8})"
+  [ -n "$BASE_REF" ] && echo "BASE_REF: ${BASE_REF} (${BASE_SHA:0:8})"
   echo "WORKSPACE_DRIFT: ${WORKSPACE_DRIFT}"
   echo "ACTIVE_CHANGES: ${ACTIVE_FILES} files (+${TOTAL_ADD} / -${TOTAL_DEL}, skipped_generated=${SKIPPED_FILES})"
   echo "DELETED_GUARD_LINES: ${TOTAL_GUARDS}"
@@ -504,11 +665,15 @@ fi
   [ "$HAS_INCREMENTAL" -eq 1 ] && echo "INCREMENTAL_PATCH_FILE: ${OUT_DIR}/incremental.patch (${INCR_FILES} files, ${INCR_LINES} changed lines)"
 
   echo ""
-  echo "--- CI CHECKS SNAPSHOT ---"
+  if [ "$SOURCE_MODE" = "audit" ]; then
+    echo "--- EXISTING ISSUES SNAPSHOT (DEDUP CHECK) ---"
+  else
+    echo "--- CI CHECKS SNAPSHOT ---"
+  fi
   head -n 20 "$OUT_DIR/checks.txt" 2>/dev/null || true
 
   echo ""
-  echo "--- RISK-RANKED CHANGED FILES (score | path | +/- | patch_file) ---"
+  echo "--- RISK-RANKED CHANGED FILES (score | path | +/- | target_file) ---"
   head -n 25 "$OUT_DIR/manifest.tsv" 2>/dev/null || true
   TOTAL_MANIFEST=$(wc -l < "$OUT_DIR/manifest.tsv" | tr -d ' ')
   if [ "${TOTAL_MANIFEST:-0}" -gt 25 ]; then
@@ -539,7 +704,10 @@ if [ "$INLINE_BUDGET" -lt 0 ]; then
 fi
 
 INLINE_BYTES=0
-if [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ]; then
+if [ "$SOURCE_MODE" = "audit" ]; then
+  echo ""
+  echo "INLINE_PATCH: AUDIT_MODE (${ACTIVE_FILES} active files, ${TOTAL_ADD} lines; batch-read top risk-ranked source paths in manifest.tsv)"
+elif [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ] && [ "$FINAL_GATE" -eq 0 ]; then
   INLINE_BYTES=$(wc -c < "$OUT_DIR/incremental.patch" | tr -d ' ')
   if [ "${INLINE_BYTES:-0}" -eq 0 ]; then
     echo ""
