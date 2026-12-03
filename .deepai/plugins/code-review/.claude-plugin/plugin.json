@@ -1,5 +1,5 @@
 {
   "name": "code-review",
-  "version": "1.0.0",
-  "description": "Bounded multi-angle adversarial PR code review with confidence-based false-positive filtering"
+  "version": "2.0.0",
+  "description": "Single-pass multi-angle PR side-effect review with pre-indexed caller blast radius"
 }
