@@ -1,5 +1,5 @@
 ---
-name: zig-017
+name: zig
 description: Use when writing, reviewing, refactoring, debugging, or porting Zig code, build.zig, or C interop. Corrects stale pre-0.15/0.16/0.17 training-data patterns (std.process.Init, std.Io, buffered Writer.flush, unmanaged ArrayList, SafeAllocator, @splat, @backingInt, SoA @typeInfo, pure build.zig) for Zig 0.17.x and enforces a fmt/build/test verification loop.
 metadata:
   category: programming-language
