@@ -148,7 +148,7 @@ func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInter
 	if !nonInteractive && toolReg.Get("task") != nil && len(agentCatalog) > 0 {
 		sections = append(sections, renderDelegationPrompt(agentCatalog))
 	}
-	if !nonInteractive && toolReg.Get("skill") != nil && strings.Contains(base, "\n- /") {
+	if !nonInteractive && toolReg.Get("skill") != nil && hasSkillCatalogEntries(base) {
 		sections = append(sections, skillRoutingPrompt)
 	}
 	if toolReg.Get("run_code") != nil {

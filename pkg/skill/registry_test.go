@@ -703,7 +703,7 @@ func TestDescriptions_PrioritizesPluginAndProjectOverGlobal(t *testing.T) {
 	// Directory basename ("zig") intentionally differs from Meta.Name ("zig-017").
 	createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", "zig"), "zig-017", "Project Zig skill")
 	createSkillDir(t, filepath.Join(pluginRoot, "skills", "pr-review"), "pr-review", "Plugin PR review skill")
-	createSkillDir(t, filepath.Join(untaggedDir, "000-untagged"), "000-untagged", "Untagged overlay skill")
+	createSkillDir(t, filepath.Join(untaggedDir, "000-untagged"), "000-untagged", strings.Repeat("untaggedfill ", 14))
 
 	reg := NewRegistry()
 	reg.LoadAll(projectDir, []string{pluginRoot})
@@ -724,7 +724,7 @@ func TestDescriptions_PrioritizesPluginAndProjectOverGlobal(t *testing.T) {
 	if !(prIdx < zigIdx && zigIdx < globIdx) {
 		t.Fatalf("want plugin < project < global order, got pr=%d zig=%d global=%d", prIdx, zigIdx, globIdx)
 	}
-	// Untagged skills rank behind global skills, so 40 global skills exceeding 8000B push untagged out rather than global.
+	// Untagged skills rank behind global skills, so 40 global skills exceeding 8000B push equal-sized untagged out.
 	if strings.Contains(desc, "- /000-untagged ") {
 		t.Fatalf("untagged skill must rank behind global skills under budget pressure")
 	}
@@ -740,6 +740,28 @@ func TestDescriptions_PrioritizesPluginAndProjectOverGlobal(t *testing.T) {
 	smallDesc := smallReg.Descriptions()
 	if strings.Index(smallDesc, "- /zzz-global ") >= strings.Index(smallDesc, "- /000-untagged ") {
 		t.Fatalf("want global before untagged, got:\n%s", smallDesc)
+	}
+}
+
+func TestDescriptions_ContinuesPastOversizedEntry(t *testing.T) {
+	globalHome := isolateGlobalSkills(t)
+	projectDir := t.TempDir()
+
+	// Fill nearly all of the 8000-byte budget with project skills so the next long entry
+	// overflows remaining budget, while a short global entry still fits.
+	for i := range 27 {
+		name := fmt.Sprintf("proj-%02d", i)
+		createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", name), name, strings.Repeat("x", 220))
+	}
+	createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", "proj-99-long"), "proj-99-long", strings.Repeat("y", 240))
+	createSkillDir(t, filepath.Join(globalHome, ".deepai", "skills", "s"), "s", "ok")
+
+	reg := NewRegistry()
+	reg.LoadAll(projectDir, nil)
+	desc := reg.Descriptions()
+
+	if !strings.Contains(desc, "- /s ") {
+		t.Fatalf("short skill after an oversized entry should still fit in remaining budget (len=%d)", len(desc))
 	}
 }
 

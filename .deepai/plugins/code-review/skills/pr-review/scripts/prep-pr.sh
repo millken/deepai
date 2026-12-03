@@ -156,13 +156,21 @@ else
     *...*)
       RHS="${RANGE##*...}"
       [ -z "$RHS" ] && RHS="HEAD"
-      HEAD_REF="$RHS"
+      if [ "$RHS" = "HEAD" ]; then
+        HEAD_REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
+      else
+        HEAD_REF="$RHS"
+      fi
       HEAD_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || git rev-parse HEAD 2>/dev/null || echo "")
       ;;
     *..*)
       RHS="${RANGE##*..}"
       [ -z "$RHS" ] && RHS="HEAD"
-      HEAD_REF="$RHS"
+      if [ "$RHS" = "HEAD" ]; then
+        HEAD_REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
+      else
+        HEAD_REF="$RHS"
+      fi
       HEAD_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || git rev-parse HEAD 2>/dev/null || echo "")
       ;;
     *)

@@ -159,15 +159,28 @@ func TestBuildSystemPrompt_SkillRoutingGatedOnSkillTool(t *testing.T) {
 	_ = reg.Register(models.Tool{Name: "task", Handler: goldenNoopHandler})
 	_ = reg.Register(models.Tool{Name: "skill", Handler: goldenNoopHandler})
 
-	// 1. Skill tool present, but no skill catalog entries in base prompt -> omitted.
+	// 1. Skill tool present, but no skill catalog (including docs containing "- /api/v1") -> omitted.
 	noCatalog := New(AgentConfig{
 		LLMProvider:  &captureProvider{},
 		Tools:        reg,
 		Model:        "m",
 		AgentCatalog: []AgentInfo{{Type: "coder", Description: "writes code"}},
 	})
+	noCatalog.AppendSystemPrompt("Project endpoints:\n- /api/v1\n- /usr/local")
 	if strings.Contains(noCatalog.BuildSystemPrompt(), "Skill routing:") {
-		t.Fatal("skillRoutingPrompt must not appear without catalog entries")
+		t.Fatal("skillRoutingPrompt must not match markdown lists like '- /api/v1' outside the skill catalog")
+	}
+
+	// 1b. Empty skill catalog header with no entries -> omitted.
+	emptyCatalog := New(AgentConfig{
+		LLMProvider:  &captureProvider{},
+		Tools:        reg,
+		Model:        "m",
+		AgentCatalog: []AgentInfo{{Type: "coder", Description: "writes code"}},
+	})
+	emptyCatalog.AppendSystemPrompt("Available skills (use the matching skill when the user request fits):\n")
+	if strings.Contains(emptyCatalog.BuildSystemPrompt(), "Skill routing:") {
+		t.Fatal("skillRoutingPrompt must not appear for an empty skill catalog header")
 	}
 
 	// 2. Non-interactive subagent -> omitted even when catalog entries are present.

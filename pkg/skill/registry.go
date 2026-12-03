@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// CatalogHeader is the heading line emitted at the top of the rendered skill catalog.
+const CatalogHeader = "Available skills (use the matching skill when the user request fits):"
+
 const (
 	skillFile           = "SKILL.md"
 	descriptionKB       = 8000 // byte budget for skill catalog descriptions
@@ -345,7 +348,7 @@ func (r *Registry) describeSkills(include func(*Skill) bool) (string, bool) {
 	defer r.mu.RUnlock()
 
 	var buf strings.Builder
-	buf.WriteString("Available skills (use the matching skill when the user request fits):\n")
+	buf.WriteString(CatalogHeader + "\n")
 
 	var skills []*Skill
 	for _, s := range r.skills {
@@ -391,7 +394,7 @@ func (r *Registry) describeSkills(include func(*Skill) bool) (string, bool) {
 			line = fmt.Sprintf("- /%s (%s): %s\n", s.Meta.Name, s.Dir, desc)
 		}
 		if total+len(line) > descriptionKB {
-			break
+			continue
 		}
 		buf.WriteString(line)
 		total += len(line)
