@@ -30,9 +30,9 @@ SKILL_ARGS='$ARGUMENTS' bash "${SKILL_DIR}/scripts/prep-pr.sh"
 Gather everything needed to judge side effects in **one batched turn** (`run_code` `Promise.all` over `tools.read_file`, or parallel `read_file` calls in one assistant message):
 
 1. **PR Intent & History**: Read `SUMMARY_FILE` (plus `PRIOR_REVIEW_FILE` and `INCREMENTAL_PATCH_FILE` when `ROUND: REREVIEW`).
-2. **Changed Code**: If `--- INLINE PATCH ---` is already present in Step 1's output, do NOT re-read those patches. If `INLINE_PATCH: OMITTED` appears, batch-read the `.patch` files from `manifest.tsv` (for large PRs `> 15` files, read the **top 12–15 risk-ranked `.patch` files** and note unscanned low-risk peripheral files in the report).
-3. **Untouched Seam Context**: For the riskiest external call sites listed under `1-HOP EXTERNAL CALLERS IN UNTOUCHED FILES` (or any host/caller constraint referenced by the diff), read narrow `±25` line windows (`start_line`/`end_line`) in the **same** batch.
-   - If `WORKSPACE_DRIFT` starts with `YES` and you must verify untouched lines at exact PR Head, use one read-only `git show <HEAD_SHA>:<path>` check so local branch differences never cause false positives.
+2. **Changed Code**: Only skip reading `.patch` files when **both** `--- INLINE PATCH ---` and `--- END INLINE PATCH ---` appear intact in Step 1's output. If `INLINE_PATCH: OMITTED` appears (or `--- END INLINE PATCH ---` is absent due to output truncation/offload), batch-read the `.patch` files from `manifest.tsv` (for large PRs `> 15` files, read the **top 12–15 risk-ranked `.patch` files** and note unscanned low-risk peripheral files in the report).
+3. **Untouched Seam Context**: For the riskiest external call sites listed under `1-HOP EXTERNAL CALLERS AT PR HEAD` (or any host/caller constraint referenced by the diff), read narrow `±25` line windows (`start_line`/`end_line`) in the **same** batch.
+   - Line numbers in `1-HOP EXTERNAL CALLERS AT PR HEAD` come from `<HEAD_SHA>`. Whenever `WORKSPACE_DRIFT` starts with `YES` or `LOCAL_DIRTY`, inspect untouched files at `<HEAD_SHA>` (`git show <HEAD_SHA>:<path>`) rather than trusting the local checkout.
 
 ---
 

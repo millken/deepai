@@ -158,16 +158,45 @@ func TestBuildSystemPrompt_SkillRoutingGatedOnSkillTool(t *testing.T) {
 	_ = reg.Register(models.Tool{Name: "todo_write", Handler: goldenNoopHandler})
 	_ = reg.Register(models.Tool{Name: "task", Handler: goldenNoopHandler})
 	_ = reg.Register(models.Tool{Name: "skill", Handler: goldenNoopHandler})
+
+	// 1. Skill tool present, but no skill catalog entries in base prompt -> omitted.
+	noCatalog := New(AgentConfig{
+		LLMProvider:  &captureProvider{},
+		Tools:        reg,
+		Model:        "m",
+		AgentCatalog: []AgentInfo{{Type: "coder", Description: "writes code"}},
+	})
+	if strings.Contains(noCatalog.BuildSystemPrompt(), "Skill routing:") {
+		t.Fatal("skillRoutingPrompt must not appear without catalog entries")
+	}
+
+	// 2. Non-interactive subagent -> omitted even when catalog entries are present.
+	sub := New(AgentConfig{
+		LLMProvider:    &captureProvider{},
+		Tools:          reg,
+		Model:          "m",
+		NonInteractive: true,
+	})
+	sub.AppendSystemPrompt("Available skills (use the matching skill when the user request fits):\n- /demo (/dir): Demo skill")
+	if strings.Contains(sub.BuildSystemPrompt(), "Skill routing:") {
+		t.Fatal("skillRoutingPrompt must not appear in non-interactive subagents")
+	}
+
+	// 3. Interactive session with skill tool + non-empty skill catalog -> present after delegation, domain-neutral.
 	a := New(AgentConfig{
 		LLMProvider:  &captureProvider{},
 		Tools:        reg,
 		Model:        "m",
 		AgentCatalog: []AgentInfo{{Type: "coder", Description: "writes code"}},
 	})
+	a.AppendSystemPrompt("Available skills (use the matching skill when the user request fits):\n- /demo (/dir): Demo skill")
 	sp := a.BuildSystemPrompt()
 	delegIdx := strings.Index(sp, "review directly yourself")
 	skillIdx := strings.Index(sp, "Skill routing:")
 	if delegIdx < 0 || skillIdx < 0 || skillIdx <= delegIdx {
 		t.Fatalf("want Skill routing section after delegation section, got delegIdx=%d skillIdx=%d", delegIdx, skillIdx)
+	}
+	if strings.Contains(sp, "待评审") || strings.Contains(sp, "review PR") {
+		t.Fatalf("shared skillRoutingPrompt must not hardcode plugin-specific phrases:\n%s", sp)
 	}
 }

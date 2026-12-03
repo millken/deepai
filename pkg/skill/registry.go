@@ -13,7 +13,7 @@ import (
 
 const (
 	skillFile           = "SKILL.md"
-	descriptionKB       = 24 * 1024 // char budget for skill catalog descriptions
+	descriptionKB       = 8000 // byte budget for skill catalog descriptions
 	defaultDescRefresh  = 60 * time.Second
 	defaultNestedExpiry = 5 * time.Minute
 )
@@ -142,10 +142,6 @@ func (r *Registry) LoadAllReported(projectDir string, pluginDirs []string) []Ski
 func (r *Registry) loadDirReported(dir string, source string) []SkillWarning {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		return nil
-	}
-
-	if _, err := os.ReadDir(dir); err != nil {
-		return []SkillWarning{{Source: source, Dir: dir, Msg: "read dir: " + err.Error()}}
 	}
 
 	if err := r.LoadFromDir(dir); err != nil {
@@ -657,7 +653,7 @@ func skillSourceRank(source string) int {
 		return 0
 	case "project":
 		return 1
-	case "":
+	case "global":
 		return 2
 	default:
 		return 3
