@@ -20,7 +20,7 @@ FOCUS_NOTES=""
 LEGACY_MODE_FLAG=""
 
 case "$RAW_ARGS" in
-  *--audit*|*审计*|*生产环境*|*模块审查*|*审查模块*) FORCE_AUDIT=1 ;;
+  *--audit*|*审计*|*生产环境*|*模块审查*|*审查模块*|*审查*) FORCE_AUDIT=1 ;;
 esac
 
 handle_free_token() {
@@ -43,7 +43,7 @@ handle_free_token() {
   if [ -z "$PR_TARGET" ] && [ -z "$AUDIT_TARGET" ] && [ -n "$cand" ] && [ -e "$cand" ] && { [ "$FIRST_POS_SEEN" -eq 0 ] || [ "$FORCE_AUDIT" -eq 1 ]; }; then
     AUDIT_TARGET="$cand"
     FIRST_POS_SEEN=1
-  elif [ "$FIRST_POS_SEEN" -eq 0 ] && [ -z "$PR_TARGET" ] && [ -z "$AUDIT_TARGET" ] && git rev-parse --verify "${t}^{commit}" >/dev/null 2>&1; then
+  elif [ "$FIRST_POS_SEEN" -eq 0 ] && [ "$FORCE_AUDIT" -eq 0 ] && [ -z "$PR_TARGET" ] && [ -z "$AUDIT_TARGET" ] && git rev-parse --verify "${t}^{commit}" >/dev/null 2>&1; then
     PR_TARGET="$t"
     FIRST_POS_SEEN=1
   else
@@ -154,7 +154,12 @@ PR_TITLE=""
 
 if [ -z "$PR_TARGET" ] && { [ "$FORCE_AUDIT" -eq 1 ] || { [ -n "$AUDIT_TARGET" ] && [ "$FORCE_INITIAL" -eq 0 ] && [ "$FORCE_REREVIEW" -eq 0 ]; }; }; then
   SOURCE_MODE="audit"
-  [ -z "$AUDIT_TARGET" ] && AUDIT_TARGET="."
+  if [ -z "$AUDIT_TARGET" ]; then
+    echo "REVIEW_STATUS: AUDIT_TARGET_REQUIRED"
+    echo "TARGET: --audit"
+    echo "ERROR: No module path resolved from '${RAW_ARGS}'. Pass an existing path, e.g. '审查 pkg/skill' or '--audit pkg/skill'."
+    exit 0
+  fi
 fi
 
 META_RAW="${BASE_TMP}/probe_pr_raw.$$"
