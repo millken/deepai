@@ -744,24 +744,44 @@ func TestDescriptions_PrioritizesPluginAndProjectOverGlobal(t *testing.T) {
 }
 
 func TestDescriptions_ContinuesPastOversizedEntry(t *testing.T) {
-	globalHome := isolateGlobalSkills(t)
-	projectDir := t.TempDir()
-
-	// Fill nearly all of the 8000-byte budget with project skills so the next long entry
-	// overflows remaining budget, while a short global entry still fits.
-	for i := range 27 {
-		name := fmt.Sprintf("proj-%02d", i)
-		createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", name), name, strings.Repeat("x", 220))
-	}
-	createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", "proj-99-long"), "proj-99-long", strings.Repeat("y", 240))
-	createSkillDir(t, filepath.Join(globalHome, ".deepai", "skills", "s"), "s", "ok")
-
+	// Use Dir: "" entries so line lengths are deterministic across macOS/Linux CI
+	// and never depend on t.TempDir() path length.
 	reg := NewRegistry()
-	reg.LoadAll(projectDir, nil)
-	desc := reg.Descriptions()
+	reg.skills = make(map[string]*Skill)
+	// 32 entries * (len("- /proj-00: ") + 230 + len("\n")) = 32 * 243 = 7776 bytes (224 bytes left).
+	for i := range 32 {
+		name := fmt.Sprintf("proj-%02d", i)
+		reg.skills[name] = &Skill{
+			Source: sourceProject,
+			Meta:   Frontmatter{Name: name, Description: strings.Repeat("x", 230)},
+		}
+	}
+	// Oversized entry: len("- /proj-99-long: ") + 220 + 1 = 238 bytes (> 224 remaining).
+	reg.skills["proj-99-long"] = &Skill{
+		Source: sourceProject,
+		Meta:   Frontmatter{Name: "proj-99-long", Description: strings.Repeat("y", 220)},
+	}
+	// Short lower-priority entry: len("- /s: ok\n") = 9 bytes (<= 224 remaining).
+	reg.skills["s"] = &Skill{
+		Source: sourceGlobal,
+		Meta:   Frontmatter{Name: "s", Description: "ok"},
+	}
 
-	if !strings.Contains(desc, "- /s ") {
+	desc := reg.Descriptions()
+	if strings.Contains(desc, "- /proj-99-long:") {
+		t.Fatalf("oversized entry must exceed remaining budget and be skipped (len=%d)", len(desc))
+	}
+	if !strings.Contains(desc, "- /s:") {
 		t.Fatalf("short skill after an oversized entry should still fit in remaining budget (len=%d)", len(desc))
+	}
+	if !HasCatalogEntries(desc) {
+		t.Fatal("HasCatalogEntries must return true for non-empty Descriptions()")
+	}
+	if HasCatalogEntries(NewRegistry().Descriptions()) {
+		t.Fatal("HasCatalogEntries must return false for empty Descriptions()")
+	}
+	if HasCatalogEntries("Project endpoints:\n- /api/v1\n- /usr/local") {
+		t.Fatal("HasCatalogEntries must ignore markdown lists without CatalogHeader")
 	}
 }
 

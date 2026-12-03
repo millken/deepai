@@ -153,16 +153,6 @@ else
   fi
 
   case "$RANGE" in
-    *...*)
-      RHS="${RANGE##*...}"
-      [ -z "$RHS" ] && RHS="HEAD"
-      if [ "$RHS" = "HEAD" ]; then
-        HEAD_REF=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "HEAD")
-      else
-        HEAD_REF="$RHS"
-      fi
-      HEAD_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || git rev-parse HEAD 2>/dev/null || echo "")
-      ;;
     *..*)
       RHS="${RANGE##*..}"
       [ -z "$RHS" ] && RHS="HEAD"
@@ -171,7 +161,7 @@ else
       else
         HEAD_REF="$RHS"
       fi
-      HEAD_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || git rev-parse HEAD 2>/dev/null || echo "")
+      HEAD_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || echo "")
       ;;
     *)
       GREP_WORKTREE=1
@@ -267,39 +257,45 @@ function is_test(p) {
 function is_non_code(p) {
   return (p ~ /\.(md|markdown|txt|rst|json|yaml|yml|toml|ini|csv|svg|html|css|xml)$/)
 }
-function record_sym(s) {
-  if (file_sym_n >= 8 || length(s) < 4) return
+function record_sym(s, is_ctx) {
+  if (length(s) < 4) return
   if (s !~ /^[A-Za-z_][A-Za-z0-9_]*$/) return
   if (s ~ /^(main|init|New|Run|Close|Error|String|ServeHTTP|Read|Write|Get|Set|List|Load|Save|Parse|Reset|Start|Stop|Wait|Done|Clone|Lock|Unlock|RLock|RUnlock|MarshalJSON|UnmarshalJSON|Test.*|Benchmark.*)$/) return
-  if (!(s in file_seen_sym)) {
-    file_seen_sym[s] = 1
-    file_sym_n++
-    file_syms[file_sym_n] = s
+  if (is_ctx) {
+    if (ctx_sym_n >= 4 || (s in file_seen_ctx)) return
+    file_seen_ctx[s] = 1
+    ctx_sym_n++
+    ctx_syms[ctx_sym_n] = s
+  } else {
+    if (decl_sym_n >= 8 || (s in file_seen_decl)) return
+    file_seen_decl[s] = 1
+    decl_sym_n++
+    decl_syms[decl_sym_n] = s
   }
 }
-function extract_decl_sym(line,   rest) {
+function extract_decl_sym(line, is_ctx,   rest) {
   rest = substr(line, 2)
   sub(/^[[:space:]]+/, "", rest)
   if (rest ~ /^func[[:space:]]*\([^)]*\)[[:space:]]*[A-Za-z_][A-Za-z0-9_]*(\(|\[)/) {
     sub(/^func[[:space:]]*\([^)]*\)[[:space:]]*/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest)
+    record_sym(rest, is_ctx)
   } else if (rest ~ /^(func|fn|def)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]|\(|\[)/) {
     sub(/^(func|fn|def)[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest)
+    record_sym(rest, is_ctx)
   } else if (rest ~ /^pub[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]|\(|\[)/) {
     sub(/^pub[[:space:]]+fn[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest)
+    record_sym(rest, is_ctx)
   } else if (rest ~ /^(type|class|interface|struct)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
     sub(/^(type|class|interface|struct)[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest)
+    record_sym(rest, is_ctx)
   } else if (rest ~ /^export[[:space:]]+(async[[:space:]]+)?(function|class|interface|type)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
     sub(/^export[[:space:]]+(async[[:space:]]+)?(function|class|interface|type)[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest)
+    record_sym(rest, is_ctx)
   }
 }
 function flush_file(   safe, patchfile, score, si) {
@@ -331,8 +327,13 @@ function flush_file(   safe, patchfile, score, si) {
   score += int(chg / 12)
   if (score > 99) score = 99
 
-  for (si = 1; si <= file_sym_n; si++) {
-    printf "%03d\t%02d\t%s\n", score, si, file_syms[si] >> (outdir "/changed_symbols_raw.tsv")
+  for (si = 1; si <= decl_sym_n; si++) {
+    printf "%03d\t%03d\t%s\n", score, si, decl_syms[si] >> (outdir "/changed_symbols_raw.tsv")
+  }
+  for (si = 1; si <= ctx_sym_n; si++) {
+    if (!(ctx_syms[si] in file_seen_decl)) {
+      printf "%03d\t%03d\t%s\n", score, 100 + si, ctx_syms[si] >> (outdir "/changed_symbols_raw.tsv")
+    }
   }
   printf "%03d\t%s\t+%d/-%d\t%s\n", score, cur_path, add_cnt, del_cnt, patchfile >> (outdir "/manifest_raw.tsv")
 }
@@ -345,7 +346,8 @@ BEGIN {
   total_add = 0
   total_del = 0
   total_guards = 0
-  file_sym_n = 0
+  decl_sym_n = 0
+  ctx_sym_n = 0
 }
 /^diff --git / {
   flush_file()
@@ -360,8 +362,10 @@ BEGIN {
   conc_hits = 0
   sec_hits = 0
   hunk = ""
-  file_sym_n = 0
-  for (k in file_seen_sym) delete file_seen_sym[k]
+  decl_sym_n = 0
+  ctx_sym_n = 0
+  for (k in file_seen_decl) delete file_seen_decl[k]
+  for (k in file_seen_ctx) delete file_seen_ctx[k]
   next
 }
 {
@@ -373,7 +377,7 @@ BEGIN {
     if (!is_test(cur_path) && !is_non_code(cur_path)) {
       ctx = $0
       sub(/^@@ [^@]+ @@[[:space:]]*/, "", ctx)
-      if (ctx != "") extract_decl_sym("+" ctx)
+      if (ctx != "") extract_decl_sym("+" ctx, 1)
     }
     next
   }
@@ -382,14 +386,14 @@ BEGIN {
   if (ch == "+") {
     add_cnt++
     if (!is_non_code(cur_path)) {
-      if (!is_test(cur_path)) extract_decl_sym($0)
+      if (!is_test(cur_path)) extract_decl_sym($0, 0)
       if ($0 ~ /(go[[:space:]]+[A-Za-z_]|chan[[:space:]]|Mutex|RWMutex|atomic\.|WaitGroup|errgroup|context\.With|select[[:space:]]*\{)/) conc_hits++
       if ($0 ~ /(exec\.Command|os\.Remove|filepath\.Join|http\.|sql\.|unsafe\.|tls\.|jwt|token|secret|password|chmod)/) sec_hits++
     }
   } else if (ch == "-") {
     del_cnt++
     if (!is_test(cur_path) && !is_non_code(cur_path)) {
-      extract_decl_sym($0)
+      extract_decl_sym($0, 0)
       if ($0 ~ /(Lock\(|Unlock\(|RLock\(|RUnlock\(|defer[[:space:]]|if[[:space:]]+err[[:space:]]*!=[[:space:]]*nil|==[[:space:]]*nil|!=[[:space:]]*nil|Close\(|Cancel\(|Rollback\(|ctx\.Err\(|ctx\.Done\(|atomic\.)/) {
         guard_hits++
         total_guards++
@@ -463,7 +467,8 @@ if [ -s "$OUT_DIR/changed_symbols.txt" ] && [ -s "$OUT_DIR/changed_paths.txt" ];
       ln = substr(rest, 1, sep2 - 1)
       code = substr(rest, sep2 + 1)
       sub(/^[[:space:]]+/, "", code)
-      if (code == "" || code ~ /^(\/\/|\/\*|\*([[:space:]]|$)|#|import([[:space:]]|\(|$))/) next
+      if (code == "" || code ~ /^(\/\/|\/\*|\*([[:space:]]|$)|import([[:space:]]|\(|$))/) next
+      if (code ~ /^#/ && code !~ /^#[[:space:]]*(define|if|elif|ifdef|ifndef)([[:space:]]|\()/) next
       if (length(code) > 120) code = substr(code, 1, 117) "..."
       per_file[f]++
       if (per_file[f] > 3) next
@@ -536,7 +541,10 @@ fi
 INLINE_BYTES=0
 if [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ]; then
   INLINE_BYTES=$(wc -c < "$OUT_DIR/incremental.patch" | tr -d ' ')
-  if [ "${INLINE_BYTES:-0}" -gt 0 ] && [ "${INLINE_BYTES:-0}" -le "$INLINE_BUDGET" ]; then
+  if [ "${INLINE_BYTES:-0}" -eq 0 ]; then
+    echo ""
+    echo "INLINE_PATCH: NONE (no active non-generated diff bytes)"
+  elif [ "${INLINE_BYTES:-0}" -le "$INLINE_BUDGET" ]; then
     echo ""
     echo "--- INLINE PATCH ---"
     cat "$OUT_DIR/incremental.patch"
@@ -551,7 +559,10 @@ else
     sz=$(wc -c < "$pf" | tr -d ' ')
     INLINE_BYTES=$((INLINE_BYTES + sz))
   done < "$OUT_DIR/manifest.tsv"
-  if [ "${INLINE_BYTES:-0}" -gt 0 ] && [ "${INLINE_BYTES:-0}" -le "$INLINE_BUDGET" ]; then
+  if [ "${INLINE_BYTES:-0}" -eq 0 ]; then
+    echo ""
+    echo "INLINE_PATCH: NONE (no active non-generated diff bytes)"
+  elif [ "${INLINE_BYTES:-0}" -le "$INLINE_BUDGET" ]; then
     echo ""
     echo "--- INLINE PATCH ---"
     while IFS=$'\t' read -r _ _ _ pf; do

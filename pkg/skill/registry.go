@@ -14,11 +14,20 @@ import (
 // CatalogHeader is the heading line emitted at the top of the rendered skill catalog.
 const CatalogHeader = "Available skills (use the matching skill when the user request fits):"
 
+// HasCatalogEntries reports whether text contains a non-empty rendered skill catalog.
+func HasCatalogEntries(text string) bool {
+	return strings.Contains(text, CatalogHeader+"\n- /")
+}
+
 const (
 	skillFile           = "SKILL.md"
 	descriptionKB       = 8000 // byte budget for skill catalog descriptions
 	defaultDescRefresh  = 60 * time.Second
 	defaultNestedExpiry = 5 * time.Minute
+
+	sourceGlobal  = "global"
+	sourceProject = "project"
+	sourcePlugin  = "plugin"
 )
 
 // nestedEntry caches skills discovered from a nested directory.
@@ -127,15 +136,15 @@ func (r *Registry) LoadAllReported(projectDir string, pluginDirs []string) []Ski
 	var warnings []SkillWarning
 	// Global: ~/.deepai/skills/
 	if home, err := os.UserHomeDir(); err == nil {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(home, ".deepai", "skills"), "global")...)
+		warnings = append(warnings, r.loadDirReported(filepath.Join(home, ".deepai", "skills"), sourceGlobal)...)
 	}
 	// Project: <projectDir>/.deepai/skills/
 	if projectDir != "" {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(projectDir, ".deepai", "skills"), "project")...)
+		warnings = append(warnings, r.loadDirReported(filepath.Join(projectDir, ".deepai", "skills"), sourceProject)...)
 	}
 	// Plugin: <pluginDir>/skills/
 	for _, pDir := range pluginDirs {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(pDir, "skills"), "plugin")...)
+		warnings = append(warnings, r.loadDirReported(filepath.Join(pDir, "skills"), sourcePlugin)...)
 	}
 	return warnings
 }
@@ -652,11 +661,11 @@ func (r *Registry) Clone() *Registry {
 
 func skillSourceRank(source string) int {
 	switch source {
-	case "plugin":
+	case sourcePlugin:
 		return 0
-	case "project":
+	case sourceProject:
 		return 1
-	case "global":
+	case sourceGlobal:
 		return 2
 	default:
 		return 3

@@ -48,7 +48,7 @@ func recentConversationContext(messages []models.Message) string {
 // message history, or ctx anymore — buildTurnInjection is the new home for
 // everything that did.
 func (a *Agent) BuildSystemPrompt() string {
-	sections := assembleSystemPromptSections(a.systemPrompt, a.tools, a.nonInteractive, a.agentCatalog)
+	sections := assembleSystemPromptSections(a.systemPrompt, a.tools, a.nonInteractive, a.agentCatalog, a.ActiveSkill() != "")
 	sections = a.appendPlanModePrompt(sections)
 	return strings.Join(sections, "\n\n")
 }
@@ -103,7 +103,7 @@ func (a *Agent) BuildSystemPrompt() string {
 // (assembleSystemPromptSections) since BuildSystemPrompt still needs the
 // slice shape to splice in the plan-mode tail before its own join.
 func AssembleSystemPrompt(base string, toolReg *tools.Registry, nonInteractive bool, agentCatalog []AgentInfo) string {
-	return strings.Join(assembleSystemPromptSections(base, toolReg, nonInteractive, agentCatalog), "\n\n")
+	return strings.Join(assembleSystemPromptSections(base, toolReg, nonInteractive, agentCatalog, false), "\n\n")
 }
 
 // assembleSystemPromptSections is AssembleSystemPrompt's unexported,
@@ -111,7 +111,7 @@ func AssembleSystemPrompt(base string, toolReg *tools.Registry, nonInteractive b
 // full rationale. BuildSystemPrompt calls this directly (not
 // AssembleSystemPrompt) because it still needs the slice shape to append
 // the plan-mode tail (appendPlanModePrompt) before its own final join.
-func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInteractive bool, agentCatalog []AgentInfo) []string {
+func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInteractive bool, agentCatalog []AgentInfo, hasActiveSkill bool) []string {
 	sections := []string{strings.TrimSpace(base)}
 
 	// T5c: only carry the file-operation routing rule when the agent has ANY of
@@ -148,7 +148,7 @@ func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInter
 	if !nonInteractive && toolReg.Get("task") != nil && len(agentCatalog) > 0 {
 		sections = append(sections, renderDelegationPrompt(agentCatalog))
 	}
-	if !nonInteractive && toolReg.Get("skill") != nil && hasSkillCatalogEntries(base) {
+	if !nonInteractive && !hasActiveSkill && toolReg.Get("skill") != nil && hasSkillCatalogEntries(base) {
 		sections = append(sections, skillRoutingPrompt)
 	}
 	if toolReg.Get("run_code") != nil {
@@ -232,7 +232,7 @@ const todoUsagePrompt = "Task planning: before starting a multi-step task (anyth
 	"completion; a cleared list looks identical to a task that was never planned. Skip it for a quick single-step " +
 	"request."
 
-const skillRoutingPrompt = "Skill routing: before calling todo_write, bash, or file tools, check Available skills — when a skill's description matches the user's request or domain, call the `skill` tool FIRST (passing any target or arguments in `arguments`) to load its workflow instead of improvising."
+const skillRoutingPrompt = "Skill routing: when the user's request matches an entry in Available skills, call the `skill` tool first (passing any target or arguments in `arguments`) to load its workflow instead of improvising with bash or file tools; skip it when no listed skill applies."
 
 const runCodePrompt = "Programmatic tool batching (run_code): when exploring, reviewing, or editing across multiple files or symbols — " +
 	"such as grepping symbols then reading matching line ranges (`start_line`/`end_line`), tracing callers across packages, filtering noisy search results, or applying repetitive edits — " +

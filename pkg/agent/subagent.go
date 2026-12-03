@@ -732,10 +732,6 @@ func SelectSubagentTools(all []models.Tool, selectors []string) ([]models.Tool, 
 // step's separator rule and its "skills declared but no registry configured"
 // failure mode must not be re-derived independently by a caller outside
 // this package.
-func hasSkillCatalogEntries(base string) bool {
-	return strings.Contains(base, skill.CatalogHeader+"\n- /")
-}
-
 func PreloadSkillsProfile(base string, agentType AgentType, profileSkills []string, skillReg *skill.Registry) (string, error) {
 	if len(profileSkills) == 0 {
 		return base, nil
@@ -979,4 +975,8 @@ func subagentMessageFromAgentEvent(evt AgentEvent) string {
 func newSubagentMessageID(prefix string) string {
 	seq := atomic.AddUint64(&subagentMessageSeq, 1)
 	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UTC().UnixNano(), seq)
+}
+
+func hasSkillCatalogEntries(base string) bool {
+	return skill.HasCatalogEntries(base)
 }

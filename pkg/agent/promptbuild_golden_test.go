@@ -212,4 +212,10 @@ func TestBuildSystemPrompt_SkillRoutingGatedOnSkillTool(t *testing.T) {
 	if strings.Contains(sp, "待评审") || strings.Contains(sp, "review PR") {
 		t.Fatalf("shared skillRoutingPrompt must not hardcode plugin-specific phrases:\n%s", sp)
 	}
+
+	// 4. Once a skill is already active in this session, omit Skill routing so follow-ups don't re-trigger it.
+	a.activeSkill.Store("demo")
+	if strings.Contains(a.BuildSystemPrompt(), "Skill routing:") {
+		t.Fatal("skillRoutingPrompt must be omitted while an active skill is already loaded")
+	}
 }
