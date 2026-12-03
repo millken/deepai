@@ -5,8 +5,6 @@ set -fuo pipefail
 RAW_ARGS="${SKILL_ARGS:-$*}"
 
 PR_TARGET=""
-FORCE_FAST=0
-FORCE_DEEP=0
 FORCE_REREVIEW=0
 FORCE_INITIAL=0
 ALLOW_POST=0
@@ -19,8 +17,7 @@ fi
 
 for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
   case "$tok" in
-    --fast) FORCE_FAST=1 ;;
-    --deep) FORCE_DEEP=1 ;;
+    --fast|--deep) ;;
     --rereview|rereview|re-review|复审|再审) FORCE_REREVIEW=1 ;;
     --initial|initial|初审) FORCE_INITIAL=1 ;;
     --comment|--post) ALLOW_POST=1 ;;
@@ -96,6 +93,9 @@ reset_dossier() {
     "$dir/manifest.tsv" \
     "$dir/deleted_guards.md" \
     "$dir/skipped_generated.md" \
+    "$dir/changed_paths.txt" \
+    "$dir/changed_symbols.txt" \
+    "$dir/blast_radius.md" \
     "$dir/stats.tsv" \
     "$dir/incremental.patch" \
     "$dir/checks.txt" \
@@ -234,8 +234,44 @@ function is_test(p) {
 function is_non_code(p) {
   return (p ~ /\.(md|markdown|txt|rst|json|yaml|yml|toml|ini|csv|svg|html|css|xml)$/)
 }
+function record_sym(s) {
+  if (sym_count >= 16 || length(s) < 4) return
+  if (s !~ /^[A-Za-z_][A-Za-z0-9_]*$/) return
+  if (s ~ /^(main|init|New|Run|Close|Error|String|ServeHTTP|Read|Write|Get|Set|List|Load|Save|Parse|Reset|Start|Stop|Wait|Done|Clone|Lock|Unlock|RLock|RUnlock|MarshalJSON|UnmarshalJSON|Test.*|Benchmark.*)$/) return
+  if (!(s in seen_sym)) {
+    seen_sym[s] = 1
+    sym_count++
+    print s >> (outdir "/changed_symbols.txt")
+  }
+}
+function extract_decl_sym(line,   rest) {
+  rest = substr(line, 2)
+  sub(/^[[:space:]]+/, "", rest)
+  if (rest ~ /^func[[:space:]]*\([^)]*\)[[:space:]]*[A-Za-z_][A-Za-z0-9_]*(\(|\[)/) {
+    sub(/^func[[:space:]]*\([^)]*\)[[:space:]]*/, "", rest)
+    sub(/[^A-Za-z0-9_].*/, "", rest)
+    record_sym(rest)
+  } else if (rest ~ /^(func|fn|def)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]|\(|\[)/) {
+    sub(/^(func|fn|def)[[:space:]]+/, "", rest)
+    sub(/[^A-Za-z0-9_].*/, "", rest)
+    record_sym(rest)
+  } else if (rest ~ /^pub[[:space:]]+fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]|\(|\[)/) {
+    sub(/^pub[[:space:]]+fn[[:space:]]+/, "", rest)
+    sub(/[^A-Za-z0-9_].*/, "", rest)
+    record_sym(rest)
+  } else if (rest ~ /^(type|class|interface|struct)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
+    sub(/^(type|class|interface|struct)[[:space:]]+/, "", rest)
+    sub(/[^A-Za-z0-9_].*/, "", rest)
+    record_sym(rest)
+  } else if (rest ~ /^export[[:space:]]+(async[[:space:]]+)?(function|class|interface|type)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
+    sub(/^export[[:space:]]+(async[[:space:]]+)?(function|class|interface|type)[[:space:]]+/, "", rest)
+    sub(/[^A-Za-z0-9_].*/, "", rest)
+    record_sym(rest)
+  }
+}
 function flush_file(   safe, patchfile, score) {
   if (cur_path == "") return
+  print cur_path >> (outdir "/changed_paths.txt")
   if (is_generated(cur_path)) {
     skipped_count++
     printf "- `%s` (+%d/-%d)\n", cur_path, add_cnt, del_cnt >> (outdir "/skipped_generated.md")
@@ -273,6 +309,7 @@ BEGIN {
   total_add = 0
   total_del = 0
   total_guards = 0
+  sym_count = 0
 }
 /^diff --git / {
   flush_file()
@@ -295,6 +332,11 @@ BEGIN {
   if ($0 ~ /^@@ /) {
     hunk = $0
     in_hunk = 1
+    if (!is_test(cur_path) && !is_non_code(cur_path)) {
+      ctx = $0
+      sub(/^@@ [^@]+ @@[[:space:]]*/, "", ctx)
+      if (ctx != "") extract_decl_sym("+" ctx)
+    }
     next
   }
   if (!in_hunk) next
@@ -302,16 +344,20 @@ BEGIN {
   if (ch == "+") {
     add_cnt++
     if (!is_non_code(cur_path)) {
+      if (!is_test(cur_path)) extract_decl_sym($0)
       if ($0 ~ /(go[[:space:]]+[A-Za-z_]|chan[[:space:]]|Mutex|RWMutex|atomic\.|WaitGroup|errgroup|context\.With|select[[:space:]]*\{)/) conc_hits++
       if ($0 ~ /(exec\.Command|os\.Remove|filepath\.Join|http\.|sql\.|unsafe\.|tls\.|jwt|token|secret|password|chmod)/) sec_hits++
     }
   } else if (ch == "-") {
     del_cnt++
-    if (!is_test(cur_path) && !is_non_code(cur_path) && $0 ~ /(Lock\(|Unlock\(|RLock\(|RUnlock\(|defer[[:space:]]|if[[:space:]]+err[[:space:]]*!=[[:space:]]*nil|==[[:space:]]*nil|!=[[:space:]]*nil|Close\(|Cancel\(|Rollback\(|ctx\.Err\(|ctx\.Done\(|atomic\.)/) {
-      guard_hits++
-      total_guards++
-      if (total_guards <= 40) {
-        printf "- `%s` (%s): `%s`\n", cur_path, hunk, substr($0, 2) >> (outdir "/deleted_guards.md")
+    if (!is_test(cur_path) && !is_non_code(cur_path)) {
+      extract_decl_sym($0)
+      if ($0 ~ /(Lock\(|Unlock\(|RLock\(|RUnlock\(|defer[[:space:]]|if[[:space:]]+err[[:space:]]*!=[[:space:]]*nil|==[[:space:]]*nil|!=[[:space:]]*nil|Close\(|Cancel\(|Rollback\(|ctx\.Err\(|ctx\.Done\(|atomic\.)/) {
+        guard_hits++
+        total_guards++
+        if (total_guards <= 40) {
+          printf "- `%s` (%s): `%s`\n", cur_path, hunk, substr($0, 2) >> (outdir "/deleted_guards.md")
+        }
       }
     }
   }
@@ -323,7 +369,6 @@ END {
 ' "$OUT_DIR/full.patch"
 
 IFS=$'\t' read -r ACTIVE_FILES TOTAL_ADD TOTAL_DEL SKIPPED_FILES TOTAL_GUARDS < "$OUT_DIR/stats.tsv"
-NET_CHANGED=$((TOTAL_ADD + TOTAL_DEL))
 
 if [ -f "$OUT_DIR/manifest_raw.tsv" ]; then
   sort -t$'\t' -k1,1nr "$OUT_DIR/manifest_raw.tsv" > "$OUT_DIR/manifest.tsv"
@@ -331,15 +376,33 @@ else
   : > "$OUT_DIR/manifest.tsv"
 fi
 
-MODE="MULTI_ANGLE"
-if [ "$FORCE_FAST" -eq 1 ]; then
-  MODE="FAST"
-elif [ "$FORCE_DEEP" -eq 0 ]; then
-  if [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ] && [ "$INCR_FILES" -le 2 ] && [ "$INCR_LINES" -lt 80 ]; then
-    MODE="FAST"
-  elif [ "$ACTIVE_FILES" -le 2 ] && [ "$NET_CHANGED" -lt 80 ] && [ "$TOTAL_GUARDS" -eq 0 ]; then
-    MODE="FAST"
-  fi
+# Pre-index 1-hop external callers in untouched production files so the main agent never burns turns grepping.
+if [ -s "$OUT_DIR/changed_symbols.txt" ] && [ -s "$OUT_DIR/changed_paths.txt" ]; then
+  SYM_RE=$(paste -sd'|' "$OUT_DIR/changed_symbols.txt")
+  git -C "$REPO_ROOT" grep -n -I -w -E "$SYM_RE" 2>/dev/null | awk -v cpaths="$OUT_DIR/changed_paths.txt" '
+  BEGIN {
+    while ((getline p < cpaths) > 0) changed[p] = 1
+    close(cpaths)
+  }
+  {
+    sep1 = index($0, ":")
+    if (sep1 == 0) next
+    f = substr($0, 1, sep1 - 1)
+    if (f in changed) next
+    if (f ~ /(^vendor\/|^node_modules\/|_test\.go$|\.test\.[jt]sx?$|\.spec\.[jt]sx?$|\.(md|txt|rst|json|yaml|yml)$)/) next
+    rest = substr($0, sep1 + 1)
+    sep2 = index(rest, ":")
+    if (sep2 == 0) next
+    ln = substr(rest, 1, sep2 - 1)
+    code = substr(rest, sep2 + 1)
+    sub(/^[[:space:]]+/, "", code)
+    if (length(code) > 120) code = substr(code, 1, 117) "..."
+    per_file[f]++
+    if (per_file[f] > 3) next
+    total++
+    if (total <= 35) printf "- `%s:%s`: `%s`\n", f, ln, code
+  }
+  ' > "$OUT_DIR/blast_radius.md" || true
 fi
 
 echo "=== PR REVIEW BRIEFING ==="
@@ -356,11 +419,11 @@ echo "ACTIVE_CHANGES: ${ACTIVE_FILES} files (+${TOTAL_ADD} / -${TOTAL_DEL}, skip
 echo "DELETED_GUARD_LINES: ${TOTAL_GUARDS}"
 echo "POST_TO_GITHUB: ${ALLOW_POST}"
 [ -n "$FOCUS_NOTES" ] && echo "USER_FOCUS: ${FOCUS_NOTES}"
-echo "MODE: ${MODE}"
 echo "DOSSIER_DIR: ${OUT_DIR}"
 echo "SUMMARY_FILE: ${OUT_DIR}/meta_summary.md"
 [ -s "$OUT_DIR/last_review.md" ] && echo "PRIOR_REVIEW_FILE: ${OUT_DIR}/last_review.md"
 [ -s "$OUT_DIR/deleted_guards.md" ] && echo "DELETED_GUARDS_FILE: ${OUT_DIR}/deleted_guards.md"
+[ -s "$OUT_DIR/blast_radius.md" ] && echo "BLAST_RADIUS_FILE: ${OUT_DIR}/blast_radius.md"
 [ "$HAS_INCREMENTAL" -eq 1 ] && echo "INCREMENTAL_PATCH_FILE: ${OUT_DIR}/incremental.patch (${INCR_FILES} files, ${INCR_LINES} changed lines)"
 
 echo ""
@@ -381,35 +444,39 @@ if [ -s "$OUT_DIR/deleted_guards.md" ]; then
   head -n 20 "$OUT_DIR/deleted_guards.md"
 fi
 
+if [ -s "$OUT_DIR/blast_radius.md" ]; then
+  echo ""
+  echo "--- 1-HOP EXTERNAL CALLERS IN UNTOUCHED FILES (SIDE-EFFECT SEAMS) ---"
+  cat "$OUT_DIR/blast_radius.md"
+fi
+
 # 16KB cap stays safely below bash's 24KB offload and 50KB truncation thresholds.
-if [ "$MODE" = "FAST" ]; then
-  INLINE_MAX_BYTES=16384
-  INLINE_BYTES=0
-  if [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ]; then
-    INLINE_BYTES=$(wc -c < "$OUT_DIR/incremental.patch" | tr -d ' ')
-    if [ "${INLINE_BYTES:-0}" -le "$INLINE_MAX_BYTES" ]; then
-      echo ""
-      echo "--- INLINE PATCH FOR FAST-PATH REVIEW ---"
-      cat "$OUT_DIR/incremental.patch"
-    else
-      echo ""
-      echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > ${INLINE_MAX_BYTES}; read ${OUT_DIR}/incremental.patch via read_file)"
-    fi
+INLINE_MAX_BYTES=16384
+INLINE_BYTES=0
+if [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ]; then
+  INLINE_BYTES=$(wc -c < "$OUT_DIR/incremental.patch" | tr -d ' ')
+  if [ "${INLINE_BYTES:-0}" -le "$INLINE_MAX_BYTES" ]; then
+    echo ""
+    echo "--- INLINE PATCH ---"
+    cat "$OUT_DIR/incremental.patch"
   else
+    echo ""
+    echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > ${INLINE_MAX_BYTES}; batch-read ${OUT_DIR}/incremental.patch via read_file)"
+  fi
+else
+  while IFS=$'\t' read -r _ _ _ pf; do
+    [ -f "$pf" ] || continue
+    sz=$(wc -c < "$pf" | tr -d ' ')
+    INLINE_BYTES=$((INLINE_BYTES + sz))
+  done < "$OUT_DIR/manifest.tsv"
+  if [ "${INLINE_BYTES:-0}" -le "$INLINE_MAX_BYTES" ]; then
+    echo ""
+    echo "--- INLINE PATCH ---"
     while IFS=$'\t' read -r _ _ _ pf; do
-      [ -f "$pf" ] || continue
-      sz=$(wc -c < "$pf" | tr -d ' ')
-      INLINE_BYTES=$((INLINE_BYTES + sz))
+      [ -f "$pf" ] && cat "$pf"
     done < "$OUT_DIR/manifest.tsv"
-    if [ "${INLINE_BYTES:-0}" -le "$INLINE_MAX_BYTES" ]; then
-      echo ""
-      echo "--- INLINE PATCH FOR FAST-PATH REVIEW ---"
-      while IFS=$'\t' read -r _ _ _ pf; do
-        [ -f "$pf" ] && cat "$pf"
-      done < "$OUT_DIR/manifest.tsv"
-    else
-      echo ""
-      echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > ${INLINE_MAX_BYTES}; read the .patch files listed in manifest.tsv via read_file)"
-    fi
+  else
+    echo ""
+    echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > ${INLINE_MAX_BYTES}; batch-read the .patch files in manifest.tsv in ONE turn)"
   fi
 fi

@@ -1,5 +1,5 @@
 ---
-description: Run bounded multi-angle adversarial PR review (/code-review:pr <PR> [--fast|--deep|--rereview])
-argument-hint: [pr-number-or-url] [--fast|--deep|--rereview] [focus-notes]
+description: Single-pass multi-angle PR side-effect review (/code-review:pr <PR-or-range> [--rereview] [focus-notes])
+argument-hint: "[pr-number-or-url-or-range] [--rereview] [focus-notes]"
 ---
-Immediately invoke the `skill` tool with `name: "pr-review"` and `arguments: "$ARGUMENTS"`, then execute the loaded `pr-review` workflow end-to-end. Operate strictly read-only on repository files (never edit, stage, or commit).
+Immediately invoke the `skill` tool with `name: "pr-review"` and `arguments: "$ARGUMENTS"`, then execute the loaded `pr-review` workflow in a single unified pass without spawning `task` subagents (strictly read-only on repository files).
