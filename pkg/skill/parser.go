@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -43,7 +44,7 @@ func ParseSkill(dir string) (*Skill, error) {
 
 	// Trim description if needed
 	if len(fm.Description) > maxDescription {
-		fm.Description = fm.Description[:maxDescription]
+		fm.Description = truncateUTF8(fm.Description, maxDescription)
 	}
 
 	// Fallback: if name is empty, use directory name
@@ -63,7 +64,7 @@ func ParseSkill(dir string) (*Skill, error) {
 	if fm.Description == "" && body != "" {
 		fm.Description = firstParagraph(body)
 		if len(fm.Description) > maxDescription {
-			fm.Description = fm.Description[:maxDescription]
+			fm.Description = truncateUTF8(fm.Description, maxDescription)
 		}
 	}
 
@@ -129,4 +130,14 @@ func firstParagraph(s string) string {
 	}
 
 	return strings.TrimSpace(buf.String())
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
 }

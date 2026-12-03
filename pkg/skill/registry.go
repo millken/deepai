@@ -11,11 +11,23 @@ import (
 	"time"
 )
 
+// CatalogHeader is the heading line emitted at the top of the rendered skill catalog.
+const CatalogHeader = "Available skills (use the matching skill when the user request fits):"
+
+// HasCatalogEntries reports whether text contains a non-empty rendered skill catalog.
+func HasCatalogEntries(text string) bool {
+	return strings.Contains(text, CatalogHeader+"\n- /")
+}
+
 const (
 	skillFile           = "SKILL.md"
-	descriptionKB       = 8000 // fallback char budget for descriptions
+	descriptionKB       = 8000 // byte budget for skill catalog descriptions
 	defaultDescRefresh  = 60 * time.Second
 	defaultNestedExpiry = 5 * time.Minute
+
+	sourceGlobal  = "global"
+	sourceProject = "project"
+	sourcePlugin  = "plugin"
 )
 
 // nestedEntry caches skills discovered from a nested directory.
@@ -124,15 +136,15 @@ func (r *Registry) LoadAllReported(projectDir string, pluginDirs []string) []Ski
 	var warnings []SkillWarning
 	// Global: ~/.deepai/skills/
 	if home, err := os.UserHomeDir(); err == nil {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(home, ".deepai", "skills"), "global")...)
+		warnings = append(warnings, r.loadDirReported(filepath.Join(home, ".deepai", "skills"), sourceGlobal)...)
 	}
 	// Project: <projectDir>/.deepai/skills/
 	if projectDir != "" {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(projectDir, ".deepai", "skills"), "project")...)
+		warnings = append(warnings, r.loadDirReported(filepath.Join(projectDir, ".deepai", "skills"), sourceProject)...)
 	}
 	// Plugin: <pluginDir>/skills/
 	for _, pDir := range pluginDirs {
-		warnings = append(warnings, r.loadDirReported(filepath.Join(pDir, "skills"), "plugin")...)
+		warnings = append(warnings, r.loadDirReported(filepath.Join(pDir, "skills"), sourcePlugin)...)
 	}
 	return warnings
 }
@@ -144,33 +156,17 @@ func (r *Registry) loadDirReported(dir string, source string) []SkillWarning {
 		return nil
 	}
 
-	// Collect skill names that exist in this directory
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return []SkillWarning{{Source: source, Dir: dir, Msg: "read dir: " + err.Error()}}
-	}
-	localNames := make(map[string]struct{})
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		skillPath := filepath.Join(dir, entry.Name(), skillFile)
-		if _, err := os.Stat(skillPath); err == nil {
-			localNames[entry.Name()] = struct{}{}
-		}
-	}
-
 	if err := r.LoadFromDir(dir); err != nil {
 		return []SkillWarning{{Source: source, Dir: dir, Msg: err.Error()}}
 	}
 
-	// Tag skills that came from this dir, and lint the fork/agent binding
-	// (M5-1 §2.1) while we already hold the lock and know which skills this
-	// directory just (re)loaded.
+	// Match by parent dir rather than entry.Name() so skills whose SKILL.md
+	// `name:` differs from their directory basename still get Source + lint.
+	cleanDir := filepath.Clean(dir)
 	var warnings []SkillWarning
 	r.mu.Lock()
-	for name := range localNames {
-		if s, ok := r.skills[name]; ok {
+	for _, s := range r.skills {
+		if filepath.Clean(filepath.Dir(s.Dir)) == cleanDir {
 			s.Source = source
 			if msg := lintForkBinding(s.Meta); msg != "" {
 				warnings = append(warnings, SkillWarning{Source: source, Dir: s.Dir, Msg: msg})
@@ -361,7 +357,7 @@ func (r *Registry) describeSkills(include func(*Skill) bool) (string, bool) {
 	defer r.mu.RUnlock()
 
 	var buf strings.Builder
-	buf.WriteString("Available skills (use the matching skill when the user request fits):\n")
+	buf.WriteString(CatalogHeader + "\n")
 
 	var skills []*Skill
 	for _, s := range r.skills {
@@ -375,6 +371,10 @@ func (r *Registry) describeSkills(include func(*Skill) bool) (string, bool) {
 	}
 
 	sort.Slice(skills, func(i, j int) bool {
+		ri, rj := skillSourceRank(skills[i].Source), skillSourceRank(skills[j].Source)
+		if ri != rj {
+			return ri < rj
+		}
 		return skills[i].Meta.Name < skills[j].Meta.Name
 	})
 
@@ -403,7 +403,7 @@ func (r *Registry) describeSkills(include func(*Skill) bool) (string, bool) {
 			line = fmt.Sprintf("- /%s (%s): %s\n", s.Meta.Name, s.Dir, desc)
 		}
 		if total+len(line) > descriptionKB {
-			break
+			continue
 		}
 		buf.WriteString(line)
 		total += len(line)
@@ -657,4 +657,17 @@ func (r *Registry) Clone() *Registry {
 		out.skills[name] = &cp
 	}
 	return out
+}
+
+func skillSourceRank(source string) int {
+	switch source {
+	case sourcePlugin:
+		return 0
+	case sourceProject:
+		return 1
+	case sourceGlobal:
+		return 2
+	default:
+		return 3
+	}
 }

@@ -976,3 +976,7 @@ func newSubagentMessageID(prefix string) string {
 	seq := atomic.AddUint64(&subagentMessageSeq, 1)
 	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UTC().UnixNano(), seq)
 }
+
+func hasSkillCatalogEntries(base string) bool {
+	return skill.HasCatalogEntries(base)
+}

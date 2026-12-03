@@ -1,11 +1,13 @@
 package skill
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestRegistry_LoadFromDir(t *testing.T) {
@@ -685,5 +687,114 @@ Body.
 	}
 	if !found {
 		t.Fatalf("want a warning about stray-agent's agent binding without context: fork, got %+v", warnings)
+	}
+}
+
+func TestDescriptions_PrioritizesPluginAndProjectOverGlobal(t *testing.T) {
+	globalHome := isolateGlobalSkills(t)
+	projectDir := t.TempDir()
+	pluginRoot := t.TempDir()
+	untaggedDir := t.TempDir()
+
+	for i := range 40 {
+		name := fmt.Sprintf("aaa-global-%03d", i)
+		createSkillDir(t, filepath.Join(globalHome, ".deepai", "skills", name), name, strings.Repeat("globalfiller ", 14))
+	}
+	// Directory basename ("zig") intentionally differs from Meta.Name ("zig-017").
+	createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", "zig"), "zig-017", "Project Zig skill")
+	createSkillDir(t, filepath.Join(pluginRoot, "skills", "pr-review"), "pr-review", "Plugin PR review skill")
+	createSkillDir(t, filepath.Join(untaggedDir, "000-untagged"), "000-untagged", strings.Repeat("untaggedfill ", 14))
+
+	reg := NewRegistry()
+	reg.LoadAll(projectDir, []string{pluginRoot})
+	if err := reg.LoadFromDir(untaggedDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := reg.Get("zig-017"); got == nil || got.Source != "project" {
+		t.Fatalf("zig-017 source = %v, want project", got)
+	}
+	desc := reg.Descriptions()
+	prIdx := strings.Index(desc, "- /pr-review ")
+	zigIdx := strings.Index(desc, "- /zig-017 ")
+	globIdx := strings.Index(desc, "- /aaa-global-000 ")
+	if prIdx < 0 || zigIdx < 0 || globIdx < 0 {
+		t.Fatalf("plugin/project/first-global skills must fit in 8000-byte budget; pr=%d zig=%d glob=%d", prIdx, zigIdx, globIdx)
+	}
+	if !(prIdx < zigIdx && zigIdx < globIdx) {
+		t.Fatalf("want plugin < project < global order, got pr=%d zig=%d global=%d", prIdx, zigIdx, globIdx)
+	}
+	// Untagged skills rank behind global skills, so 40 global skills exceeding 8000B push equal-sized untagged out.
+	if strings.Contains(desc, "- /000-untagged ") {
+		t.Fatalf("untagged skill must rank behind global skills under budget pressure")
+	}
+
+	// Without budget overflow, untagged skills still appear after global skills.
+	smallReg := NewRegistry()
+	smallHome := isolateGlobalSkills(t)
+	createSkillDir(t, filepath.Join(smallHome, ".deepai", "skills", "zzz-global"), "zzz-global", "Global skill")
+	smallReg.LoadAll("", nil)
+	if err := smallReg.LoadFromDir(untaggedDir); err != nil {
+		t.Fatal(err)
+	}
+	smallDesc := smallReg.Descriptions()
+	if strings.Index(smallDesc, "- /zzz-global ") >= strings.Index(smallDesc, "- /000-untagged ") {
+		t.Fatalf("want global before untagged, got:\n%s", smallDesc)
+	}
+}
+
+func TestDescriptions_ContinuesPastOversizedEntry(t *testing.T) {
+	// Use Dir: "" entries so line lengths are deterministic across macOS/Linux CI
+	// and never depend on t.TempDir() path length.
+	reg := NewRegistry()
+	reg.skills = make(map[string]*Skill)
+	// 32 entries * (len("- /proj-00: ") + 230 + len("\n")) = 32 * 243 = 7776 bytes (224 bytes left).
+	for i := range 32 {
+		name := fmt.Sprintf("proj-%02d", i)
+		reg.skills[name] = &Skill{
+			Source: sourceProject,
+			Meta:   Frontmatter{Name: name, Description: strings.Repeat("x", 230)},
+		}
+	}
+	// Oversized entry: len("- /proj-99-long: ") + 220 + 1 = 238 bytes (> 224 remaining).
+	reg.skills["proj-99-long"] = &Skill{
+		Source: sourceProject,
+		Meta:   Frontmatter{Name: "proj-99-long", Description: strings.Repeat("y", 220)},
+	}
+	// Short lower-priority entry: len("- /s: ok\n") = 9 bytes (<= 224 remaining).
+	reg.skills["s"] = &Skill{
+		Source: sourceGlobal,
+		Meta:   Frontmatter{Name: "s", Description: "ok"},
+	}
+
+	desc := reg.Descriptions()
+	if strings.Contains(desc, "- /proj-99-long:") {
+		t.Fatalf("oversized entry must exceed remaining budget and be skipped (len=%d)", len(desc))
+	}
+	if !strings.Contains(desc, "- /s:") {
+		t.Fatalf("short skill after an oversized entry should still fit in remaining budget (len=%d)", len(desc))
+	}
+	if !HasCatalogEntries(desc) {
+		t.Fatal("HasCatalogEntries must return true for non-empty Descriptions()")
+	}
+	if HasCatalogEntries(NewRegistry().Descriptions()) {
+		t.Fatal("HasCatalogEntries must return false for empty Descriptions()")
+	}
+	if HasCatalogEntries("Project endpoints:\n- /api/v1\n- /usr/local") {
+		t.Fatal("HasCatalogEntries must ignore markdown lists without CatalogHeader")
+	}
+}
+
+func TestParseSkill_TruncatesMultiByteUTF8Cleanly(t *testing.T) {
+	dir := t.TempDir()
+	skillDir := filepath.Join(dir, "zh-skill")
+	// 83 ASCII bytes + 60 Chinese chars (180 bytes) = 263 bytes; byte 250 lands inside a 3-byte rune.
+	createSkillDir(t, skillDir, "zh-skill", strings.Repeat("a", 83)+strings.Repeat("审", 60))
+	sk, err := ParseSkill(skillDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sk.Meta.Description) > maxDescription || !utf8.ValidString(sk.Meta.Description) {
+		t.Fatalf("invalid or overlong UTF-8 description: len=%d valid=%v", len(sk.Meta.Description), utf8.ValidString(sk.Meta.Description))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 	"testing"
 
 	"github.com/millken/deepai/pkg/models"
@@ -145,5 +146,78 @@ func TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor(t *testing.T) {
 				t.Errorf("%s: BuildSystemPrompt output hash = %s, want %s\n(the section-assembly refactor must not change a single byte of BuildSystemPrompt's output)\ngot:\n%s", c.name, got, c.wantHash, sp)
 			}
 		})
+	}
+}
+
+func TestBuildSystemPrompt_SkillRoutingGatedOnSkillTool(t *testing.T) {
+	if strings.Contains(buildGoldenAllGatesOn(), "Skill routing:") {
+		t.Fatal("skillRoutingPrompt must not appear when skill tool is absent")
+	}
+	reg := tools.NewRegistry()
+	_ = reg.Register(models.Tool{Name: "read_file", ParallelSafe: true, Handler: goldenNoopHandler})
+	_ = reg.Register(models.Tool{Name: "todo_write", Handler: goldenNoopHandler})
+	_ = reg.Register(models.Tool{Name: "task", Handler: goldenNoopHandler})
+	_ = reg.Register(models.Tool{Name: "skill", Handler: goldenNoopHandler})
+
+	// 1. Skill tool present, but no skill catalog (including docs containing "- /api/v1") -> omitted.
+	noCatalog := New(AgentConfig{
+		LLMProvider:  &captureProvider{},
+		Tools:        reg,
+		Model:        "m",
+		AgentCatalog: []AgentInfo{{Type: "coder", Description: "writes code"}},
+	})
+	noCatalog.AppendSystemPrompt("Project endpoints:\n- /api/v1\n- /usr/local")
+	if strings.Contains(noCatalog.BuildSystemPrompt(), "Skill routing:") {
+		t.Fatal("skillRoutingPrompt must not match markdown lists like '- /api/v1' outside the skill catalog")
+	}
+
+	// 1b. Empty skill catalog header with no entries -> omitted.
+	emptyCatalog := New(AgentConfig{
+		LLMProvider:  &captureProvider{},
+		Tools:        reg,
+		Model:        "m",
+		AgentCatalog: []AgentInfo{{Type: "coder", Description: "writes code"}},
+	})
+	emptyCatalog.AppendSystemPrompt("Available skills (use the matching skill when the user request fits):\n")
+	if strings.Contains(emptyCatalog.BuildSystemPrompt(), "Skill routing:") {
+		t.Fatal("skillRoutingPrompt must not appear for an empty skill catalog header")
+	}
+
+	// 2. Non-interactive subagent -> omitted even when catalog entries are present.
+	sub := New(AgentConfig{
+		LLMProvider:    &captureProvider{},
+		Tools:          reg,
+		Model:          "m",
+		NonInteractive: true,
+	})
+	sub.AppendSystemPrompt("Available skills (use the matching skill when the user request fits):\n- /demo (/dir): Demo skill")
+	if strings.Contains(sub.BuildSystemPrompt(), "Skill routing:") {
+		t.Fatal("skillRoutingPrompt must not appear in non-interactive subagents")
+	}
+
+	// 3. Interactive session with skill tool + non-empty skill catalog -> present after delegation, domain-neutral.
+	a := New(AgentConfig{
+		LLMProvider:  &captureProvider{},
+		Tools:        reg,
+		Model:        "m",
+		AgentCatalog: []AgentInfo{{Type: "coder", Description: "writes code"}},
+	})
+	a.AppendSystemPrompt("Available skills (use the matching skill when the user request fits):\n- /demo (/dir): Demo skill")
+	sp := a.BuildSystemPrompt()
+	delegIdx := strings.Index(sp, "review directly yourself")
+	skillIdx := strings.Index(sp, "Skill routing:")
+	if delegIdx < 0 || skillIdx < 0 || skillIdx <= delegIdx {
+		t.Fatalf("want Skill routing section after delegation section, got delegIdx=%d skillIdx=%d", delegIdx, skillIdx)
+	}
+	if strings.Contains(sp, "待评审") || strings.Contains(sp, "review PR") {
+		t.Fatalf("shared skillRoutingPrompt must not hardcode plugin-specific phrases:\n%s", sp)
+	}
+
+	// 4. Keep Skill routing present when a skill is active so the session can switch
+	// to a different skill later, while instructing not to reload the active one.
+	a.activeSkill.Store("demo")
+	activeSP := a.BuildSystemPrompt()
+	if !strings.Contains(activeSP, "Skill routing:") || !strings.Contains(activeSP, "not already loaded") {
+		t.Fatalf("skillRoutingPrompt must remain available for mid-session skill switching while guarding against reloads:\n%s", activeSP)
 	}
 }
