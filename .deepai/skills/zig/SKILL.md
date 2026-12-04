@@ -1,19 +1,15 @@
 ---
 name: zig
-description: Use when writing, reviewing, refactoring, debugging, or porting Zig code, build.zig, or C interop. Corrects stale pre-0.15/0.16/0.17 training-data patterns (std.process.Init, std.Io, buffered Writer.flush, unmanaged ArrayList, SafeAllocator, @splat, @backingInt, SoA @typeInfo, pure build.zig) for Zig 0.17.x and enforces a fmt/build/test verification loop.
-metadata:
-  category: programming-language
-  language: zig
-  version: 0.17.x
-license: MIT
+description: "Use when writing, reviewing, refactoring, debugging, or porting Zig code, build.zig, or C interop. Corrects stale pre-0.15/0.16/0.17 training-data patterns (std.process.Init, std.Io, buffered Writer.flush, unmanaged ArrayList, SafeAllocator, @splat, @backingInt, SoA @typeInfo, pure build.zig) for Zig 0.17.x and enforces targeted fmt/build/test verification."
 ---
+
 # Zig 0.17.x Best Practices
 
 Targets **Zig 0.17.x** (stable 0.17.1; [0.17.0 Release Notes](https://ziglang.org/download/0.17.0/release-notes.html)). Core Zig fundamentals (slices, optionals, error unions, `defer`/`errdefer`, comptime basics) are assumed knowledge. This skill corrects stale pre-0.15, 0.16, and 0.17 habits from training data that fail to compile or silently misbehave today.
 
-## Inspect Local Toolchain & Stdlib First
+## Inspect Repo Target & Local Toolchain First
 
-`std` evolves faster than model training data. Before guessing stdlib signatures, locate the local compiler and inspect `.std_dir` directly (handling non-login shells where `/opt/homebrew/bin` may not be in `PATH`):
+Check `build.zig.zon` (`minimum_zig_version`) and local `zig version` before assuming version-specific APIs—if a repo pins `0.16.x`, match that version's stdlib rather than forcing 0.17 breaking syntax. Because `std` evolves faster than training data, locate the compiler and inspect `.std_dir` directly before guessing stdlib signatures (handling non-login shells where `/opt/homebrew/bin` may not be in `PATH`):
 
 ```bash
 ZIG="$(command -v zig || ls /opt/homebrew/bin/zig /usr/local/bin/zig "$HOME/.zvm/bin/zig" 2>/dev/null | head -n1)"
@@ -22,7 +18,7 @@ ZIG="$(command -v zig || ls /opt/homebrew/bin/zig /usr/local/bin/zig "$HOME/.zvm
 
 Read files under `.std_dir` for exact signatures and option structs, or `<lib_dir>/../doc/langref.html` for language rules.
 
-## 1. Entrypoint, `std.Io`, and Buffered I/O (0.15-0.17)
+## 1. Entrypoint, `std.Io`, and Buffered I/O (0.15–0.17)
 
 - **`main` signature**: Standard applications use `pub fn main(init: std.process.Init) !void`, accessing `init.io` (`std.Io`), `init.gpa` (`Allocator`), `init.arena`, and `init.minimal.args`.
 - **Explicit `std.Io` for all blocking calls**: Ambient blocking APIs (`std.fs.cwd()`, `std.time.timestamp()`, `std.Thread.Mutex`) are gone. Filesystem (`std.Io.Dir`, `std.Io.File`; options `std.Io.Dir.OpenFileOptions` / `CreateFileOptions`), networking (`std.Io.net`, `std.Io.net.HostName.fromUri`), clocks (`std.Io.Clock`), and waiting sync primitives (`std.Io.Mutex`, `RwLock`, `Condition`, `Semaphore`) all take `io: std.Io` (`try mutex.lock(io); defer mutex.unlock(io);`). Prefer structured concurrency via `io.async`, `io.concurrent`, and `std.Io.Group` over `std.Thread.spawn`.
@@ -50,8 +46,7 @@ pub fn main(init: std.process.Init) !void {
 
 ## 2. Memory, Containers, and Formatting
 
-- **Allocators in tests vs binaries**: Use `std.testing.allocator` inside `test` blocks (fails tests automatically on leaks). In binaries or custom harnesses, use thread-safe `std.heap.SafeAllocator` instead of deprecated `DebugAllocator`:
-  `var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});` (`safe.deinit()` returns a `usize` leak count, not `.ok`/`.leak`).
+- **Allocators in tests vs binaries**: Use `std.testing.allocator` inside `test` blocks (fails tests automatically on leaks). In binaries or custom harnesses, use thread-safe `std.heap.SafeAllocator` instead of deprecated `DebugAllocator`: `var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});` (`safe.deinit()` returns a `usize` leak count, not `.ok`/`.leak`).
 - **Stack-first allocation**: `StackFallbackAllocator(N)` / `stackFallback` is gone. Pass an explicit buffer slice to `std.heap.BufferFirstAllocator.init(&stack_buf, fallback_gpa)`.
 - **Formatting & duplication**:
   - `std.fmt.allocPrint(gpa, ...)` -> `gpa.print(...)` (null-terminated: `gpa.printSentinel(..., 0)`).
@@ -70,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
 
 - **Array repetition `**` removed**: `[1]u8{0} ** N` and `"-" ** 12` fail to parse (`**` lexes as two `*` tokens). Use `const buf: [N]u8 = @splat(0);` (`++` concatenation still works).
 - **Enum / bitpack conversions**: `@intFromEnum` and `@enumFromInt` are deprecated (`zig fmt` rewrites them). Use `@backingInt(val)` and `@fromBackingInt(raw)` (destination type inferred; safety-checked). Works on enums, explicit-backed `packed struct`/`union`, and active tagged unions. Empty enums require `enum(noreturn) {}`. Query backing int via `std.meta.BackingInt(T)`.
-- **`@bitCast` is logical-bits only**: Forbidden on `extern struct` and `extern union`. Reinterpret `extern` memory via `@as(*align(1) const Dest, @ptrCast(&val)).*` or an `extern union`.
+- **`@bitCast` is logical-bits only (silent array/vector trap)**: Forbidden on `extern struct` and `extern union` (reinterpret `extern` memory via `@as(*align(1) const Dest, @ptrCast(&val)).*` or an `extern union`). **Audit hazard**: on arrays and `@Vector`, `@bitCast` now operates on logical bit representations rather than raw memory bytes and compiles without error—use `std.mem.asBytes` / `std.mem.bytesAsValue` / `bytesAsSlice` when wire/byte layout matters.
 - **New builtins & coercions**: `@divCeil(a, b)` rounds toward positive infinity (use `std.math.divCeil` when zero/overflow errors are needed). Comptime-length slices dereference directly (`const arr: [3]u16 = slice.*;` or `const ptr: *const [3]u16 = slice;`).
 - **Visibility & syntax removals**:
   - `@hasDecl(T, "name")` returns `true` **only** for `pub` declarations, even within the same file.
@@ -122,14 +117,14 @@ const tc: Translator = .init(b.dependency("translate_c", .{}), .{
 | `struct 'bit_set.Integer(64)' has no member named 'initEmpty'` | BitSet init removed -> assign `.empty` or `.full` with explicit type |
 | `no field named 'id' in struct 'Build.Step.StepOptions'` | Custom `makeFn` removed -> build helper tool via `addRunArtifact` |
 
-## 6. Verification Loop
+## 6. Verification Loop (Skip in Read-Only Review)
 
-After any Zig or `build.zig` change (when porting, run `zig fmt .` first to auto-upgrade `@intFromEnum`/`@enumFromInt`), run in order and stop at the first failure:
+After editing Zig or `build.zig` files (when porting, run `zig fmt <changed_files>` first to auto-upgrade `@intFromEnum`/`@enumFromInt`), run targeted checks in order and stop at the first failure:
 
 ```bash
-zig fmt --check .
-zig build
-zig build test --summary all
+zig fmt --check <changed_files>
+zig build                              # or module-specific step in large repos
+zig build test --summary all           # prefer module-scoped test step when available
 ```
 
 For standalone files without `build.zig`, run `zig test path/to/file.zig`. Fix memory leaks, data races, and alignment faults at the root rather than weakening tests or disabling runtime safety.
