@@ -12,9 +12,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -33,11 +33,9 @@ jobs:
           for target in $TARGETS; do
             os=${target%/*}
             arch=${target#*/}
-            for bin in deepai deepai-bot; do
-              output=dist/${bin}-${VERSION}-${os}-${arch}
-              [ "$os" = "windows" ] && output=${output}.exe
-              GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/millken/deepai/pkg/commands.Version=${VERSION}" -o "$output" ./cmd/${bin}
-            done
+            output=dist/deepai-${VERSION}-${os}-${arch}
+            [ "$os" = "windows" ] && output=${output}.exe
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/millken/deepai/pkg/commands.Version=${VERSION}" -o "$output" ./cmd/deepai
           done
 
       - name: Make tarballs
@@ -48,7 +46,7 @@ jobs:
             rm "$f"
           done
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: dist/*
