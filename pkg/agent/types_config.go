@@ -45,6 +45,7 @@ type AgentTypeConfig struct {
 	// SubagentExecutor.Execute. No builtin profile sets this (M5-1 keeps the
 	// baseline prompts untouched); a project YAML/MD can add it.
 	Skills []string `json:"skills,omitempty" yaml:"skills,omitempty"`
+	Plugin string   `json:"-" yaml:"-"`
 
 	// maxToolCallsSet/temperatureSet mark MaxToolCalls/Temperature as an
 	// explicit override even when the value is the zero value (0). Only the

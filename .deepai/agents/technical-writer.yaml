@@ -26,5 +26,6 @@ tools:
   - grep
   - present_file
   - ask_clarification
+  - skill
 temperature: 0.2
 max_tool_calls: 30

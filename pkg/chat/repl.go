@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -343,6 +344,7 @@ type ChatRepl struct {
 	deferPlanApproval      bool
 	keepReadOnlyOnPlanExit bool
 	turnSystemPrompt       string
+	turnSkillNotice        string
 
 	// reviewPrev is the failing verdict from the previous review round of the
 	// CURRENT episode, replayed to the next round's reviewer so a re-review
@@ -844,18 +846,7 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 		if cmd, ok := ParseSlashCommand(line); ok {
 			// File-based command: inject its expanded body as a user turn.
 			if c, ok := r.cfg.Commands[cmd.Name]; ok {
-				r.turn++
-				body := Expand(c.Body, cmd.Args)
-				turnErr := r.runEpisode(parentCtx, body, func(ctx context.Context) error {
-					return r.runTurn(ctx, body, nil, false)
-				})
-				if turnErr != nil {
-					if turnErr.cancelled {
-						r.ui.RenderInterrupted()
-						continue
-					}
-					r.ui.Info(fmt.Sprintf("  Error: %v", turnErr))
-				}
+				r.handleFileCommand(parentCtx, cmd, c)
 				continue
 			}
 			if r.handleSlashCommand(parentCtx, cmd) {
@@ -1555,6 +1546,9 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 	}
 
 	r.ui.TurnStart(r.turn, userInput)
+	if labels := r.activeTurnSkillLabels(); len(labels) > 0 {
+		r.ui.Info(DefaultStyles().Highlight.Render("  ✦ Using skill: " + strings.Join(labels, ", ")))
+	}
 	r.fireHooks(hook.EventTurnStart, userInput)
 
 	// Remember message count before agent run to only persist new messages.
@@ -1970,7 +1964,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 	case "exit", "quit", "q":
 		return true
 	case "help", "h":
-		r.ui.Info(slashHelpText(SortedCommands(r.cfg.Commands)))
+		r.ui.Info(r.slashHelp())
 	case "clear":
 		r.clearSession()
 	case "history":
@@ -2037,10 +2031,138 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 	case "status", "st":
 		r.ui.Info(r.statusText())
 	default:
+		if r.handleSkillSlashCommand(parentCtx, cmd) {
+			return false
+		}
 		r.ui.Info(fmt.Sprintf("  Unknown command: /%s", cmd.Name))
-		r.ui.Info(slashHelpText(SortedCommands(r.cfg.Commands)))
+		r.ui.Info(r.slashHelp())
 	}
 	return false
+}
+
+func (r *ChatRepl) runSlashTurn(parentCtx context.Context, body string) {
+	r.turn++
+	turnErr := r.runEpisode(parentCtx, body, func(ctx context.Context) error {
+		return r.runTurn(ctx, body, nil, false)
+	})
+	if turnErr != nil {
+		if turnErr.cancelled {
+			r.ui.RenderInterrupted()
+			return
+		}
+		r.ui.Info(fmt.Sprintf("  Error: %v", turnErr))
+	}
+}
+
+func (r *ChatRepl) handleFileCommand(parentCtx context.Context, cmd SlashCommand, c Command) {
+	if c.Source == "plugin" {
+		prev := r.turnSkillNotice
+		r.turnSkillNotice = pluginCommandLabel(c)
+		defer func() { r.turnSkillNotice = prev }()
+	}
+	r.runSlashTurn(parentCtx, Expand(c.Body, cmd.Args))
+}
+
+func pluginCommandLabel(c Command) string {
+	plugin, _, ok := strings.Cut(c.Name, ":")
+	if ok && plugin != "" {
+		return fmt.Sprintf("/%s (plugin: %s)", c.Name, plugin)
+	}
+	return "/" + c.Name
+}
+
+func (r *ChatRepl) skillLabel(name string) string {
+	if r.cfg.SkillRegistry != nil {
+		if sk := r.cfg.SkillRegistry.Get(name); sk != nil {
+			return sk.UsageLabel()
+		}
+	}
+	return name
+}
+
+func (r *ChatRepl) activeTurnSkillLabels() []string {
+	var labels []string
+	if r.turnSkillNotice != "" {
+		labels = append(labels, r.turnSkillNotice)
+	}
+	for _, name := range r.carry.ActiveSkills() {
+		label := r.skillLabel(name)
+		if label != "" && !slices.Contains(labels, label) {
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
+func (r *ChatRepl) slashHelp() string {
+	help := slashHelpText(SortedCommands(r.cfg.Commands))
+	if r.cfg.SkillRegistry == nil {
+		return help
+	}
+	var names []string
+	for _, s := range r.cfg.SkillRegistry.List() {
+		if s.Meta.IsUserInvocable() {
+			names = append(names, "/"+s.DisplayName())
+		}
+	}
+	if len(names) == 0 {
+		return help
+	}
+	return strings.TrimRight(help, "\n") + "\n  Skills:\n    " + strings.Join(names, ", ") + "\n"
+}
+
+func (r *ChatRepl) handleSkillSlashCommand(parentCtx context.Context, cmd SlashCommand) bool {
+	if r.cfg.SkillRegistry == nil {
+		return false
+	}
+	raw := "/" + cmd.Name
+	if cmd.Args != "" {
+		raw += " " + cmd.Args
+	}
+	skillName, args, ok := r.cfg.SkillRegistry.ResolveCommand(raw)
+	if !ok {
+		return false
+	}
+	sk := r.cfg.SkillRegistry.Get(skillName)
+	if sk == nil {
+		return false
+	}
+	if sk.Meta.IsFork() {
+		if args == "" {
+			r.ui.Info(fmt.Sprintf("  Usage: /%s <arguments> (runs in %s subagent)", skillName, sk.Meta.Agent))
+			return true
+		}
+		prevTurnPrompt := r.turnSystemPrompt
+		prevNotice := r.turnSkillNotice
+		r.turnSystemPrompt = fmt.Sprintf("The user invoked fork skill %q. Call task with agent_type=%q, skill=%q, and prompt=%q.", skillName, sk.Meta.Agent, skillName, args)
+		r.turnSkillNotice = sk.UsageLabel() + " → " + sk.Meta.Agent
+		defer func() {
+			r.turnSystemPrompt = prevTurnPrompt
+			r.turnSkillNotice = prevNotice
+		}()
+		r.runSlashTurn(parentCtx, fmt.Sprintf("/%s %s", skillName, args))
+		return true
+	}
+
+	sessionID := ""
+	if r.sess != nil {
+		sessionID = r.sess.ID
+	}
+	cfg, err := skill.NewExecutor(r.cfg.SkillRegistry).Execute(skill.ContextWithSessionID(parentCtx, sessionID), skillName, args)
+	if err != nil {
+		r.ui.Info(fmt.Sprintf("  Error loading skill /%s: %v", skillName, err))
+		return true
+	}
+	if r.carry == nil {
+		r.carry = agent.NewSessionCarry()
+	}
+	r.carry.ApplySkill(skillName, cfg.SystemPrompt)
+	if args == "" {
+		r.ui.Info(DefaultStyles().Highlight.Render("  ✦ Using skill: "+sk.UsageLabel()) + fmt.Sprintf(" (Loaded skill: /%s; pass '/%s <task>' to run immediately)", skillName, skillName))
+		return true
+	}
+	r.runSlashTurn(parentCtx, fmt.Sprintf("/%s %s", skillName, args))
+	return true
 }
 
 // handleModelCommand implements /model: show current, list available, switch by
@@ -2654,6 +2776,12 @@ func (r *ChatRepl) statusText() string {
 			parts = append(parts, fmt.Sprintf("%s(%d)", name, mcpServers[name]))
 		}
 		fmt.Fprintf(&sb, "  MCP servers: %s\n", strings.Join(parts, ", "))
+	}
+
+	if active := r.activeTurnSkillLabels(); len(active) == 0 {
+		sb.WriteString("  Active skills: none\n")
+	} else {
+		fmt.Fprintf(&sb, "  Active skills: %s\n", strings.Join(active, ", "))
 	}
 
 	if len(pluginCmds) == 0 {

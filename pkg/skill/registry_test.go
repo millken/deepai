@@ -38,6 +38,11 @@ func TestRegistry_LoadFromDir(t *testing.T) {
 func TestRegistry_ResolveCommand(t *testing.T) {
 	dir := t.TempDir()
 	createSkillDir(t, filepath.Join(dir, "fix-issue"), "fix-issue", "Fix GitHub issue")
+	hiddenDir := filepath.Join(dir, "bg-only")
+	os.MkdirAll(hiddenDir, 0755)
+	if err := os.WriteFile(filepath.Join(hiddenDir, "SKILL.md"), []byte("---\nname: bg-only\ndescription: Background\nuser-invocable: false\n---\n\nBody.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	reg := NewRegistry()
 	reg.LoadFromDir(dir)
@@ -50,6 +55,7 @@ func TestRegistry_ResolveCommand(t *testing.T) {
 	}{
 		{"/fix-issue 123", "fix-issue", "123", true},
 		{"/fix-issue", "fix-issue", "", true},
+		{"/bg-only", "", "", false},
 		{"/nonexistent", "", "", false},
 		{"fix-issue 123", "", "", false},
 		{"", "", "", false},
@@ -356,25 +362,48 @@ func TestLoadAll_ProjectOverridesGlobal(t *testing.T) {
 	}
 }
 
-func TestLoadAll_PluginOverridesProject(t *testing.T) {
-	isolateGlobalSkills(t)
+func TestLoadAll_ProjectOverridesPluginAndPluginOverridesGlobal(t *testing.T) {
+	globalDir := t.TempDir()
 	projectDir := t.TempDir()
 	pluginDir := t.TempDir()
-	createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", "my-skill"), "my-skill", "Project version")
+	t.Setenv("HOME", globalDir)
+
+	createSkillDir(t, filepath.Join(globalDir, ".deepai", "skills", "my-skill"), "my-skill", "Global version")
 	createSkillDir(t, filepath.Join(pluginDir, "skills", "my-skill"), "my-skill", "Plugin version")
+	createSkillDir(t, filepath.Join(projectDir, ".deepai", "skills", "my-skill"), "my-skill", "Project version")
+
+	createSkillDir(t, filepath.Join(globalDir, ".deepai", "skills", "plugin-wins"), "plugin-wins", "Global fallback")
+	createSkillDir(t, filepath.Join(pluginDir, "skills", "plugin-wins"), "plugin-wins", "Plugin override")
+	if err := os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), []byte(`{"name":"code-review"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	reg := NewRegistry()
 	reg.LoadAll(projectDir, []string{pluginDir})
 
 	s := reg.Get("my-skill")
 	if s == nil {
-		t.Fatal("skill not found")
+		t.Fatal("my-skill not found")
 	}
-	if s.Meta.Description != "Plugin version" {
-		t.Errorf("plugin should override project, got %q", s.Meta.Description)
+	if s.Meta.Description != "Project version" || s.Source != "project" || s.Plugin != "" {
+		t.Errorf("project should override plugin and global, got desc=%q source=%q plugin=%q", s.Meta.Description, s.Source, s.Plugin)
 	}
-	if s.Source != "plugin" {
-		t.Errorf("source = %q, want %q", s.Source, "plugin")
+	if got := s.UsageLabel(); got != "my-skill" {
+		t.Errorf("project override UsageLabel() = %q, want %q", got, "my-skill")
+	}
+
+	p := reg.Get("plugin-wins")
+	if p == nil {
+		t.Fatal("plugin-wins not found")
+	}
+	if p.Meta.Description != "Plugin override" || p.Source != "plugin" || p.Plugin != "code-review" {
+		t.Errorf("plugin should override global, got desc=%q source=%q plugin=%q", p.Meta.Description, p.Source, p.Plugin)
+	}
+	if got := p.UsageLabel(); got != "plugin-wins (plugin: code-review)" {
+		t.Errorf("plugin UsageLabel() = %q, want %q", got, "plugin-wins (plugin: code-review)")
 	}
 }
 
@@ -690,7 +719,7 @@ Body.
 	}
 }
 
-func TestDescriptions_PrioritizesPluginAndProjectOverGlobal(t *testing.T) {
+func TestDescriptions_PrioritizesProjectAndPluginOverGlobal(t *testing.T) {
 	globalHome := isolateGlobalSkills(t)
 	projectDir := t.TempDir()
 	pluginRoot := t.TempDir()
@@ -721,8 +750,8 @@ func TestDescriptions_PrioritizesPluginAndProjectOverGlobal(t *testing.T) {
 	if prIdx < 0 || zigIdx < 0 || globIdx < 0 {
 		t.Fatalf("plugin/project/first-global skills must fit in 8000-byte budget; pr=%d zig=%d glob=%d", prIdx, zigIdx, globIdx)
 	}
-	if !(prIdx < zigIdx && zigIdx < globIdx) {
-		t.Fatalf("want plugin < project < global order, got pr=%d zig=%d global=%d", prIdx, zigIdx, globIdx)
+	if !(zigIdx < prIdx && prIdx < globIdx) {
+		t.Fatalf("want project < plugin < global order, got zig=%d pr=%d global=%d", zigIdx, prIdx, globIdx)
 	}
 	// Untagged skills rank behind global skills, so 40 global skills exceeding 8000B push equal-sized untagged out.
 	if strings.Contains(desc, "- /000-untagged ") {

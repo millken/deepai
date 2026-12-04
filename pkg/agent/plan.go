@@ -20,7 +20,7 @@ import (
 // prompt is naturally omitted in plan mode.
 var planToolNames = []string{
 	"read_file", "glob", "grep", "code_map",
-	"ask_clarification", "present_file",
+	"ask_clarification", "present_file", "skill",
 }
 
 const planModePrompt = `You are in plan mode. Your job is to explore the codebase and create an implementation plan — do NOT write or edit any project files.

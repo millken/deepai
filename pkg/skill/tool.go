@@ -29,8 +29,9 @@ func SkillTool(executor *Executor) models.Tool {
 			},
 			"required": []string{"name"},
 		},
-		Groups:  []string{"skill"},
-		Handler: makeSkillHandler(executor),
+		Groups:       []string{"skill"},
+		ParallelSafe: true,
+		Handler:      makeSkillHandler(executor),
 	}
 }
 
@@ -96,7 +97,8 @@ func makeSkillHandler(executor *Executor) models.ToolHandler {
 					// and carry that mislabel across the session (memory
 					// fencing/fact-source attribution).
 					Data: map[string]any{
-						"fork_agent_type": sk.Meta.Agent,
+						"fork_agent_type":  sk.Meta.Agent,
+						"fork_skill_label": sk.UsageLabel(),
 					},
 					Duration: time.Since(start),
 				}, nil
@@ -143,6 +145,10 @@ func makeSkillHandler(executor *Executor) models.ToolHandler {
 				Duration: time.Since(start),
 			}, nil
 		}
+		label := name
+		if sk != nil {
+			label = sk.UsageLabel()
+		}
 		return models.ToolResult{
 			CallID:   call.ID,
 			ToolName: call.Name,
@@ -150,6 +156,7 @@ func makeSkillHandler(executor *Executor) models.ToolHandler {
 			Content:  fmt.Sprintf("Skill %q loaded.", name),
 			Data: map[string]any{
 				"skill_name":    name,
+				"skill_label":   label,
 				"system_prompt": cfg.SystemPrompt,
 			},
 			Duration: time.Since(start),

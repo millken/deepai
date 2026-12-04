@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -152,6 +153,9 @@ func mergeConfig(base AgentTypeConfig, override *AgentTypeConfig, baseIsBuiltin 
 	if len(override.Skills) > 0 {
 		result.Skills = append([]string(nil), override.Skills...)
 	}
+	if override.Plugin != "" {
+		result.Plugin = override.Plugin
+	}
 	if override.OutputSchema != nil {
 		result.OutputSchema = override.OutputSchema
 	}
@@ -205,6 +209,7 @@ func resolveAgentTypeConfigResolved(t AgentType, workDir string, pluginAgentDirs
 			if cfg, err := loadAgentMDFileReported(pluginPath); err != nil {
 				problems = append(problems, err.Error())
 			} else if cfg != nil {
+				cfg.Plugin = readAgentPluginName(filepath.Dir(dir))
 				return mergeConfig(BuiltinAgentTypes[t], cfg, isBuiltin), problems, true
 			}
 		}
@@ -230,6 +235,19 @@ func loadAgentMDFileReported(path string) (*AgentTypeConfig, error) {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func readAgentPluginName(pluginRoot string) string {
+	data, err := os.ReadFile(filepath.Join(pluginRoot, ".claude-plugin", "plugin.json"))
+	if err == nil {
+		var m struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(data, &m) == nil && strings.TrimSpace(m.Name) != "" {
+			return strings.TrimSpace(m.Name)
+		}
+	}
+	return filepath.Base(filepath.Clean(pluginRoot))
 }
 
 // resolveLegacyToolSelectors maps removed builtin names (list_dir, find) onto

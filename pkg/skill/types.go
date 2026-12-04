@@ -14,6 +14,7 @@ type Skill struct {
 	Body   string      // markdown body (lazy loaded)
 	Loaded bool        // whether body has been loaded
 	Source string      // origin: "global", "project", "plugin", ""
+	Plugin string      // plugin name when Source == "plugin"
 	mtime  time.Time   // file modification time for hot reload
 }
 
@@ -72,6 +73,18 @@ func (s *Skill) DisplayName() string {
 		return s.Meta.Name
 	}
 	return s.Dir
+}
+
+// UsageLabel returns the display name, suffixed with plugin attribution when sourced from a plugin.
+func (s *Skill) UsageLabel() string {
+	if s == nil {
+		return ""
+	}
+	name := s.DisplayName()
+	if s.Plugin != "" {
+		return name + " (plugin: " + s.Plugin + ")"
+	}
+	return name
 }
 
 // DynamicInjection represents a parsed !`command` block.

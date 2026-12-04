@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -552,33 +553,34 @@ func emitToolCallEnd(emit func(AgentEvent), running models.ToolCall, result mode
 // (see removeAppliedSkillBody's doc comment for why it now stays resident).
 func (a *Agent) applySkillResult(ctx context.Context, sessionID string, result models.ToolResult, runMessages []models.Message) {
 	skillName, _ := result.Data["skill_name"].(string)
-	loadedSkillPrompt, _ := result.Data["system_prompt"].(string)
+	loadedSkillPrompt := strings.TrimSpace(func() string { s, _ := result.Data["system_prompt"].(string); return s }())
 
-	// Dedup: skip re-applying the exact same skill body that's already in
-	// the system prompt (compared by exact equality against
-	// appliedSkillPrompt, not substring — a substring check can
-	// false-positive on short bodies that happen to appear in other
-	// assembled prompt sections).
-	bodyAlreadyApplied := loadedSkillPrompt != "" && skillName != "" && skillName == a.ActiveSkill() &&
-		loadedSkillPrompt == a.appliedSkillPrompt
-	if loadedSkillPrompt != "" && !bodyAlreadyApplied {
-		a.removeAppliedSkillBody()
-		a.AppendSystemPrompt(loadedSkillPrompt)
-		a.appliedSkillPrompt = loadedSkillPrompt
+	if loadedSkillPrompt != "" {
+		if next, changed := upsertAppliedSkill(a.appliedSkills, skillName, loadedSkillPrompt); changed {
+			prevApplied := a.appliedSkillPrompt
+			a.removeAppliedSkillBody()
+			if prevApplied != "" && a.appliedSkillPrompt != "" {
+				a.appliedSkills = []appliedSkill{{name: skillName, prompt: loadedSkillPrompt}}
+				a.AppendSystemPrompt(loadedSkillPrompt)
+				a.appliedSkillPrompt = loadedSkillPrompt
+			} else {
+				a.appliedSkills = next
+				combined := joinAppliedSkills(a.appliedSkills)
+				a.AppendSystemPrompt(combined)
+				a.appliedSkillPrompt = combined
+			}
+		}
 	}
 	if skillName == "" {
 		return
 	}
-	// Only recompute the turn injection when the active skill actually
-	// changes (not on a same-skill reload).
 	activeSourceChanged := skillName != a.ActiveSkill()
 	a.activeSkill.Store(skillName)
-	// Carry the loaded skill onto the session so the next Run's fresh
-	// Agent starts with it active.
 	if a.session != nil {
 		a.session.activeSkill = skillName
 		if loadedSkillPrompt != "" {
-			a.session.skillPrompt = loadedSkillPrompt
+			a.session.appliedSkills = slices.Clone(a.appliedSkills)
+			a.session.skillPrompt = joinAppliedSkills(a.session.appliedSkills)
 		}
 	}
 	if activeSourceChanged {
