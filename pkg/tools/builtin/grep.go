@@ -182,7 +182,7 @@ func searchDir(root string, re *regexp.Regexp, extFilter map[string]bool, globPa
 		// Skip hidden / vendor dirs unless explicitly opted in.
 		if d.IsDir() && path != root {
 			name := d.Name()
-			if !includeHidden && (name == ".git" || name == "node_modules" || name == "vendor" || name == "__pycache__" || strings.HasPrefix(name, ".")) {
+			if !includeHidden && (globSkipDir(name) || strings.HasPrefix(name, ".")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -416,7 +416,7 @@ func GrepTool() models.Tool {
 				"type":             map[string]any{"type": "string", "description": "Filter by file type: go, py, js, ts, java, rust, c, cpp, rb, php, rs, sql, sh, html, css, json, yaml, xml, md, proto"},
 				"glob":             map[string]any{"type": "string", "description": "Filter files by glob pattern (e.g. *.txt). Use 'type' instead for common languages."},
 				"case_insensitive": map[string]any{"type": "boolean", "description": "Case-insensitive search (default: false)"},
-				"include_hidden":   map[string]any{"type": "boolean", "description": "Search inside .git/.github/vendor/node_modules/__pycache__ and dotfiles"},
+				"include_hidden":   map[string]any{"type": "boolean", "description": "Search inside .git/.github/vendor/node_modules/__pycache__/.zig-cache/zig-out/target and dotfiles"},
 				"context":          map[string]any{"type": "number", "description": "Number of context lines before and after each match (default: 0)"},
 				"files_only":       map[string]any{"type": "boolean", "description": "List only matching files with per-file match counts instead of every line (like grep -l); context is ignored"},
 				"max_results":      map[string]any{"type": "number", "description": "Maximum number of results (default: 50)"},

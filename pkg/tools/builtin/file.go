@@ -249,7 +249,11 @@ type globTruncatedResult struct {
 }
 
 func globSkipDir(name string) bool {
-	return name == ".git" || name == "node_modules" || name == "vendor" || name == "__pycache__"
+	switch name {
+	case ".git", "node_modules", "vendor", "__pycache__", ".zig-cache", "zig-out", "target":
+		return true
+	}
+	return false
 }
 
 func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, error) {
@@ -288,6 +292,9 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	if strings.Contains(pattern, "**") {
 		baseRoot, patSegs := splitGlobBase(pattern)
 		err = filepath.WalkDir(baseRoot, func(p string, d os.DirEntry, werr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if werr != nil {
 				return nil
 			}
@@ -435,7 +442,7 @@ func matchGlobSegments(patSegs, pathSegs []string) bool {
 func GlobTool() models.Tool {
 	return models.Tool{
 		Name:         "glob",
-		Description:  "List directory entries or find files matching a glob pattern (e.g. '*.go', '**/*.go'). Omit pattern to list root/path (defaults to '.'). Recursive '**' skips dotfiles and .git/node_modules/vendor/__pycache__ unless include_hidden=true. Returns a JSON array of paths, or {matches, total, truncated, note} when results exceed max_results (default 1000).",
+		Description:  "List directory entries or find files matching a glob pattern (e.g. '*.go', '**/*.go'). Omit pattern to list root/path (defaults to '.'). Recursive '**' skips dotfiles and .git/node_modules/vendor/__pycache__/.zig-cache/zig-out/target unless include_hidden=true. Returns a JSON array of paths, or {matches, total, truncated, note} when results exceed max_results (default 1000).",
 		Groups:       []string{"builtin", "file_ops"},
 		ParallelSafe: true,
 		InputSchema: map[string]any{
@@ -444,7 +451,7 @@ func GlobTool() models.Tool {
 				"pattern":        map[string]any{"type": "string", "description": "Glob pattern (e.g. '*.go', '**/*.go'; defaults to '*' when omitted)"},
 				"root":           map[string]any{"type": "string", "description": "Root directory for relative patterns or directory listing (defaults to '.')"},
 				"path":           map[string]any{"type": "string", "description": "Alias of root"},
-				"include_hidden": map[string]any{"type": "boolean", "description": "Include dotfiles and .git/node_modules/vendor/__pycache__ directories (default: false)"},
+				"include_hidden": map[string]any{"type": "boolean", "description": "Include dotfiles and .git/node_modules/vendor/__pycache__/.zig-cache/zig-out/target directories (default: false)"},
 				"max_results":    map[string]any{"type": "number", "description": "Maximum paths to return before truncating (default: 1000)"},
 			},
 		},

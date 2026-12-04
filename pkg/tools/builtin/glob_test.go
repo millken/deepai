@@ -3,6 +3,7 @@ package builtin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -95,8 +96,11 @@ func TestGlobHandler_MultiGlobstarIncludeHiddenAndBuildDirs(t *testing.T) {
 	mustWrite("pkg/a/regular.go")
 	mustWrite("__pycache__/testdata/ignored.go")
 	mustWrite(".hidden/testdata/sec.go")
+	mustWrite(".zig-cache/testdata/cache.go")
+	mustWrite("zig-out/testdata/out.go")
+	mustWrite("target/testdata/bin.go")
 
-	// Default ** keeps build/ and dist/ while skipping dotfiles and __pycache__.
+	// Default ** keeps build/ and dist/ while skipping dotfiles, __pycache__, and Zig/Rust build output dirs.
 	res, err := GlobHandler(context.Background(), models.ToolCall{
 		ID:        "g3",
 		Name:      "glob",
@@ -133,8 +137,10 @@ func TestGlobHandler_MultiGlobstarIncludeHiddenAndBuildDirs(t *testing.T) {
 		t.Fatalf("unmarshal hidden: %v", err)
 	}
 	if !slices.Contains(got, filepath.Join(dir, ".hidden/testdata/sec.go")) ||
-		!slices.Contains(got, filepath.Join(dir, "__pycache__/testdata/ignored.go")) {
-		t.Fatalf("include_hidden missed hidden/__pycache__: %v", got)
+		!slices.Contains(got, filepath.Join(dir, "__pycache__/testdata/ignored.go")) ||
+		!slices.Contains(got, filepath.Join(dir, "target/testdata/bin.go")) ||
+		!slices.Contains(got, filepath.Join(dir, "zig-out/testdata/out.go")) {
+		t.Fatalf("include_hidden missed hidden/__pycache__/zig-out/target: %v", got)
 	}
 
 	// Zero matches must serialize as "[]", never "null".
@@ -166,6 +172,19 @@ func TestGlobHandler_MultiGlobstarIncludeHiddenAndBuildDirs(t *testing.T) {
 	}
 	if !slices.Contains(got, "pkg") || !slices.Contains(got, "testdata") {
 		t.Fatalf("empty args listing = %v, want pkg and testdata", got)
+	}
+}
+
+func TestGlobHandler_CancelledContextAbortsWalk(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := GlobHandler(ctx, models.ToolCall{
+		ID:        "gc",
+		Name:      "glob",
+		Arguments: map[string]any{"root": t.TempDir(), "pattern": "**/*.go"},
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled ** walk err = %v, want context.Canceled", err)
 	}
 }
 
