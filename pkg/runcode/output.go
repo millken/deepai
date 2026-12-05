@@ -1,6 +1,7 @@
 package runcode
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -9,11 +10,11 @@ import (
 	"github.com/millken/deepai/pkg/models"
 )
 
-// Rendering budgets (§6.2/§6.3). Successful return values are emitted in full
-// (bounded at 1 MiB by maxReturnBytes in qjs.go) so structured payloads up to
-// the agent's offload threshold stay intact in-context and larger ones are
-// written to disk by offloadIfNeeded for recall_output instead of being
-// irrecoverably truncated at 2 KiB.
+// Rendering budgets (§6.2/§6.3). Successful return values and console logs are
+// emitted in full (each bounded at 1 MiB in qjs.go) so payloads up to the
+// agent's offload threshold stay intact in-context and larger ones are written
+// to disk by offloadIfNeeded for recall_output instead of being irrecoverably
+// truncated early.
 const (
 	writesLineMaxBytes = 600 // single-line writes: cap so the offload tail preview keeps it whole
 	failureTextMax     = 16 << 10
@@ -102,11 +103,20 @@ func previewResult(v any) string {
 	if v == nil {
 		return "undefined"
 	}
-	b, err := json.Marshal(v)
-	if err != nil {
+	// Emit string returns verbatim as multi-line text rather than a single-line
+	// JSON-escaped string ("\n", "\t", "\"", "\u003c"): scripts routinely return
+	// formatted code slices or summaries, and line-preserving output also keeps
+	// offload tail previews legible.
+	if s, ok := v.(string); ok {
+		return strings.TrimRight(s, "\n")
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		return fmt.Sprintf("%v", v)
 	}
-	return string(b)
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 func capFailureText(content, writes string) string {
@@ -230,7 +240,9 @@ func resultData(out RunOutput, script string) map[string]any {
 		data["edited_paths"] = edited
 	}
 	if out.Value != nil {
-		if b, err := json.Marshal(out.Value); err == nil {
+		if s, ok := out.Value.(string); ok {
+			data["return_bytes"] = len(s)
+		} else if b, err := json.Marshal(out.Value); err == nil {
 			data["return_bytes"] = len(b)
 		}
 	}

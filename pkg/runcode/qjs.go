@@ -21,6 +21,12 @@ const jsMemoryLimit = 256 << 20
 // maxReturnBytes is the 1 MiB hard cap on the script's return value (§6.1).
 const maxReturnBytes = 1 << 20
 
+// defaultMaxLogBytes is the 1 MiB default cap on captured console.log output
+// (§6.1). Aligned with maxReturnBytes so logs up to the agent's 24 KiB offload
+// threshold stay intact in-context and larger logs offload cleanly to disk for
+// recall_output instead of being irrecoverably truncated at 8 KiB.
+const defaultMaxLogBytes = 1 << 20
+
 // enginePrelude sets up the request/settle machinery WITHOUT any user code:
 // evaluating it is bounded machine setup, so the script budget clock can start
 // only after it completes — otherwise first-run wazero compilation (~360ms)
@@ -98,7 +104,9 @@ type qjsEngine struct{}
 // NewEngine returns the run_code script engine.
 func NewEngine() Engine { return qjsEngine{} }
 
-// cappedWriter collects console output with a hard cap (§6.1, 8 KiB).
+// cappedWriter collects console output up to limit bytes (default
+// defaultMaxLogBytes, configurable via Limits.MaxLogBytes) so a runaway loop
+// cannot exhaust host memory while normal logs still reach the offload path.
 type cappedWriter struct {
 	mu    sync.Mutex
 	buf   strings.Builder
@@ -162,7 +170,11 @@ func (e qjsEngine) Run(ctx context.Context, script string, host Host, lim Limits
 	// Nested events (§7.2 Phase 2) flow through the ctx-injected sink — the
 	// same injection pattern as WithDispatch; the Engine interface stays put.
 	jrn := newJournal(tools.NestedEventSinkFromContext(ctx))
-	logs := &cappedWriter{limit: 8 << 10}
+	maxLogBytes := lim.MaxLogBytes
+	if maxLogBytes <= 0 {
+		maxLogBytes = defaultMaxLogBytes
+	}
+	logs := &cappedWriter{limit: maxLogBytes}
 	resCh := make(chan vmResult, 1)
 	preludeDone := make(chan error, 1)
 
@@ -399,7 +411,11 @@ func parseDone(s string) vmResult {
 		if len(env.Value) > 0 {
 			_ = json.Unmarshal(env.Value, &value)
 		}
-		if b, err := json.Marshal(value); err == nil && len(b) > maxReturnBytes {
+		if s, ok := value.(string); ok {
+			if len(s) > maxReturnBytes {
+				return vmResult{outcome: OutcomeError, errText: fmt.Sprintf("return value exceeds the 1 MiB cap (%d bytes)", len(s))}
+			}
+		} else if b, err := json.Marshal(value); err == nil && len(b) > maxReturnBytes {
 			return vmResult{outcome: OutcomeError, errText: fmt.Sprintf("return value exceeds the 1 MiB cap (%d bytes)", len(b))}
 		}
 		return vmResult{outcome: OutcomeOK, value: value}
