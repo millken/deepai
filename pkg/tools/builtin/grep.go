@@ -82,7 +82,7 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		}
 		matches = fileMatches
 	} else {
-		matches, err = searchDir(path, re, extFilter, globPatterns, maxResults, includeHidden)
+		matches, err = rgSearchDirOrWalk(ctx, path, re, extFilter, globPatterns, maxResults, includeHidden)
 		if err != nil {
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, err
 		}
@@ -168,10 +168,13 @@ func compileGrepPattern(pattern string, caseInsensitive bool) (*regexp.Regexp, e
 	return regexp.Compile(flags + pattern)
 }
 
-func searchDir(root string, re *regexp.Regexp, extFilter map[string]bool, globPatterns []string, maxResults int, includeHidden bool) ([]grepMatch, error) {
+func searchDir(ctx context.Context, root string, re *regexp.Regexp, extFilter map[string]bool, globPatterns []string, maxResults int, includeHidden bool) ([]grepMatch, error) {
 	var matches []grepMatch
 
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err != nil {
 			return nil
 		}
