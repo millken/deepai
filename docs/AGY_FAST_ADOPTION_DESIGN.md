@@ -1,6 +1,6 @@
-# agy-fast 优点吸纳设计(草案 v5)
+# agy-fast 优点吸纳设计(草案 v6)
 
-> 状态:**待终审**,未合入。各项决策已逐轮评审,待评审问题清零;合入后按第五节分阶段实施。v1 → v2:`rg` 加速由部分采纳升为采纳项(F9);F1 `bash` 输出卫生经评审移入不采纳。v2 → v3:F3 定为扩展 `edit_file`,不新增工具(评审决定)。v3 → v4:F2 启动快照由采纳降为待定(评审质疑成立:收益未被测量)。v4 → v5:F9 `--no-ignore` 经评审确认,待评审问题清零。
+> 状态:**待终审**,未合入。各项决策已逐轮评审,待评审问题清零;合入后按第五节分阶段实施。v1 → v2:`rg` 加速由部分采纳升为采纳项(F9);F1 `bash` 输出卫生经评审移入不采纳。v2 → v3:F3 定为扩展 `edit_file`,不新增工具(评审决定)。v3 → v4:F2 启动快照由采纳降为待定(评审质疑成立:收益未被测量)。v4 → v5:F9 `--no-ignore` 经评审确认,待评审问题清零。v5 → v6(回应 PR #84 评审):F9 目标由"两后端逐条一致"修正为"对外契约不变"(实测 10 处差异,撤回 `--max-filesize 2M` 与 `--crlf`),补齐安全前提;F3 补重复路径校验与 `aging.go`;F4 补软链接与 `.git` 细节;F2 勘误。
 > 调研对象:[INK-Q/agy-fast](https://github.com/INK-Q/agy-fast)(MIT,Google Antigravity 的本地 MCP 加速插件:TypeScript 零依赖,5 个合并工具 + 1 个 `SessionStart` 钩子 + 路由规则)。
 > 参考资料:其 `README.zh-CN.md`、`docs/ANALYSIS_REPORT.zh-CN.md`(55 会话 / 8,446 轮轨迹分析)、`rules/AGENTS.md`、`src/tools/*.ts`、`src/utils/{output-filter,snapshot}.ts`。
 
@@ -48,7 +48,7 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 | F6 | **批量只读检索**:1 次调用并发执行多条 `text/regex/glob/fuzzy/git 只读` 查询 | 对应 `batch_search`。合并后可做统一输出预算,避免单个大结果挤占上下文。 |
 | F7 | **并发检查执行器**:≤N 条独立命令并发 + 每条超时 + 共享预算 | 对应 `run_checks`。`go vet` + `go test` + `lint` 类检查合并省轮次,共享预算避免一条卡死拖住整批。 |
 | F8 | **多文件多区间切片** + 语言覆盖扩展(CSS/HTML/Vue/Markdown/JSON/YAML) | 对应 `read_slices`/`quick_outline`;新工具做薄层,复用 `code_map` 的 `extractSymbols` 与 `read_file` 的行切片。语言扩展同时惠及 `code_map`。 |
-| F9 | **搜索走 `rg`(有则启用,没有不影响)**:`grep` 与 F6 `batch_search` 的文本/正则查询优先交给本地 `rg`,不可用或任何异常时无感回退现有 Go 遍历 | 大仓库逐文件全量读取是 `grep` 的主要耗时;`rg` 并行 + 预过滤。纯增量:两后端结果与输出格式逐条一致,模型无感知(默认不认 `.gitignore`,见 F9 细节)。 |
+| F9 | **搜索走 `rg`(有则启用,没有不影响)**:`grep` 与 F6 `batch_search` 的文本/正则查询优先交给本地 `rg`,不可用或任何异常时无感回退现有 Go 遍历 | 大仓库逐文件全量读取是 `grep` 的主要耗时;`rg` 并行 + 预过滤。纯增量:对外契约不变(参数语义、返回结构、同次调用内稳定),有/无 `rg` 只影响耗时与边角命中差异(默认不认 `.gitignore`,见 F9 细则)。 |
 
 ### 部分采纳
 
@@ -91,7 +91,7 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 
 总量硬上限 1,500 字节,按"项目 → git → 目录树"的顺序分配预算,目录树最后拿剩余。所以**大小可控,内容完整度不可控**。
 
-**若要做,可验证的最小形态**:只注入分支 + 最近 3 条提交(约 200 B,内容完全可控),先在 deepai 自己的轨迹上度量"开场前 3 轮里有多少是纯定向探索"(`TurnMetrics` 只记 token,需要在 `FileMetricsSink` 里加每轮工具名序列才能看到)。没有这份数据之前不实施。
+**若要做,可验证的最小形态**:只注入分支 + 最近 3 条提交(约 200 B,内容完全可控),先在 deepai 自己的轨迹上度量"开场前 3 轮里有多少是纯定向探索"。**无需改 sink**(评审勘误):`ToolResultMetric` 已记录 `Turn` 与 `ToolName`(`metrics.go:58-60`),从现有 `FileMetricsSink` 输出里按 `turn <= 3` 聚合即可。该 sink 需经环境变量开启(`config_env.go:155`),默认不写。没有这份数据之前不实施。
 
 ## 五、分阶段实施方案
 
@@ -100,35 +100,72 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 无 schema 变更,先行。Phase 3 的批量检索依赖 F9 的检索内核。
 
 **F9 细节**
-- 新增 `pkg/tools/builtin/ripgrep.go`:`rgAvailable()` 进程内探测一次并缓存(`exec.LookPath` + `rg --version`,2 秒超时),失败即永久回退;可用路径经 `DEEPAI_RG_PATH` 覆盖。**不经 sandbox**:`grep` 本就是进程内直接读文件的只读工具,`rg` 同权;这也绕开 bwrap 只绑定 `/usr`、Landlock 只放行 `/usr` 系路径导致 Homebrew(`/opt/homebrew`)与 `~/.cargo` 安装的 `rg` 不可达的问题。
-- `grep` 的目录搜索改为:可用 `rg` 时走 `rg --json --no-config --no-messages --max-filesize 2M --crlf`,解析 `match` 事件为既有 `grepMatch{File, Line, Content}`;`context` 行仍由现有 `renderMatchesWithContext` 渲染。输出格式、`Data` 字段、读门槛盖章、虚拟路径展示、`max_results` 封顶提示全部不变。
-- **语义对齐(两后端结果一致的硬约束)**:`--no-ignore`(**评审确认**:不认 `.gitignore`,保持纯增量;deepai 的 Go 遍历不认 `.gitignore`,rg 默认认,已实测会漏掉被忽略文件)与 `--hidden` 由 `include_hidden` 决定(现行为:默认跳过隐藏目录与点文件);显式过滤 `isBinaryExt`/`type` 扩展名与 `glob` 文件名模式,保持与 Go 后端逐条等价。
-- **正则方言差异**:`grep` 用 Go RE2 编译校验,`rg` 是 Rust regex;`(?i)` 等 perl 标志实测兼容。为守住一致,保留 Go 编译作前置校验,仅当 `regexp` 与 Rust 方言都接受的语法才走 rg;含 RE2 不支持的特性(回溯引用、环视)或 rg 以 `--engine pcre2` 才能跑的查询,直接回退 Go 后端报错。
-- 回退触发:探测失败、spawn 错误、超时、输出超上限、解析失败——任何一种都整条查询回退 Go 遍历,对模型完全透明。
-- 测试:同一 fixture 分别以 rg 后端与强制 Go 后端跑,断言结果逐条一致(等价于 agy-fast 的 `forceNodeFallback` 对照测试,`test/batch-search.test.ts:262`)。
-- **glob 不走 rg**:现 `glob` 仅对 `**` 模式做 WalkDir,单层模式走 `filepath.Glob`/`ReadDir`,已是毫秒级,收益不值一次进程启动(~2ms 起,加上解析开销),保持现状。
+
+**调用方式与安全前提(评审意见,已采纳并写死)**
+- 必须直调 `exec.CommandContext`,**不经 shell**。
+- 必须传 `--no-config`:`RIPGREP_CONFIG_PATH` 指向的配置文件里可以写 `--pre`,从而触发任意命令执行。探测用的 `rg --version` 同样带上。
+- pattern 一律经 `-e <pattern>` 传入,路径放在 `--` 之后。实测:不带 `-e` 时,pattern `--pre=/usr/bin/true` 会被 rg 解析成**命令行开关**(命中文件数从 7 变成 0);带上 `-e` 后只是字面量(无命中,exit 1)。模型给出的 pattern 完全可能是这个形态。
+- **不经 sandbox**:`grep` 本就是进程内直接读文件的只读工具,`rg` 同权;bwrap(`bwrap.go:31`)与 Landlock(`landlock.go:88`)只放行 `/usr`、`/bin`、`/lib`、`/lib64`、`/etc`,经 sandbox 会够不着 Homebrew(`/opt/homebrew`)与 `~/.cargo` 安装的 `rg`。
+- 新增 `pkg/tools/builtin/ripgrep.go`:`rgAvailable()` 进程内探测一次并缓存(`exec.LookPath` + `rg --version --no-config`,2 秒超时),失败即永久回退;可用路径经 `DEEPAI_RG_PATH` 覆盖。
+
+**目标修正:不要求两后端逐条一致,只保证对外契约不变**
+
+评审意见要求"同一 fixture 两后端逐条一致"。实测后结论是:**做不到,也不该作为目标**。两后端的差异不止评审列出的 3 处,下面逐项给出实测证据(rg 15.1.0,macOS),并说明各自的处置。
+
+| # | 差异 | 实测证据 | 处置 |
+|---|---|---|---|
+| 1 | **输出顺序** | rg 多线程,3 次运行顺序相同但与 `WalkDir` 的字典序不同(`./a/z.txt ./a.b ./b.txt` 对 `./a.b ./a/z.txt ./b.txt`);`--sort path` 可对齐,但 rg 自述排序会**放弃并行**,8.7 GB 模块缓存上实测 8.9s → 37.1s | 不加 `--sort`。内存中按 `filepath.Clean` 后的路径排序,保住并行 |
+| 2 | **`max_results` 截断子集** | 排序只对已取回的命中生效,rg 取到第 50 条就停,截出的子集仍可能不同 | 截断时只保证**总数封顶**与"已截断"提示,不保证子集相同 |
+| 3 | **默认跳过目录** | `--no-ignore` 下 rg 不再跳过 `node_modules` 等(命中 2 个);加 `-g '!node_modules/'` 后为 0,且**任意深度都生效**,不影响 `--hidden` 对隐藏文件的搜索 | 按 `globSkipDir` 清单逐个传 `-g '!<dir>/'`,与 `include_hidden` 联动 |
+| 4 | **`.git` 不会自动排除** | `--no-ignore --hidden` 下 rg 会搜进 `.git/`(`./.git/probe.txt` 命中) | 恒传 `-g '!.git/'`,即使 `include_hidden=true`。Go 后端同样显式跳过 `.git`(`grep.go:185`) |
+| 5 | **显式路径不受过滤影响** | 显式传入的隐藏文件、`.git` 内文件、隐藏目录都会被搜;显式根目录位于被排除目录下时也照常搜(与 Go 后端行为一致) | 不处理,与 Go 后端一致 |
+| 6 | **`--max-filesize` 对显式文件无效** | 2.5 MB 的 `big.txt` 作为目录遍历命中时被跳过,显式传入时照常命中 | **撤回 `--max-filesize 2M`**。评审建议 Go 后端同步加 2 MB 上限以对齐,但两后端都加会**减少现有 `grep` 的命中**,属于行为变更。保留 Go 后端现状 |
+| 7 | **二进制文件判定** | Go 后端只嗅前 8000 字节,且**开头有 NUL 即整个文件跳过**。rg 默认搜到 NUL 即停:`pre\n\0\nhit\n` 里 NUL **之后**的 `hit` 仍会报出 1 条;`9000a\0\nhit` 也命中(Go 后端同样视为文本) | 不对齐。rg 多报出的那几条真实存在于文件中,不算错误命中 |
+| 8 | **`--crlf` 改变 `$` 语义** | `foo$` 对 `foo\r\n`:不加 `--crlf` 不命中,加了命中;Go RE2 中 `$` 只匹配 `\n` 之前 | **撤回 `--crlf`**。不加时与 Go 后端一致,但命中行文本带尾部 `\r`,需 `TrimSuffix("\r")` |
+| 9 | **Unicode 字符类** | Go RE2 的 `\w`、`\b` 只认 ASCII,`(?i)` 做 Unicode 折叠。rg 默认全 Unicode(`\w+` 命中"中"),`--no-unicode` 下与 Go **基本**对齐(`\w`、`\b`、`(?i)` 三项均一致),但仍有残差:Go 把 `\pN`、`\PL` 识别为合法且可匹配"中",`--no-unicode` 下不匹配 | 加 `--no-unicode`,覆盖常见查询;残差接受 |
+| 10 | **正则方言** | 两侧互有对方不接受或行为不同的语法(实测:`a**` Go 拒绝、rg 接受;`\Q…\E`、`(?x)` rg 拒绝) | 保留 Go 编译作前置校验,Go 拒绝的直接报错、不走 rg;其余接受 |
+
+真正需要守住的只有三件事,它们才是模型可见的契约:
+
+1. **参数语义不变**:`pattern`、`path`、`type`、`glob`、`case_insensitive`、`include_hidden`、`context`、`files_only`、`max_results` 的含义与现在一样。
+2. **返回结构不变**:`file:line: content` 文本、`Data` 字段、读门槛盖章、虚拟路径展示、封顶提示全部沿用,`context` 行仍由现有 `renderMatchesWithContext` 渲染。
+3. **同一次调用内结果稳定**:按路径排序。
+
+"有没有 rg"只影响**耗时**和边角上的命中差异,不影响模型如何使用这个工具。这比追求逐条一致更实际,也与 agy-fast 自己的做法一致:它的 rg 与 Node 回退之间同样存在方言与边角差异,一致性测试覆盖的是常用形态而非全部。
+
+**回退触发**(任何一种都整条查询回退 Go 遍历,对模型透明):探测失败、spawn 错误、超时、输出超上限、rg 以 exit 2 退出且不是已知的正则错误、解析失败。
+
+**测试**分两组:
+- 契约测试(必过):同一 fixture 在 rg 后端与强制 Go 后端下,断言返回结构与字段相同、未截断时按路径排序后**集合相等**( fixture 只含 ASCII 文本、LF 换行、无 NUL、无超 2 MB 文件,且不用 Unicode 字符类)。安全用例:pattern `--pre=…` 不被当成开关;`RIPGREP_CONFIG_PATH` 指向含 `--pre` 的配置时不执行任何命令。
+- 差异固化测试(记录已知差异,防止无声漂移):上表 #7、#8、#9 各一条,断言的是**当前的差异行为**,不是相等。
+
+**glob 不走 rg**:现 `glob` 仅对 `**` 模式做 WalkDir,单层模式走 `filepath.Glob`/`ReadDir`,已是毫秒级,收益不值一次进程启动,保持现状。
 
 ### Phase 2 — 跨文件原子编辑(F3 + F4 + F5)
 
 **F3 细节(扩展 `edit_file`,不新增工具)**
 - 形态:`files: [{path, edits}]`,每项的 `edits` 与现有单文件多 hunk 完全同构;`files` 与顶层 `path` 互斥,两者都没有则报错。不引入 `create`/`overwrite`/`dryRun`——新建文件仍用 `write_file`。
-- **`required` 必须从 `["path"]` 改为可省略**:`validateArgs` 在 handler 之前跑(`registry.go:462`),不改则多文件调用到不了 handler。
+- **`required` 必须从 `["path"]` 改为可省略**:`validateArgs` 在 handler 之前跑(`registry.go:462`),不改则多文件调用到不了 handler。数组项内部保留 `required: ["path", "edits"]`,由 `validateArgs` 第 513–539 行的完整 jsonschema 校验兜底(前段的缺参快查只看顶层 `required`)。
+- **重复路径必须报错(评审补充)**:`files[]` 中两项经规范化与软链接解析后指向同一文件时,后写覆盖前写。校验键直接复用 `ReadTracker` 的 `absKey` 逻辑(`readtracker.go:94`,`EvalSymlinks` + `Abs`),发现重复即整批拒绝,报错要求模型合并到同一项的 `edits[]`。
 - 复用方式:把 `editByHunks` 的主体抽成"对给定内容解析并应用 hunk"的纯函数(解析、行窗口、`locateOldString`、重叠检测、拼接),单文件与多文件两个入口共用,错误前缀由调用方加(现 `edits[%d]:` / 多文件 `files[%d].edits[%d]:`)。
 - 全部文件先在内存里解析成功,再统一落盘;任一文件失配则零写入,沿用 `nearestMissHint` 与窗口外命中提示。
 - **读门槛**:每个文件单独过 `ReadTracker.CheckEdit`,报错点名是哪个文件没读或已变。
 
-**F3 需要同步改的三处消费者(均已对码核实,漏改会让 review gate 漏报或 TUI 不显示 diff)**
+**F3 需要同步改的四处消费者(均已对码核实,漏改会让 review gate 漏报、TUI 不显示 diff 或确认消息被过早截断)**
 
 | 位置 | 现状 | 需改为 |
 |---|---|---|
 | `recordEditedFile`(`session_carry.go:318`) | 只读顶层 `args["path"]` | 多文件形态下遍历 `files[]`,逐个记录,否则 review gate 看不到这些改动 |
 | `renderToolDiff`(`tooldisplay.go:28`) | 只认 `args["edits"]` 与顶层 `path` | 多文件按文件各渲染一组 hunk diff;`Data` 需带每个文件的路径 |
 | `run_code` 的 `editedPaths` / `writeItemText`(`runcode/journal.go:138`、`output.go:194`) | 只读顶层 `path` | 脚本内调 `edit_file` 走多文件形态时同样要能列出路径 |
+| `aging.go:26` 的 `"edit_file"` 预算 `{1: 300, 2: 300, 3: 300}` | 按"确认消息 p99 < 105 B"定档(评审补充) | 多文件的确认消息按文件数增长(每文件约 30 B),要调高该档或让多文件结果走 `"default"` 档,否则下一轮起摘要被截 |
 
 `breaker.go` 的 `extractPathFromArgs` 取不到路径时只是不按路径去重,行为可接受,不改。
 
 **F4 细节**
-- 写路径统一改为:同目录临时文件 + `os.Rename`,写前保留原文件 mode、BOM、换行风格,软链接解析到目标;拒绝 `.git` 内部路径。`write_file` 同步受益。
+- 写路径统一改为:临时文件 + `os.Rename`,写前保留原文件 mode、BOM、换行风格。`write_file` 同步受益。
+- **软链接**(评审提醒,已采纳):先 `filepath.EvalSymlinks` 解析目标,**临时文件建在目标文件所在目录**,再 `os.Rename` 到目标路径。建在软链接自身所在目录会有两个问题:跨文件系统时 `Rename` 报 `EXDEV`;直接 `Rename` 到软链接路径会把软链接本身替换成普通文件。目标不存在(新建)时退回其父目录。
+- **`.git` 拒写**(评审提醒,已采纳):逻辑路径与软链接解析后的路径**都要检查**;按**路径段**匹配(`.git`),不做子串匹配,避免误伤 `.github`、`.gitignore`、`git.go`。
 
 **F5 细节**
 - 可选 `verify`(单条命令,复用 `sandbox.ExecDirect`;输出走与 `bash` 相同的 50 KB 上限与 offload 路径)。
@@ -149,6 +186,6 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 ## 六、验证方法
 
 - 每阶段前后用同一组任务做 A/B,指标取自现有 `TurnMetrics` / `FileMetricsSink`(`pkg/agent/metrics.go`):每任务模型轮次、工具调用数、工具返回字节占比(`ContextBytes.ToolFraction`)、未命中缓存的输入 token。
-- 单测:跨文件编辑的"任一失配零写入";`required` 放开 `path` 后,既无 `path` 也无 `files` 仍报错;读门槛逐文件生效;CRLF/BOM/权限/软链接 round-trip;`.git` 拒写;`run_checks` 的超时与共享预算;`batch_search` 的 git 白名单拒绝;`grep` 的 rg 后端与 Go 后端在同一 fixture 上结果逐条一致,探测失败/spawn 错误/超时/坏输出四种路径均回退。
+- 单测:跨文件编辑的"任一失配零写入";`required` 放开 `path` 后,既无 `path` 也无 `files` 仍报错,数组项缺 `edits` 仍报错;`files[]` 重复路径(含经软链接指向同一文件)报错;读门槛逐文件生效;CRLF/BOM/权限 round-trip;软链接编辑后仍是软链接且指向同一目标;`.git` 拒写且 `.github`/`.gitignore` 不受影响;`run_checks` 的超时与共享预算;`batch_search` 的 git 白名单拒绝。`grep` 的测试见 F9 细则(契约 + 差异固化两组),另含探测失败/spawn 错误/超时/坏输出四种回退路径。
 - 轮次与 token 的收益需要真实轨迹验证,本文只承诺方向,不照搬 agy-fast 的百分比。
 
