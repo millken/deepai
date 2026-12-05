@@ -49,7 +49,7 @@ func toolMessageContent(result models.ToolResult) string {
 	if result.Error != "" {
 		s = result.Error
 	}
-	// recall_output already capped its page. Skipping the 50KB store cap
+	// recall_output already capped its page. Skipping the store cap
 	// keeps that page, including the next-offset notice, intact. The cap
 	// inside the tool is what bounds a multi-megabyte recall.
 	if result.ToolName == "recall_output" {

@@ -26,13 +26,17 @@ const (
 	// are preserved verbatim (some providers reject nil Arguments).
 	compactToolCallArgsKeep = 512
 	// maxToolContentBytes is a hard cap applied when storing tool results in
-	// runMessages. Prevents individual bash/web-fetch outputs from inflating
-	// the context beyond any provider's practical limit.
-	maxToolContentBytes = 50_000
+	// runMessages. Kept above offloadThresholdBytes (2× headroom) so non-offloaded
+	// results up to 64 KiB and ToolDataNoOffload deliverables (e.g. code_map
+	// include_content) are not silently truncated before/after offload.
+	maxToolContentBytes = 128 * 1024
 	// offloadThresholdBytes is the size above which a tool result is written
 	// to disk and replaced in-context with a short ref plus a tail preview.
-	// AgentConfig.OffloadBytes overrides it; 0 keeps this default.
-	offloadThresholdBytes = 24 * 1024
+	// Aligned with recall_output's 64 KiB max page size so coding outputs that
+	// would immediately be recalled in one page stay in-context on age 0 (with
+	// aging.go compressing them on later turns). AgentConfig.OffloadBytes
+	// overrides it; 0 keeps this default.
+	offloadThresholdBytes = 64 * 1024
 )
 
 // bytesPerToken is the single calibrated bytes-per-token ratio used by every

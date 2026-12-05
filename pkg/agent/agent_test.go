@@ -1702,15 +1702,15 @@ func (p *offloadTestProvider) Stream(ctx context.Context, req llm.ChatRequest) (
 }
 
 // TestOffload_LargeResultWrittenToDisk verifies that a tool result exceeding
-// the offload threshold (24KB) is written to disk and replaced in-context with
+// the offload threshold (64 KiB) is written to disk and replaced in-context with
 // a short ref plus a tail preview. The full body stays on disk.
 func TestOffload_LargeResultWrittenToDisk(t *testing.T) {
 	tmpDir := t.TempDir()
 	offloadDir := tmpDir + "/offload"
 
-	// Generate 30KB of content (200 lines × ~150 chars).
+	// Generate ~75 KiB of content (500 lines × ~150 chars), above the 64 KiB threshold.
 	var contentBuilder strings.Builder
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 500; i++ {
 		fmt.Fprintf(&contentBuilder, "line %03d: %s\n", i, strings.Repeat("x", 140))
 	}
 	largeContent := contentBuilder.String()
@@ -1768,7 +1768,7 @@ func TestOffload_LargeResultWrittenToDisk(t *testing.T) {
 	if strings.Contains(toolMsg.Content, "line 000:") {
 		t.Fatalf("offload stub inlined the head of the output: %q", toolMsg.Content[:min(200, len(toolMsg.Content))])
 	}
-	if !strings.Contains(toolMsg.Content, "line 199:") {
+	if !strings.Contains(toolMsg.Content, "line 499:") {
 		t.Fatalf("offload stub dropped the tail: %q", toolMsg.Content)
 	}
 	// The full output should be on disk.
@@ -2008,10 +2008,10 @@ func TestOffload_NoOffloadFlagKeepsContentInContext(t *testing.T) {
 	offloadDir := tmpDir + "/offload"
 
 	var contentBuilder strings.Builder
-	for i := 0; i < 200; i++ {
+	for i := 0; i < 500; i++ {
 		fmt.Fprintf(&contentBuilder, "line %03d: %s\n", i, strings.Repeat("y", 140))
 	}
-	largeContent := contentBuilder.String() // ~30KB, over the 24KB threshold
+	largeContent := contentBuilder.String() // ~75 KiB, over the 64 KiB threshold
 
 	reg := tools.NewRegistry()
 	// offloadTestProvider hardcodes a call to "big_tool".
@@ -2063,5 +2063,58 @@ func TestOffload_NoOffloadFlagKeepsContentInContext(t *testing.T) {
 	// And nothing landed on disk.
 	if entries, err := os.ReadDir(offloadDir); err == nil && len(entries) != 0 {
 		t.Fatalf("offload dir has %d files, want none for an exempt result", len(entries))
+	}
+}
+
+// TestOffload_MidSizeResultStaysIntact verifies that a 56 KiB result (under the
+// 64 KiB offload threshold and above the historical 50 KB store cap) stays
+// verbatim in-context without triggering offload or silent truncation.
+func TestOffload_MidSizeResultStaysIntact(t *testing.T) {
+	tmpDir := t.TempDir()
+	offloadDir := tmpDir + "/offload"
+
+	midContent := strings.Repeat("code line\n", 5700) // ~57 KB < 64 KiB
+	if len(midContent) >= offloadThresholdBytes {
+		t.Fatalf("fixture %d >= offload threshold %d", len(midContent), offloadThresholdBytes)
+	}
+
+	reg := tools.NewRegistry()
+	if err := reg.Register(models.Tool{
+		Name: "big_tool",
+		Handler: func(ctx context.Context, c models.ToolCall) (models.ToolResult, error) {
+			return models.ToolResult{
+				CallID:   "mid1",
+				ToolName: "big_tool",
+				Content:  midContent,
+			}, nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New(AgentConfig{
+		LLMProvider: &offloadTestProvider{},
+		Tools:       reg,
+		OffloadDir:  offloadDir,
+	})
+
+	result, err := a.Run(context.Background(), "s1", []models.Message{
+		{ID: "m1", SessionID: "s1", Role: models.RoleHuman, Content: "run"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var toolMsg *models.Message
+	for i := range result.Messages {
+		if result.Messages[i].Role == models.RoleTool {
+			toolMsg = &result.Messages[i]
+			break
+		}
+	}
+	if toolMsg == nil {
+		t.Fatal("no tool result message found")
+	}
+	if toolMsg.Content != midContent {
+		t.Fatalf("mid-size result modified: got %d bytes, want %d bytes verbatim", len(toolMsg.Content), len(midContent))
 	}
 }

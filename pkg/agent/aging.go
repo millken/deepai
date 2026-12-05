@@ -15,7 +15,7 @@ const defaultMinContextPressure = 0.4
 // Based on §5.4 measured p90/p99 percentiles. The "default" key is the
 // catch-all for any tool not explicitly listed (global p90 = 3.1KB).
 //
-// Layering note: L0 source guards (offload at 24KB, bash 50KB truncate) run
+// Layering note: L0 source guards (offload at 64KB, bash 50KB truncate) run
 // BEFORE aging in react.go. So by the time aging sees a tool result, extreme
 // tails are already removed. The budgets below handle the remaining
 // long-tail of "moderately large" results.
@@ -25,7 +25,7 @@ var defaultToolBudgetsByTool = map[string]map[int]int{
 	"bash":       {1: 4096, 2: 1024, 3: 300},
 	"edit_file":  {1: 300, 2: 300, 3: 300}, // confirmation messages, p99 < 105B
 	"write_file": {1: 300, 2: 300, 3: 300},
-	"grep":       {1: 4096, 2: 1024, 3: 300}, // grep p99=168KB tail is eaten by L0 offload (24KB) first
+	"grep":       {1: 4096, 2: 1024, 3: 300}, // grep p99=168KB tail is eaten by L0 offload (64KB) first
 	"web_fetch":  {1: 8192, 2: 2048, 3: 300},
 	// docx_read's age-1 budget (20480) is deliberately NOT read_file's 8192:
 	// it matches pkg/tools/builtin.maxDocxResultBytes (20 KB, unexported —
