@@ -1,6 +1,6 @@
-# agy-fast 优点吸纳设计(草案 v7)
+# agy-fast 优点吸纳设计(草案 v8)
 
-> 状态:**待终审**,未合入。各项决策已逐轮评审,待评审问题清零;合入后按第五节分阶段实施。v1 → v2:`rg` 加速由部分采纳升为采纳项(F9);F1 `bash` 输出卫生经评审移入不采纳。v2 → v3:F3 定为扩展 `edit_file`,不新增工具(评审决定;**v7 起已被下一句取代**)。v3 → v4:F2 启动快照由采纳降为待定(评审质疑成立:收益未被测量)。v4 → v5:F9 `--no-ignore` 经评审确认,待评审问题清零。v5 → v6(回应 PR #84 评审):F9 目标由"两后端逐条一致"修正为"对外契约不变"(实测 10 处差异,撤回 `--max-filesize 2M` 与 `--crlf`),补齐安全前提;不加 `--no-unicode`(它会让 Go 合法的 `\p…` 查询报错);F3 补重复路径校验与 `aging.go`;F4 补软链接与 `.git` 细节;F2 勘误。v6 → v7(评审决定收窄范围):只做现有工具的内部增强,**不新增任何工具、不改任何工具 schema**。采纳项缩为 F9(rg 加速)、F4(编辑保真)、忽略目录合并、`code_map` 语言扩展;F3/F5/F7/F8 移出不采纳,F6 因与 `run_code` 重叠移出不采纳。
+> 状态:**待终审**,未合入。各项决策已逐轮评审,待评审问题清零;合入后按第五节分阶段实施。v1 → v2:`rg` 加速由部分采纳升为采纳项(F9);F1 `bash` 输出卫生经评审移入不采纳。v2 → v3:F3 定为扩展 `edit_file`,不新增工具(评审决定;**v7 起已被下一句取代**)。v3 → v4:F2 启动快照由采纳降为待定(评审质疑成立:收益未被测量)。v4 → v5:F9 `--no-ignore` 经评审确认,待评审问题清零。v5 → v6(回应 PR #84 评审):F9 目标由"两后端逐条一致"修正为"对外契约不变"(实测 10 处差异,撤回 `--max-filesize 2M` 与 `--crlf`),补齐安全前提;不加 `--no-unicode`(它会让 Go 合法的 `\p…` 查询报错);F3 补重复路径校验与 `aging.go`;F4 补软链接与 `.git` 细节;F2 勘误。v6 → v7(评审决定收窄范围):只做现有工具的内部增强,**不新增任何工具、不改任何工具 schema**。采纳项缩为 F9(rg 加速)、F4(编辑保真)、忽略目录合并、`code_map` 语言扩展(**其中语言扩展自 v8 起移出**);F3/F5/F7/F8 移出不采纳,F6 因与 `run_code` 重叠移出不采纳。v7 → v8(评审决定):`code_map` 语言扩展也不做,采纳项只剩 F9、F4、忽略目录合并。
 > 调研对象:[INK-Q/agy-fast](https://github.com/INK-Q/agy-fast)(MIT,Google Antigravity 的本地 MCP 加速插件:TypeScript 零依赖,5 个合并工具 + 1 个 `SessionStart` 钩子 + 路由规则)。
 > 参考资料:其 `README.zh-CN.md`、`docs/ANALYSIS_REPORT.zh-CN.md`(55 会话 / 8,446 轮轨迹分析)、`rules/AGENTS.md`、`src/tools/*.ts`、`src/utils/{output-filter,snapshot}.ts`。
 
@@ -29,7 +29,7 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 | 搜索后端 | 优先本地 `rg`(进程内一次探测并缓存,`rg --version` 2 秒超时),缺失或任何异常自动回退 Node 遍历;`--no-config` 隔离用户配置 | 纯 Go `filepath.WalkDir` 逐文件全量读入再正则(`grep.go:171-255`),无 `rg` 加速;支持 `include_hidden`、`glob` 过滤、`context` 行、虚拟路径展示与读门槛盖章 |
 | 编辑范围 | `apply_edits`:≤50 个文件,单文件多 hunk | 仅单文件。`edit_file` 已有原子多 hunk(`edits[]`,`edit.go:62` → `edit_hunks.go:30`),但 `path` 是顶层参数,**跨文件必须多次调用**;脚本内多次调用 `edit_file` 可合并到 1 轮,但文件之间不是原子的 |
 | 编辑保真 | 保留 CRLF/混合换行、UTF-8 BOM、文件权限、工作区内软链接;原子写;拒绝写 `.git` | 保留权限(`filePerm`);`edit_file` 会把 `new_string` 的换行转换成文件原有风格(`edit.go:521-525`)。但三处写路径均为 `os.WriteFile`(非原子,`edit.go:132`、`edit_hunks.go:133`、`file.go:198`),无 BOM 处理,直接写软链接路径不保真,无 `.git` 写保护 |
-| 大文件导航 | `quick_outline`:1 次调用 ≤40 个文件的符号大纲(15 种格式) | `code_map` 已覆盖且更强(并行安全、预算受控、`include_content`),但语言集窄(10 种,`codemap.go:65`),无 HTML/Vue/Svelte/CSS/Markdown/JSON/YAML |
+| 大文件导航 | `quick_outline`:1 次调用 ≤40 个文件的符号大纲(15 种格式) | `code_map` 已覆盖且更强(并行安全、预算受控、`include_content`),但语言集窄(10 种,`codemap.go:65`),无 HTML/Vue/Svelte/CSS/Markdown/JSON/YAML。此差距经评审决定不补(见"不采纳") |
 | 多区间读取 | `read_slices`:大纲 + 多文件多区间切片合一 | `read_file` 仅单文件 `start_line/end_line`;跨文件切片需多次调用。脚本内可用 `Promise.all` 并发读多个区间(`read_file` 为 `ParallelSafe`,`file.go:467`),合并到 1 轮 |
 | 并发检查 | `run_checks`:≤12 条命令并发 + 头尾折叠 + ANSI 清理 | 无。`bash` 单命令;输出有 50 KB 上限与头 70% 尾 30% 截断(`bash.go:16,178`) |
 | 编辑后校验 | `apply_edits` 内联 `verify`,编辑与校验一步完成 | 编辑与 `bash` 校验分离,至少多 1 轮 |
@@ -45,9 +45,8 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 | F9 | **搜索走 `rg`(有则启用,没有不影响)**:`grep` 的目录搜索优先交给本地 `rg`,不可用或任何异常时无感回退现有 Go 遍历 | 大仓库逐文件全量读取是 `grep` 的主要耗时;`rg` 并行 + 预过滤。纯增量:对外契约不变(参数语义、返回结构、同次调用内稳定),有/无 `rg` 只影响耗时与边角命中差异(默认不认 `.gitignore`,见 F9 细则)。 |
 | F4 | **编辑保真**:临时文件 + rename 原子写、软链接保真、BOM 保留、`.git` 写保护 | deepai 当前三处写路径均非原子,有截断文件风险;软链接与 BOM 目前完全不处理。`write_file` 与 `edit_file` 同步受益,不改任何参数。 |
 | — | **忽略目录合并**:`globSkipDir`(`file.go:251`)与 `codeMapFoldDirs`(`codemap.go:45`)合并为一份数据,并补齐常见构建/缓存目录 | 两份清单已经漂移(`grep`/`glob` 跳 7 个目录,`code_map` 跳 15 个),同一仓库不同工具看到的结构不一样。合并后 F9 的 rg 路径与三个 Go 遍历共用同一份清单。 |
-| — | **`code_map` 语言扩展**:`extToLang`(`codemap.go:65`)与 `symbolPatterns`(`codemap.go:95`)新增 CSS/HTML/Vue/Svelte/Markdown/JSON/YAML | 对应 `quick_outline` 的格式覆盖。纯内部增强,`code_map` 的参数与返回结构不变。 |
 
-四项都是**现有工具的内部增强**:不新增工具、不改任何工具的 `InputSchema`、不改任何工具的 `Description`。模型可见的行为差异只有两处,均为改善:`.git` 内文件拒写(以前可写)、`grep` 在装了 `rg` 的机器上更快。
+三项都是**现有工具的内部增强**:不新增工具、不改任何工具的 `InputSchema`、不改任何工具的 `Description`。模型可见的行为差异只有两处:`.git` 内文件拒写(以前可写,属于收紧)、`grep` 在装了 `rg` 的机器上更快。
 
 ### 部分采纳
 
@@ -65,10 +64,11 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 | 工具集收敛为 5 个急加载工具 | 收敛/重命名内置工具是破坏性变更;常驻 schema token 已由 `tool_search` 懒加载控制 |
 | schema 范围约束剔除(`schema-compat`) | 面向严格 JSON Schema 子集宿主,deepai 不是 |
 | 全局常驻 `~6 KB` 路由规则 | agy-fast 的工具是外部 MCP 工具,需规则补描述;deepai 新工具是原生工具,路由信息放工具描述 + 条件注入即可 |
-| 按工具条件注入的路由规则 | 原本只为引导模型何时用 `batch_search`。`batch_search` 不采纳后,剩余四项都不改变模型该选哪个工具:该用 `grep` 还是 `code_map` 的判断不变。没有新的路由需要教 |
+| 按工具条件注入的路由规则 | 原本只为引导模型何时用 `batch_search`。`batch_search` 不采纳后,剩余三项都不改变模型该选哪个工具:该用 `grep` 还是 `code_map` 的判断不变。没有新的路由需要教 |
 | `bash` 输出卫生(F1,去 ANSI/`\r`、噪声行过滤、预算内头尾折叠、通过项折叠) | 评审决定忽略。deepai 已有两层闸门:`bash` 50 KB 上限 + 头 70%/尾 30% 截断(`bash.go:16,178`),超过 24 KB 即 offload,上下文里只留引用 + 末 15 行预览(`toolexec.go:92,174`),完整输出经 `recall_output` 按需取回。TUI 本身也只显示部分,展示侧无诉求;头尾折叠保住的"首条根因"可由 `recall_output` 分页补回。省下的是 token,不省轮次,不属于本文目标。 |
 | 并发检查执行器(F7,对应 `run_checks`) | 评审决定收窄范围,不新增工具。多条命令并发跑,用 `run_code` 做不到(`bash` 非并行安全,脚本里串行),这是真实缺口,但需要新工具;留待以后单独立项 |
-| 多文件多区间切片(F8,对应 `read_slices`) | 评审决定收窄范围,不新增工具。多文件多区间读取可由 `run_code` 脚本化;其语言覆盖扩展的部分拆出来,并入 `code_map` 语言扩展(见采纳表) |
+| 多文件多区间切片(F8,对应 `read_slices`) | 评审决定收窄范围,不新增工具。多文件多区间读取可由 `run_code` 脚本化(`read_file` 为 `ParallelSafe`,`file.go:467`);其语言覆盖扩展的部分也不做(见下行) |
+| `code_map` 语言扩展(对应 `quick_outline` 的格式覆盖) | 评审决定不做。会挤占 `code_map` 的文件列表:`extToLang` 同时决定文件是否进树(`codemap.go:230`、`codemap.go:394`),`walkCodeMap` 按遍历顺序先到先得地填满 `max_files`(`codemap.go:402`,默认 100),新增的文件会把源码挤出列表,且挤出哪些取决于遍历顺序。用本仓库量过:整仓非 Go 文件 55 个,其中 27 个在 `docs/`、16 个在 `.deepai/`;`path=pkg` 下 `.go` 有 148 个,新增类型 7 个。JSON/YAML 没有声明,进了树也只是占位。真要补,前提是先让 `code_map` 只列有符号的文件 |
 
 ### 待定(证据不足,不进入实施阶段)
 
@@ -97,7 +97,7 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 
 ## 五、分阶段实施方案
 
-四项均为现有工具的内部增强,互不依赖,可各自独立提 PR。按风险从低到高排序,分三个 Phase:F9 单独一个,忽略目录合并与 F4 同属 Phase 2(前者的清单是 F9 的 rg 路径要用的,放在一起便于对照),`code_map` 语言扩展一个。
+三项均为现有工具的内部增强,互不依赖,可各自独立提 PR。按风险从低到高排序,分两个 Phase:F9 单独一个;忽略目录合并与 F4 同属 Phase 2,前者的清单是 F9 的 rg 路径要用的,放在一起便于对照。
 
 ### Phase 1 — `rg` 加速(F9)
 
@@ -157,7 +157,7 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 - **软链接**:先 `filepath.EvalSymlinks` 解析目标,**临时文件建在目标文件所在目录**,再 `os.Rename` 到目标路径。直接在软链接路径上 `WriteFile` 其实会写进目标文件;但换成临时文件加 rename 后,若建在软链接所在目录,`Rename` 要么跨文件系统报 `EXDEV`,要么把软链接本身替换成普通文件。目标不存在(新建)时退回其父目录。
 - **BOM**:原文件以 UTF-8 BOM 开头时,读入后剥掉再匹配、写出前加回。现状没有任何 BOM 处理:带 BOM 的文件里首行开头其实是 BOM,`old_string` 若从首行第一个字符开始写就匹配不上。**只做 UTF-8 BOM**,不做 UTF-16,那需要转码,超出"保真"的范围。
 - **换行风格**:不改。`edit_file` 已会把 `new_string` 转成文件原有风格(`edit.go:521-525`);`write_file` 按传入内容原样写,这是它现在的契约,改了会让落盘内容与模型给出的 `content` 不一致。
-- **`.git` 拒写**:逻辑路径与软链接解析后的路径**都要检查**;按**路径段**匹配(`.git`),不做子串匹配,避免误伤 `.github`、`.gitignore`、`git.go`。这是四项里唯一"拒绝以前允许的操作"的地方,属于收紧。出错文案指明原因,不提供绕过参数。
+- **`.git` 拒写**:逻辑路径与软链接解析后的路径**都要检查**;按**路径段**匹配(`.git`),不做子串匹配,避免误伤 `.github`、`.gitignore`、`git.go`。这是三项里唯一"拒绝以前允许的操作"的地方,属于收紧。出错文案指明原因,不提供绕过参数。
 - 保留原文件权限:沿用现有 `filePerm`(`edit.go:624`),不改。
 
 **忽略目录合并**
@@ -167,16 +167,9 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 - **这是行为变更**:`grep`/`glob` 此前会搜进 `dist`、`build`、`coverage`。`include_hidden=true` 是恢复路径,对三个工具都生效。选这几个目录的理由与 `code_map` 注释里写的一致:构建产物与依赖树没有检索价值,却主导 token 开销。
 - F9 的 rg 路径按同一份清单逐个传 `-g '!<dir>/'`,实测该 glob 任意深度生效,且不影响 `--hidden` 对隐藏文件的搜索。
 
-### Phase 3 — `code_map` 语言扩展
-
-- `extToLang`(`codemap.go:65`)新增扩展名,`symbolPatterns`(`codemap.go:95`)按语言加声明正则。`isExportedDecl`(`codemap.go:519`)的 `default` 分支保留全部,新语言无需改动。
-- 每种语言的"声明"取最保守的形态,宁漏不错:Vue/Svelte 取 `export` 的函数/对象与 `defineProps` 等编译宏;Markdown 取 ATX 标题(`#`);JSON/YAML 没有声明,`symbolPatterns` 给空,只进树;CSS 取 `@rule` 与顶层选择器;HTML 取 `<script>`/`<style>`/`<template>` 块标记。`cleanSignature`(`codemap.go:176`)会在第一个 `{` 处截断,对 CSS 选择器正好适用。
-- **代价要写明**:`extToLang` 同时决定一个文件是否进 `code_map` 的树(`codemap.go:230`、`codemap.go:394`),所以新增扩展名会让 `.md`、`.json`、`.yaml` 文件**出现在树里**,不只是多几个符号。用本仓库量过:`path=pkg` 下 `.go` 有 151 个,新增类型只有 9 个,增量约 6%;根目录多出 49 个 `.md`。`max_files`(默认 100)会先被它们占满,把真正的源码挤出列表。
-- 因此**分两步**:第一步只加 Vue/Svelte,`.vue` 本来就该在树里;第二步 Markdown/JSON/YAML/CSS/HTML 暂缓,等 `code_map` 有了"只列有符号的文件"之类的内部过滤再说。那不需要 schema 变更,但当前没有,所以不与第一步绑在一起。
-
 ## 六、验证方法
 
 - 每阶段前后用同一组任务做 A/B,指标取自现有 `TurnMetrics` / `FileMetricsSink`(`pkg/agent/metrics.go`):每任务模型轮次、工具调用数、工具返回字节占比(`ContextBytes.ToolFraction`)、未命中缓存的输入 token。
-- 单测:F4 的 CRLF 文件、带 UTF-8 BOM 文件、权限、软链接各一组 round-trip(编辑后换行风格、BOM、权限、软链接指向均不变);写入中途失败时原文件内容不变;`.git` 拒写且 `.github`/`.gitignore`/`git.go` 不受影响;`write_file` 追加模式行为不变。忽略目录:三个工具对同一 fixture 的跳过结果一致,`include_hidden=true` 时都能进。`code_map`:新语言的符号正则命中与误报各一组,树成员变化有断言。`grep` 的测试见 F9 细则(契约 + 差异固化两组),另含探测失败/spawn 错误/超时/坏输出四种回退路径。
+- 单测:F4 的 CRLF 文件、带 UTF-8 BOM 文件、权限、软链接各一组 round-trip(编辑后换行风格、BOM、权限、软链接指向均不变);写入中途失败时原文件内容不变;`.git` 拒写且 `.github`/`.gitignore`/`git.go` 不受影响;`write_file` 追加模式行为不变。忽略目录:三个工具对同一 fixture 的跳过结果一致,`include_hidden=true` 时都能进。`grep` 的测试见 F9 细则(契约 + 差异固化两组),另含探测失败/spawn 错误/超时/坏输出四种回退路径。
 - 轮次与 token 的收益需要真实轨迹验证,本文只承诺方向,不照搬 agy-fast 的百分比。
 
