@@ -47,11 +47,13 @@ type Host interface {
 }
 
 // Limits are the script's budget (§6.1). Concurrency reuses the top-level cap
-// (a.maxToolConcurrency); Timeout is the script wall-clock budget.
+// (a.maxToolConcurrency); Timeout is the script wall-clock budget; MaxLogBytes
+// caps captured console stdout/stderr (<=0 defaults to defaultMaxLogBytes).
 type Limits struct {
 	MaxToolCalls   int
 	MaxConcurrency int
 	Timeout        time.Duration
+	MaxLogBytes    int
 }
 
 // JournalStatus is the per-call lifecycle recorded in the result Data.

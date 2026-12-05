@@ -166,7 +166,7 @@ models.Tool{
 > Run a JavaScript (ES2023) script that calls your other tools, and get back only what the script returns. Every tool you can call directly is available as `await tools.<name>(args)` with exactly the same arguments as its own schema. It resolves to `{status, text, data}`: `text` is what the tool would have shown you; `data` is its structured result as plain JSON, or null (grep → `data.matches[]` with `file/line/content/hash`; glob → array of paths; bash → `{stdout, stderr, exit_code}`).
 > **A command that runs but fails does not throw**: check `data.exit_code` for bash. A call rejects only when the tool itself failed (bad arguments, file not found, timeout); the Error carries `.text` with the tool's output.
 > To edit by hash after a search, use `data.matches[i].line` + `.hash` from grep. After `read_file`, hashes exist only in `text` as `N:hhhhhh` line prefixes — parse them from there.
-> Use top-level `await` and `return`. Use `Promise.all` for independent read-only calls. `console.log` output is returned but capped at 8 KB. There is no fs, network, or require — only `tools`. Not available inside scripts: run_code, task, todo_write, skill, ask_clarification, present_file, plan-mode tools.
+> Use top-level `await` and `return`. Use `Promise.all` for independent read-only calls. String returns and `console.log` output are emitted as raw text (up to 1 MB; large outputs offload automatically for `recall_output`). There is no fs, network, or require — only `tools`. Not available inside scripts: run_code, task, todo_write, skill, ask_clarification, present_file, plan-mode tools.
 > Use this when a task needs several dependent tool calls whose intermediate results you do not need to see (search-then-filter, the same edit across many files, edit-then-test). For a single lookup, or when each step needs your judgment, call tools directly.
 
 关键取舍：**不在描述里重复任何工具的 schema**。模型已经在工具列表里看到每个工具的定义，"同名同参"一句话即可。省 token，也杜绝镜像 API 与真实 schema 漂移。描述里只写 schema 表达不了的两件事：**命令失败不等于调用失败**（F2b），以及**hash 在哪个字段**（F2）——这两处写错，脚本会静默地走错分支。
@@ -294,7 +294,7 @@ const [a, b, c] = await Promise.all([
 | 工具调用数 | 50 | 200 | HostCall 计数 |
 | 单批并发 | 10 | `DEEPAI_MAX_TOOL_CONCURRENCY` | 调度器，复用顶层限额（F2d） |
 | JS 内存 | 256 MiB | — | wazero 内存页上限 |
-| console 输出 | 8 KiB | — | 超出截断，标注 `[log truncated]` |
+| console 输出 | 1 MiB 硬上限（`Limits.MaxLogBytes` 可配） | — | 超出截断并标注 `[log truncated]`；1 MiB 以内超 offload 阈值的随整体结果走现有 offload |
 | return 值 | 1 MiB 硬上限 | — | 超出报错；1 MiB 以内但超 offload 阈值的走现有 offload（F9） |
 
 嵌套工具各自的输出上限（bash 50 KB、grep `max_results`）照常生效，脚本拿到的就是这些已截断的结果。

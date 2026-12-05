@@ -569,6 +569,115 @@ func TestRenderPreservesStructuredReturnAbove2KiB(t *testing.T) {
 	}
 }
 
+func TestRenderStringReturnVerbatim(t *testing.T) {
+	out := runScript(t, newEchoHost(), Limits{}, `
+		return "===== a.go =====\n1\tif a < b && c > d {\n2\t\treturn \"ok\"\n3\t}\n";
+	`)
+	if out.Outcome != OutcomeOK {
+		t.Fatalf("outcome=%s err=%s", out.Outcome, out.Err)
+	}
+	res := Render(out, "s")
+	wantBlock := "result:\n===== a.go =====\n1\tif a < b && c > d {\n2\t\treturn \"ok\"\n3\t}\nwrites: none"
+	if !strings.Contains(res.Content, wantBlock) {
+		t.Fatalf("expected verbatim multi-line string without JSON escaping:\ngot:\n%s\nwant substring:\n%s", res.Content, wantBlock)
+	}
+	if strings.Contains(res.Content, `\u003c`) || strings.Contains(res.Content, `\n`) {
+		t.Fatalf("string return must not be JSON-escaped:\n%s", res.Content)
+	}
+	raw, _ := out.Value.(string)
+	if got, _ := res.Data["return_bytes"].(int); got != len(raw) {
+		t.Fatalf("return_bytes = %v, want raw length %d", res.Data["return_bytes"], len(raw))
+	}
+}
+
+func TestRenderStructuredReturnNoHTMLEscape(t *testing.T) {
+	res := Render(RunOutput{
+		Outcome: OutcomeOK,
+		Value:   map[string]any{"expr": "a < b && c > d"},
+	}, "s")
+	if !strings.Contains(res.Content, `{"expr":"a < b && c > d"}`) {
+		t.Fatalf("expected unescaped HTML operators in JSON object:\n%s", res.Content)
+	}
+}
+
+func TestConsoleLogPreservesAbove8KiBAndRespectsLimit(t *testing.T) {
+	// Default limit (1 MiB) must not truncate 20 KiB of console.log output, so
+	// logs flow intact up to the 24 KiB offload threshold (and offload cleanly
+	// beyond it instead of silently dropping the tail at 8 KiB).
+	out := runScript(t, newEchoHost(), Limits{}, `
+		for (let i = 0; i < 400; i++) {
+			console.log("line " + i + ": " + "x".repeat(45));
+		}
+		return "done";
+	`)
+	if out.Outcome != OutcomeOK {
+		t.Fatalf("outcome=%s err=%s", out.Outcome, out.Err)
+	}
+	if len(out.Logs) < 20*1024 {
+		t.Fatalf("expected >= 20 KiB of logs, got %d bytes", len(out.Logs))
+	}
+	if strings.Contains(out.Logs, "[log truncated]") {
+		t.Fatalf("default log cap truncated 20 KiB output")
+	}
+	if !strings.Contains(out.Logs, "line 399:") {
+		t.Fatalf("tail of logs missing")
+	}
+
+	// Custom Limits.MaxLogBytes must enforce the configured cap cleanly.
+	capped := runScript(t, newEchoHost(), Limits{MaxLogBytes: 256}, `
+		for (let i = 0; i < 50; i++) {
+			console.log("entry-" + i + "-" + "y".repeat(20));
+		}
+		return "done";
+	`)
+	if capped.Outcome != OutcomeOK {
+		t.Fatalf("capped outcome=%s err=%s", capped.Outcome, capped.Err)
+	}
+	if !strings.Contains(capped.Logs, "[log truncated]") {
+		t.Fatalf("expected [log truncated] with MaxLogBytes=256, got %d bytes", len(capped.Logs))
+	}
+	if len(capped.Logs) > 256+len("\n[log truncated]") {
+		t.Fatalf("capped logs exceeded configured limit: %d bytes", len(capped.Logs))
+	}
+}
+
+func TestLargeLogsOnFailureStillCappedAndKeepWrites(t *testing.T) {
+	res := Render(RunOutput{
+		Outcome: OutcomeError,
+		Err:     "TypeError: boom",
+		Logs:    strings.Repeat("log line\n", 4000), // ~36 KiB
+		Calls: []JournalEntry{{
+			Seq: 1, Tool: "edit_file", Status: JournalCompleted, Write: true,
+			args: map[string]any{"path": "a.go"},
+		}},
+	}, "s")
+	if res.Status != models.CallStatusFailed {
+		t.Fatalf("status = %s, want failed", res.Status)
+	}
+	if len(res.Content) > failureTextMax+32 {
+		t.Fatalf("failure text not capped: %d bytes", len(res.Content))
+	}
+	if !strings.HasPrefix(res.Content, "run_code error") || !strings.Contains(res.Content, "TypeError: boom") {
+		t.Fatalf("error header/body lost:\n%s", res.Content[:200])
+	}
+	if !strings.HasSuffix(res.Content, "writes: edit_file a.go [completed]") {
+		t.Fatalf("writes line must stay at tail:\n%s", res.Content[len(res.Content)-120:])
+	}
+}
+
+func TestRawStringReturnChecksUnescapedLength(t *testing.T) {
+	// 600 KiB of newlines is <= 1 MiB raw, even though JSON-escaping it ("\n")
+	// would expand it to ~1.2 MiB.
+	okOut := runScript(t, newEchoHost(), Limits{}, `return "\n".repeat(600 * 1024);`)
+	if okOut.Outcome != OutcomeOK {
+		t.Fatalf("600 KiB raw string failed: outcome=%s err=%s", okOut.Outcome, okOut.Err)
+	}
+	overOut := runScript(t, newEchoHost(), Limits{}, `return "a".repeat(1024 * 1024 + 1);`)
+	if overOut.Outcome != OutcomeError || !strings.Contains(overOut.Err, "1 MiB cap") {
+		t.Fatalf("over-cap string: outcome=%s err=%q", overOut.Outcome, overOut.Err)
+	}
+}
+
 func TestUnserializableReturnFailsPromptlyInsteadOfTimingOut(t *testing.T) {
 	cases := []struct {
 		name   string
