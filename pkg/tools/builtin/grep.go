@@ -82,7 +82,7 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		}
 		matches = fileMatches
 	} else {
-		matches, err = searchDir(path, re, extFilter, globPatterns, maxResults, includeHidden)
+		matches, err = rgSearchDirOrWalk(ctx, path, re, extFilter, globPatterns, maxResults, includeHidden)
 		if err != nil {
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, err
 		}
