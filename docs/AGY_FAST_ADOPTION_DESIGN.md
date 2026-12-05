@@ -1,6 +1,6 @@
-# agy-fast 优点吸纳设计(草案 v6)
+# agy-fast 优点吸纳设计(草案 v7)
 
-> 状态:**待终审**,未合入。各项决策已逐轮评审,待评审问题清零;合入后按第五节分阶段实施。v1 → v2:`rg` 加速由部分采纳升为采纳项(F9);F1 `bash` 输出卫生经评审移入不采纳。v2 → v3:F3 定为扩展 `edit_file`,不新增工具(评审决定)。v3 → v4:F2 启动快照由采纳降为待定(评审质疑成立:收益未被测量)。v4 → v5:F9 `--no-ignore` 经评审确认,待评审问题清零。v5 → v6(回应 PR #84 评审):F9 目标由"两后端逐条一致"修正为"对外契约不变"(实测 10 处差异,撤回 `--max-filesize 2M` 与 `--crlf`),补齐安全前提;不加 `--no-unicode`(它会让 Go 合法的 `\p…` 查询报错);F3 补重复路径校验与 `aging.go`;F4 补软链接与 `.git` 细节;F2 勘误。
+> 状态:**待终审**,未合入。各项决策已逐轮评审,待评审问题清零;合入后按第五节分阶段实施。v1 → v2:`rg` 加速由部分采纳升为采纳项(F9);F1 `bash` 输出卫生经评审移入不采纳。v2 → v3:F3 定为扩展 `edit_file`,不新增工具(评审决定;**v7 起已被下一句取代**)。v3 → v4:F2 启动快照由采纳降为待定(评审质疑成立:收益未被测量)。v4 → v5:F9 `--no-ignore` 经评审确认,待评审问题清零。v5 → v6(回应 PR #84 评审):F9 目标由"两后端逐条一致"修正为"对外契约不变"(实测 10 处差异,撤回 `--max-filesize 2M` 与 `--crlf`),补齐安全前提;不加 `--no-unicode`(它会让 Go 合法的 `\p…` 查询报错);F3 补重复路径校验与 `aging.go`;F4 补软链接与 `.git` 细节;F2 勘误。v6 → v7(评审决定收窄范围):只做现有工具的内部增强,**不新增任何工具、不改任何工具 schema**。采纳项缩为 F9(rg 加速)、F4(编辑保真)、忽略目录合并、`code_map` 语言扩展;F3/F5/F7/F8 移出不采纳,F6 因与 `run_code` 重叠移出不采纳。
 > 调研对象:[INK-Q/agy-fast](https://github.com/INK-Q/agy-fast)(MIT,Google Antigravity 的本地 MCP 加速插件:TypeScript 零依赖,5 个合并工具 + 1 个 `SessionStart` 钩子 + 路由规则)。
 > 参考资料:其 `README.zh-CN.md`、`docs/ANALYSIS_REPORT.zh-CN.md`(55 会话 / 8,446 轮轨迹分析)、`rules/AGENTS.md`、`src/tools/*.ts`、`src/utils/{output-filter,snapshot}.ts`。
 
@@ -25,12 +25,12 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 
 | 维度 | agy-fast | deepai 现状 |
 |---|---|---|
-| 搜索批处理 | `batch_search`:1 次调用并发 ≤20 条 `text/regex/glob/fuzzy/git` 混合查询 | 无。`grep`、`glob` 均为单查询工具(`grep.go`、`file.go:259`);只读 git 走 `bash`。同轮多个只读调用可经 `ParallelSafe` 段并发(`react.go:1243`),但**每个调用仍是一份独立参数与一份独立工具结果** |
+| 搜索批处理 | `batch_search`:1 次调用并发 ≤20 条 `text/regex/glob/fuzzy/git` 混合查询 | 无同名工具,但 `run_code` 已等价覆盖:脚本内 `Promise.all` 并发调用 `grep`/`glob`/`code_map`(`schedule.go:88-106`,默认并发 10),系统提示已在引导(`promptbuild.go:237`)。只读 git 仍只能走 `bash`,且在脚本里串行执行 |
 | 搜索后端 | 优先本地 `rg`(进程内一次探测并缓存,`rg --version` 2 秒超时),缺失或任何异常自动回退 Node 遍历;`--no-config` 隔离用户配置 | 纯 Go `filepath.WalkDir` 逐文件全量读入再正则(`grep.go:171-255`),无 `rg` 加速;支持 `include_hidden`、`glob` 过滤、`context` 行、虚拟路径展示与读门槛盖章 |
-| 编辑范围 | `apply_edits`:≤50 个文件,单文件多 hunk | 仅单文件。`edit_file` 已有原子多 hunk(`edits[]`,`edit.go:62` → `edit_hunks.go:30`),但 `path` 是顶层参数,**跨文件必须多次调用** |
-| 编辑保真 | 保留 CRLF/混合换行、UTF-8 BOM、文件权限、工作区内软链接;原子写;拒绝写 `.git` | 保留权限(`filePerm`)、换行容错**匹配**;但写路径为 `os.WriteFile`(非原子),无 CRLF/BOM/UTF-16 处理,无 `.git` 写保护 |
+| 编辑范围 | `apply_edits`:≤50 个文件,单文件多 hunk | 仅单文件。`edit_file` 已有原子多 hunk(`edits[]`,`edit.go:62` → `edit_hunks.go:30`),但 `path` 是顶层参数,**跨文件必须多次调用**;脚本内多次调用 `edit_file` 可合并到 1 轮,但文件之间不是原子的 |
+| 编辑保真 | 保留 CRLF/混合换行、UTF-8 BOM、文件权限、工作区内软链接;原子写;拒绝写 `.git` | 保留权限(`filePerm`);`edit_file` 会把 `new_string` 的换行转换成文件原有风格(`edit.go:521-525`)。但三处写路径均为 `os.WriteFile`(非原子,`edit.go:132`、`edit_hunks.go:133`、`file.go:198`),无 BOM 处理,直接写软链接路径不保真,无 `.git` 写保护 |
 | 大文件导航 | `quick_outline`:1 次调用 ≤40 个文件的符号大纲(15 种格式) | `code_map` 已覆盖且更强(并行安全、预算受控、`include_content`),但语言集窄(10 种,`codemap.go:65`),无 HTML/Vue/Svelte/CSS/Markdown/JSON/YAML |
-| 多区间读取 | `read_slices`:大纲 + 多文件多区间切片合一 | `read_file` 仅单文件 `start_line/end_line`;跨文件切片需多次调用 |
+| 多区间读取 | `read_slices`:大纲 + 多文件多区间切片合一 | `read_file` 仅单文件 `start_line/end_line`;跨文件切片需多次调用。脚本内可用 `Promise.all` 并发读多个区间(`read_file` 为 `ParallelSafe`,`file.go:467`),合并到 1 轮 |
 | 并发检查 | `run_checks`:≤12 条命令并发 + 头尾折叠 + ANSI 清理 | 无。`bash` 单命令;输出有 50 KB 上限与头 70% 尾 30% 截断(`bash.go:16,178`) |
 | 编辑后校验 | `apply_edits` 内联 `verify`,编辑与校验一步完成 | 编辑与 `bash` 校验分离,至少多 1 轮 |
 | 启动快照 | `SessionStart` 钩子一次注入 ≤1.5 KB 的 git/目录/构建脚本快照 | 无。但目录结构可由一次 `code_map`、git 状态可由一次 `bash` 在同一轮并行取得,本身就是 1 轮(见 F2 待定说明) |
@@ -42,31 +42,33 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 
 | # | 项 | 理由 |
 |---|---|---|
-| F3 | **跨文件原子编辑**:扩展 `edit_file`,增加 `files[]` 多文件形态,**不新增工具**(评审决定) | deepai 已有单文件原子多 hunk、读门槛(read tracker)、行窗口与纠偏提示,缺的只是"多文件一次调用";在其上加一层即可全部复用。 |
-| F4 | **编辑保真**:CRLF/BOM/权限/软链接保留、临时文件 + rename 原子写、`.git` 写保护 | `apply_edits` 的亮点不只是合并,还有**无损**;deepai 当前非原子写有截断文件风险。 |
-| F5 | **编辑后内联校验**(`verify`) | 直接消灭"编辑 → bash 校验"的固定一轮往返。 |
-| F6 | **批量只读检索**:1 次调用并发执行多条 `text/regex/glob/fuzzy/git 只读` 查询 | 对应 `batch_search`。合并后可做统一输出预算,避免单个大结果挤占上下文。 |
-| F7 | **并发检查执行器**:≤N 条独立命令并发 + 每条超时 + 共享预算 | 对应 `run_checks`。`go vet` + `go test` + `lint` 类检查合并省轮次,共享预算避免一条卡死拖住整批。 |
-| F8 | **多文件多区间切片** + 语言覆盖扩展(CSS/HTML/Vue/Markdown/JSON/YAML) | 对应 `read_slices`/`quick_outline`;新工具做薄层,复用 `code_map` 的 `extractSymbols` 与 `read_file` 的行切片。语言扩展同时惠及 `code_map`。 |
-| F9 | **搜索走 `rg`(有则启用,没有不影响)**:`grep` 与 F6 `batch_search` 的文本/正则查询优先交给本地 `rg`,不可用或任何异常时无感回退现有 Go 遍历 | 大仓库逐文件全量读取是 `grep` 的主要耗时;`rg` 并行 + 预过滤。纯增量:对外契约不变(参数语义、返回结构、同次调用内稳定),有/无 `rg` 只影响耗时与边角命中差异(默认不认 `.gitignore`,见 F9 细则)。 |
+| F9 | **搜索走 `rg`(有则启用,没有不影响)**:`grep` 的目录搜索优先交给本地 `rg`,不可用或任何异常时无感回退现有 Go 遍历 | 大仓库逐文件全量读取是 `grep` 的主要耗时;`rg` 并行 + 预过滤。纯增量:对外契约不变(参数语义、返回结构、同次调用内稳定),有/无 `rg` 只影响耗时与边角命中差异(默认不认 `.gitignore`,见 F9 细则)。 |
+| F4 | **编辑保真**:临时文件 + rename 原子写、软链接保真、BOM 保留、`.git` 写保护 | deepai 当前三处写路径均非原子,有截断文件风险;软链接与 BOM 目前完全不处理。`write_file` 与 `edit_file` 同步受益,不改任何参数。 |
+| — | **忽略目录合并**:`globSkipDir`(`file.go:251`)与 `codeMapFoldDirs`(`codemap.go:45`)合并为一份数据,并补齐常见构建/缓存目录 | 两份清单已经漂移(`grep`/`glob` 跳 7 个目录,`code_map` 跳 15 个),同一仓库不同工具看到的结构不一样。合并后 F9 的 rg 路径与三个 Go 遍历共用同一份清单。 |
+| — | **`code_map` 语言扩展**:`extToLang`(`codemap.go:65`)与 `symbolPatterns`(`codemap.go:95`)新增 CSS/HTML/Vue/Svelte/Markdown/JSON/YAML | 对应 `quick_outline` 的格式覆盖。纯内部增强,`code_map` 的参数与返回结构不变。 |
+
+四项都是**现有工具的内部增强**:不新增工具、不改任何工具的 `InputSchema`、不改任何工具的 `Description`。模型可见的行为差异只有两处,均为改善:`.git` 内文件拒写(以前可写)、`grep` 在装了 `rg` 的机器上更快。
 
 ### 部分采纳
 
-- **默认忽略目录对齐**:首期把 `globSkipDir`(`file.go:251`)与 `codeMapFoldDirs`(`codemap.go:45`)合并为一份数据,并补 `.cache/.turbo/coverage/.venv/.tox/*_cache/.gradle/.idea`(与 F9 的 rg 路径保持同一份忽略清单)。
 - **多模态规则**(`>150k` 上下文时把看图委派子代理):其数据指向真实开销,但 deepai 的压缩策略不同,记为观察项,待 `/context` 透明化(PI 吸纳 A5)落地后用自家数据验证。
-- **路由规则**:采纳"何时用哪个工具"的路由表(如"≥2 条查询用 `batch_search`;1–2 个 ≤800 行文件仍用 `read_file`"),经 `promptbuild.go` 已有的按工具条件注入;**不**采纳内联完整 schema(避免与 `InputSchema` 双份维护)。
 
 ### 不采纳(记录理由,避免反复)
 
 | 项 | 理由 |
 |---|---|
+| 批量只读检索(F6,对应 `batch_search`) | **与 `run_code` 重叠**。多条 `grep`/`glob` 并发合一轮,`run_code` 的 `Promise.all` 已经做到(`schedule.go:88-106`),而且能在查询之间写逻辑(先 grep 再按行读、过滤噪声)。`batch_search` 只剩只读 git 与模糊路径两项独有,都很薄;只读 git 在 `run_code` 里可调 `bash` 但因非并行安全而串行,这是一个独立的小缺口,不借 `batch_search` 的名字来做。agy-fast 这项收益的前提是宿主没有 `run_code` |
+| 跨文件原子编辑(F3)、内联校验(F5) | 评审决定收窄范围,不改 `edit_file` 的 schema。`files[]` 必须放开顶层 `required: ["path"]`,属于 schema 变更;四处消费者(`session_carry.go:318`、`tooldisplay.go:28`、`runcode/journal.go:138`、`output.go:194`)与 `aging.go:26` 的预算都要跟着改。脚本内多次调用 `edit_file` 已能把跨文件编辑压到 1 轮,只是文件之间不原子 |
 | 独立 MCP 进程 / 安装器 / 后台更新器 / 宿主兼容层 | 那是 Antigravity 的分发形态与审查规避产物。deepai 工具是进程内 Go handler,无远端审查可省、无 Node 依赖,该问题域不存在 |
 | CLI 直调模式 / Swarm worker 简报 | deepai 子代理共享同一注册表与沙箱,不存在"不挂载 MCP"的 worker |
 | 输出溢写文件(spill) | 已有等价机制:offload(`toolexec.go:92`,阈值 24 KB)+ `recall_output` 分页 |
 | 工具集收敛为 5 个急加载工具 | 收敛/重命名内置工具是破坏性变更;常驻 schema token 已由 `tool_search` 懒加载控制 |
 | schema 范围约束剔除(`schema-compat`) | 面向严格 JSON Schema 子集宿主,deepai 不是 |
 | 全局常驻 `~6 KB` 路由规则 | agy-fast 的工具是外部 MCP 工具,需规则补描述;deepai 新工具是原生工具,路由信息放工具描述 + 条件注入即可 |
+| 按工具条件注入的路由规则 | 原本只为引导模型何时用 `batch_search`。`batch_search` 不采纳后,剩余四项都不改变模型该选哪个工具:该用 `grep` 还是 `code_map` 的判断不变。没有新的路由需要教 |
 | `bash` 输出卫生(F1,去 ANSI/`\r`、噪声行过滤、预算内头尾折叠、通过项折叠) | 评审决定忽略。deepai 已有两层闸门:`bash` 50 KB 上限 + 头 70%/尾 30% 截断(`bash.go:16,178`),超过 24 KB 即 offload,上下文里只留引用 + 末 15 行预览(`toolexec.go:92,174`),完整输出经 `recall_output` 按需取回。TUI 本身也只显示部分,展示侧无诉求;头尾折叠保住的"首条根因"可由 `recall_output` 分页补回。省下的是 token,不省轮次,不属于本文目标。 |
+| 并发检查执行器(F7,对应 `run_checks`) | 评审决定收窄范围,不新增工具。多条命令并发跑,用 `run_code` 做不到(`bash` 非并行安全,脚本里串行),这是真实缺口,但需要新工具;留待以后单独立项 |
+| 多文件多区间切片(F8,对应 `read_slices`) | 评审决定收窄范围,不新增工具。多文件多区间读取可由 `run_code` 脚本化;其语言覆盖扩展的部分拆出来,并入 `code_map` 语言扩展(见采纳表) |
 
 ### 待定(证据不足,不进入实施阶段)
 
@@ -95,9 +97,11 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 
 ## 五、分阶段实施方案
 
+四项均为现有工具的内部增强,互不依赖,可各自独立提 PR。按风险从低到高排序,分三个 Phase:F9 单独一个,忽略目录合并与 F4 同属 Phase 2(前者的清单是 F9 的 rg 路径要用的,放在一起便于对照),`code_map` 语言扩展一个。
+
 ### Phase 1 — `rg` 加速(F9)
 
-无 schema 变更,先行。Phase 3 的批量检索依赖 F9 的检索内核。
+无 schema 变更,先行。
 
 **F9 细节**
 
@@ -116,7 +120,7 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 |---|---|---|---|
 | 1 | **输出顺序** | rg 多线程,3 次运行顺序相同但与 `WalkDir` 的字典序不同(`./a/z.txt ./a.b ./b.txt` 对 `./a.b ./a/z.txt ./b.txt`);`--sort path` 可对齐,但 rg 自述排序会**放弃并行**,8.7 GB 模块缓存上实测 8.9s → 37.1s | 不加 `--sort`。内存中按 `filepath.Clean` 后的路径排序,保住并行 |
 | 2 | **`max_results` 截断子集** | 排序只对已取回的命中生效,rg 取到第 50 条就停,截出的子集仍可能不同 | 截断时只保证**总数封顶**与"已截断"提示,不保证子集相同 |
-| 3 | **默认跳过目录** | `--no-ignore` 下 rg 不再跳过 `node_modules` 等(命中 2 个);加 `-g '!node_modules/'` 后为 0,且**任意深度都生效**,不影响 `--hidden` 对隐藏文件的搜索 | 按 `globSkipDir` 清单逐个传 `-g '!<dir>/'`,与 `include_hidden` 联动 |
+| 3 | **默认跳过目录** | `--no-ignore` 下 rg 不再跳过 `node_modules` 等(命中 2 个);加 `-g '!node_modules/'` 后为 0,且**任意深度都生效**,不影响 `--hidden` 对隐藏文件的搜索 | 按合并后的忽略目录清单(见 Phase 2)逐个传 `-g '!<dir>/'`,与 `include_hidden` 联动 |
 | 4 | **`.git` 不会自动排除** | `--no-ignore --hidden` 下 rg 会搜进 `.git/`(`./.git/probe.txt` 命中) | 恒传 `-g '!.git/'`,即使 `include_hidden=true`。`include_hidden=true` 时 Go 后端本来就会进 `.git`,加了 `rg` 之后行为变严。可接受:`.git` 里没有源码 |
 | 5 | **显式路径不受过滤影响** | 显式传入的隐藏文件、`.git` 内文件、隐藏目录都会被搜;显式根目录位于被排除目录下时也照常搜(与 Go 后端行为一致) | 不处理,与 Go 后端一致 |
 | 6 | **`--max-filesize` 对显式文件无效** | 2.5 MB 的 `big.txt` 作为目录遍历命中时被跳过,显式传入时照常命中 | **撤回 `--max-filesize 2M`**。评审建议 Go 后端同步加 2 MB 上限以对齐,但两后端都加会**减少现有 `grep` 的命中**,属于行为变更。保留 Go 后端现状 |
@@ -143,51 +147,36 @@ agy-fast 与 deepai 是同类问题域的不同解法:它不改 agent 循环,而
 
 **glob 不走 rg**:现 `glob` 仅对 `**` 模式做 WalkDir,单层模式走 `filepath.Glob`/`ReadDir`,已是毫秒级,收益不值一次进程启动,保持现状。
 
-### Phase 2 — 跨文件原子编辑(F3 + F4 + F5)
-
-**F3 细节(扩展 `edit_file`,不新增工具)**
-- 形态:`files: [{path, edits}]`,每项的 `edits` 与现有单文件多 hunk 完全同构;`files` 与顶层 `path` 互斥,两者都没有则报错。不引入 `create`/`overwrite`/`dryRun`——新建文件仍用 `write_file`。
-- **`required` 必须从 `["path"]` 改为可省略**:`validateArgs` 在 handler 之前跑(`registry.go:462`),不改则多文件调用到不了 handler。数组项内部保留 `required: ["path", "edits"]`,由 `validateArgs` 第 513–539 行的完整 jsonschema 校验兜底(前段的缺参快查只看顶层 `required`)。
-- **重复路径必须报错(评审补充)**:`files[]` 中两项经规范化与软链接解析后指向同一文件时,后写覆盖前写。校验键直接复用 `ReadTracker` 的 `absKey` 逻辑(`readtracker.go:94`,`EvalSymlinks` + `Abs`),发现重复即整批拒绝,报错要求模型合并到同一项的 `edits[]`。
-- 复用方式:把 `editByHunks` 的主体抽成"对给定内容解析并应用 hunk"的纯函数(解析、行窗口、`locateOldString`、重叠检测、拼接),单文件与多文件两个入口共用,错误前缀由调用方加(现 `edits[%d]:` / 多文件 `files[%d].edits[%d]:`)。
-- 全部文件先在内存里解析成功,再统一落盘;任一文件失配则零写入,沿用 `nearestMissHint` 与窗口外命中提示。
-- **读门槛**:每个文件单独过 `ReadTracker.CheckEdit`,报错点名是哪个文件没读或已变。
-
-**F3 需要同步改的四处消费者(均已对码核实,漏改会让 review gate 漏报、TUI 不显示 diff 或确认消息被过早截断)**
-
-| 位置 | 现状 | 需改为 |
-|---|---|---|
-| `recordEditedFile`(`session_carry.go:318`) | 只读顶层 `args["path"]` | 多文件形态下遍历 `files[]`,逐个记录,否则 review gate 看不到这些改动 |
-| `renderToolDiff`(`tooldisplay.go:28`) | 只认 `args["edits"]` 与顶层 `path` | 多文件按文件各渲染一组 hunk diff;`Data` 需带每个文件的路径 |
-| `run_code` 的 `editedPaths` / `writeItemText`(`runcode/journal.go:138`、`output.go:194`) | 只读顶层 `path` | 脚本内调 `edit_file` 走多文件形态时同样要能列出路径 |
-| `aging.go:26` 的 `"edit_file"` 预算 `{1: 300, 2: 300, 3: 300}` | 按"确认消息 p99 < 105 B"定档(评审补充) | 多文件的确认消息按文件数增长(每文件约 30 B),要调高该档或让多文件结果走 `"default"` 档,否则下一轮起摘要被截 |
-
-`breaker.go` 的 `extractPathFromArgs` 取不到路径时只是不按路径去重,行为可接受,不改。
+### Phase 2 — 编辑保真与忽略目录合并(F4 + 忽略目录)
 
 **F4 细节**
-- 写路径统一改为:临时文件 + `os.Rename`,写前保留原文件 mode、BOM、换行风格。`write_file` 同步受益。
-- **软链接**(评审提醒,已采纳):先 `filepath.EvalSymlinks` 解析目标,**临时文件建在目标文件所在目录**,再 `os.Rename` 到目标路径。建在软链接自身所在目录会有两个问题:跨文件系统时 `Rename` 报 `EXDEV`;直接 `Rename` 到软链接路径会把软链接本身替换成普通文件。目标不存在(新建)时退回其父目录。
-- **`.git` 拒写**(评审提醒,已采纳):逻辑路径与软链接解析后的路径**都要检查**;按**路径段**匹配(`.git`),不做子串匹配,避免误伤 `.github`、`.gitignore`、`git.go`。
 
-**F5 细节**
-- 可选 `verify`(单条命令,复用 `sandbox.ExecDirect`;输出走与 `bash` 相同的 50 KB 上限与 offload 路径)。
+`write_file` 覆盖写(`file.go:198`)、`edit_file` 单处替换(`edit.go:132`)与多 hunk(`edit_hunks.go:133`)三条写路径统一走一个写入函数。`write_file` 的追加模式(`file.go:189`)**不走它**:追加本来就不重写已有内容,改成临时文件加 rename 反而改变语义。
 
-### Phase 3 — 批量只读检索(F6)
+- **原子写**:同目录临时文件 → 写入 → 关闭 → `os.Rename`。中途失败时原文件保持不变,不会留下写了一半的文件。
+- **软链接**:先 `filepath.EvalSymlinks` 解析目标,**临时文件建在目标文件所在目录**,再 `os.Rename` 到目标路径。直接在软链接路径上 `WriteFile` 其实会写进目标文件;但换成临时文件加 rename 后,若建在软链接所在目录,`Rename` 要么跨文件系统报 `EXDEV`,要么把软链接本身替换成普通文件。目标不存在(新建)时退回其父目录。
+- **BOM**:原文件以 UTF-8 BOM 开头时,读入后剥掉再匹配、写出前加回。现状没有任何 BOM 处理:带 BOM 的文件里首行开头其实是 BOM,`old_string` 若从首行第一个字符开始写就匹配不上。**只做 UTF-8 BOM**,不做 UTF-16,那需要转码,超出"保真"的范围。
+- **换行风格**:不改。`edit_file` 已会把 `new_string` 转成文件原有风格(`edit.go:521-525`);`write_file` 按传入内容原样写,这是它现在的契约,改了会让落盘内容与模型给出的 `content` 不一致。
+- **`.git` 拒写**:逻辑路径与软链接解析后的路径**都要检查**;按**路径段**匹配(`.git`),不做子串匹配,避免误伤 `.github`、`.gitignore`、`git.go`。这是四项里唯一"拒绝以前允许的操作"的地方,属于收紧。出错文案指明原因,不提供绕过参数。
+- 保留原文件权限:沿用现有 `filePerm`(`edit.go:624`),不改。
 
-- 新工具 `batch_search`,`ParallelSafe: true`;每条查询复用 F9 抽出的检索内核(rg 优先 / Go 回退),不改 `grep`/`glob` 对外契约。
-- 支持 `text/regex/glob/fuzzy/git`;git 走只读子命令白名单 + 参数校验。
-- 输出按查询分节,各查询先按自身 `max_results` 封顶,再在总预算内做水填充分配(参考 `output-filter.ts:314 computeWaterFillBudgets` 的做法)。此预算是该工具自身的契约(与 `grep` 的 50 条、`code_map` 的内容预算同类),不依赖 F1。
-- 默认忽略目录合并(见"部分采纳")。
+**忽略目录合并**
 
-### Phase 4 — 并发检查与多区间切片(F7 + F8)
+- 现状是两份清单且已漂移:`globSkipDir`(`file.go:251`)7 个目录,供 `glob`(`file.go:302`)与 `grep`(`grep.go:185`)使用;`codeMapFoldDirs`(`codemap.go:45`)15 个目录,仅 `code_map`(`codemap.go:382`)使用。同一仓库里 `grep` 会搜进 `.svn`、`.gradle`,`code_map` 不会。
+- 合并为一份数据、一处定义,三个 Go 遍历与 F9 的 rg 路径共用。新清单 = 两份的并集,另加 `.cache`、`.turbo`、`coverage`、`.venv`、`.tox`、`dist`、`build`、`.next`。两份清单里点开头的目录(`.idea`、`.vscode`、`.svn` 等)目前都被紧随其后的 `HasPrefix(".")` 兜住,并集后仍然如此;真正新增的跳过对象是非点开头的 `dist`、`build`、`coverage`,以及此前只有 `code_map` 跳过的 `.gradle`、`.claude` 等对 `grep`/`glob` 生效。
+- **这是行为变更**:`grep`/`glob` 此前会搜进 `dist`、`build`、`coverage`。`include_hidden=true` 是恢复路径,对三个工具都生效。选这几个目录的理由与 `code_map` 注释里写的一致:构建产物与依赖树没有检索价值,却主导 token 开销。
+- F9 的 rg 路径按同一份清单逐个传 `-g '!<dir>/'`,实测该 glob 任意深度生效,且不影响 `--hidden` 对隐藏文件的搜索。
 
-- 新工具 `run_checks`:errgroup + 信号量并发,每条超时,共享总预算。非 `ParallelSafe`(有副作用)。每条命令的输出沿用 `bash` 现有上限与截断规则,不另做折叠。
-- 新工具 `read_slices`:`ParallelSafe: true`,`outlines`(复用 `extractSymbols`)+ `slices`(多文件多区间,总字节预算)。
-- `extToLang` 扩展语言表,`code_map` 同步受益。
+### Phase 3 — `code_map` 语言扩展
+
+- `extToLang`(`codemap.go:65`)新增扩展名,`symbolPatterns`(`codemap.go:95`)按语言加声明正则。`isExportedDecl`(`codemap.go:519`)的 `default` 分支保留全部,新语言无需改动。
+- 每种语言的"声明"取最保守的形态,宁漏不错:Vue/Svelte 取 `export` 的函数/对象与 `defineProps` 等编译宏;Markdown 取 ATX 标题(`#`);JSON/YAML 没有声明,`symbolPatterns` 给空,只进树;CSS 取 `@rule` 与顶层选择器;HTML 取 `<script>`/`<style>`/`<template>` 块标记。`cleanSignature`(`codemap.go:176`)会在第一个 `{` 处截断,对 CSS 选择器正好适用。
+- **代价要写明**:`extToLang` 同时决定一个文件是否进 `code_map` 的树(`codemap.go:230`、`codemap.go:394`),所以新增扩展名会让 `.md`、`.json`、`.yaml` 文件**出现在树里**,不只是多几个符号。用本仓库量过:`path=pkg` 下 `.go` 有 151 个,新增类型只有 9 个,增量约 6%;根目录多出 49 个 `.md`。`max_files`(默认 100)会先被它们占满,把真正的源码挤出列表。
+- 因此**分两步**:第一步只加 Vue/Svelte,`.vue` 本来就该在树里;第二步 Markdown/JSON/YAML/CSS/HTML 暂缓,等 `code_map` 有了"只列有符号的文件"之类的内部过滤再说。那不需要 schema 变更,但当前没有,所以不与第一步绑在一起。
 
 ## 六、验证方法
 
 - 每阶段前后用同一组任务做 A/B,指标取自现有 `TurnMetrics` / `FileMetricsSink`(`pkg/agent/metrics.go`):每任务模型轮次、工具调用数、工具返回字节占比(`ContextBytes.ToolFraction`)、未命中缓存的输入 token。
-- 单测:跨文件编辑的"任一失配零写入";`required` 放开 `path` 后,既无 `path` 也无 `files` 仍报错,数组项缺 `edits` 仍报错;`files[]` 重复路径(含经软链接指向同一文件)报错;读门槛逐文件生效;CRLF/BOM/权限 round-trip;软链接编辑后仍是软链接且指向同一目标;`.git` 拒写且 `.github`/`.gitignore` 不受影响;`run_checks` 的超时与共享预算;`batch_search` 的 git 白名单拒绝。`grep` 的测试见 F9 细则(契约 + 差异固化两组),另含探测失败/spawn 错误/超时/坏输出四种回退路径。
+- 单测:F4 的 CRLF 文件、带 UTF-8 BOM 文件、权限、软链接各一组 round-trip(编辑后换行风格、BOM、权限、软链接指向均不变);写入中途失败时原文件内容不变;`.git` 拒写且 `.github`/`.gitignore`/`git.go` 不受影响;`write_file` 追加模式行为不变。忽略目录:三个工具对同一 fixture 的跳过结果一致,`include_hidden=true` 时都能进。`code_map`:新语言的符号正则命中与误报各一组,树成员变化有断言。`grep` 的测试见 F9 细则(契约 + 差异固化两组),另含探测失败/spawn 错误/超时/坏输出四种回退路径。
 - 轮次与 token 的收益需要真实轨迹验证,本文只承诺方向,不照搬 agy-fast 的百分比。
 
