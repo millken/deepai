@@ -118,7 +118,7 @@ func TestRunCodeLargeReturnOffloadsAndRecalls(t *testing.T) {
 		Arguments: map[string]any{
 			"script": `
 				const items = [];
-				for (let i = 0; i < 400; i++) {
+				for (let i = 0; i < 950; i++) {
 					items.push({ idx: i, note: "structured aggregation entry number " + i + " padding_xxxxx" });
 				}
 				return { total: items.length, items };
@@ -129,22 +129,32 @@ func TestRunCodeLargeReturnOffloadsAndRecalls(t *testing.T) {
 		t.Fatalf("run_code status=%s err=%q", res.Status, res.Error)
 	}
 	if !a.offloadIfNeeded(&res, offloadDir) {
-		t.Fatalf("expected >24 KiB run_code return to offload; len=%d", len(res.Content))
+		t.Fatalf("expected >64 KiB run_code return to offload; len=%d", len(res.Content))
 	}
 	if !strings.Contains(res.Content, "ref: rc_big_ret") || !strings.HasSuffix(strings.TrimSpace(res.Content), "writes: none") {
 		t.Fatalf("offload stub missing ref or trailing writes line:\n%s", res.Content)
 	}
 
-	recalled := a.runOneTool(context.Background(), "s", models.ToolCall{
+	recalled1 := a.runOneTool(context.Background(), "s", models.ToolCall{
 		ID:        "recall_1",
 		Name:      "recall_output",
 		Status:    models.CallStatusPending,
-		Arguments: map[string]any{"ref": "rc_big_ret"},
+		Arguments: map[string]any{"ref": "rc_big_ret", "limit": float64(65536)},
 	})
-	if recalled.Status != models.CallStatusCompleted {
-		t.Fatalf("recall_output failed: %s", recalled.Error)
+	if recalled1.Status != models.CallStatusCompleted {
+		t.Fatalf("recall_output page 1 failed: %s", recalled1.Error)
 	}
-	if !strings.Contains(recalled.Content, `"idx":399`) || strings.Contains(recalled.Content, "[truncated:") {
-		t.Fatalf("recalled output lost tail items or was pre-truncated:\n%s", recalled.Content[len(recalled.Content)-min(200, len(recalled.Content)):])
+	recalled2 := a.runOneTool(context.Background(), "s", models.ToolCall{
+		ID:        "recall_2",
+		Name:      "recall_output",
+		Status:    models.CallStatusPending,
+		Arguments: map[string]any{"ref": "rc_big_ret", "offset": float64(65536), "limit": float64(65536)},
+	})
+	if recalled2.Status != models.CallStatusCompleted {
+		t.Fatalf("recall_output page 2 failed: %s", recalled2.Error)
+	}
+	combined := recalled1.Content + recalled2.Content
+	if !strings.Contains(combined, `"idx":949`) || strings.Contains(combined, "[truncated:") {
+		t.Fatalf("recalled output lost tail items or was pre-truncated:\n%s", recalled2.Content[max(0, len(recalled2.Content)-200):])
 	}
 }
