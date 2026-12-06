@@ -1,7 +1,7 @@
 ---
 name: pr-review
 description: "Use when reviewing, re-reviewing, or final-reviewing a PR/diff (e.g. 'review #N', '#N 待审查', '#N 待复审[N]', '#N 待终审', /pr-review), auditing a module for production readiness ('审查 <目录>', '生产环境审计', '--audit'), or filing deduplicated bug issues."
-argument-hint: "[#pr | url | range | module-path] [待审查|待复审[n]|待终审|--audit] [focus-notes]"
+argument-hint: "[#pr | url | range | module-path] [待审查|待复审[n]|待终审|--audit] [--comment] [focus-notes]"
 ---
 # Single-Pass Code Review & Production Audit
 
@@ -11,7 +11,7 @@ argument-hint: "[#pr | url | range | module-path] [待审查|待复审[n]|待终
 
 - **ZERO subagents (`NEVER` call `task`)**: Keep the entire review in your **single unified main context** so cross-file causal chains are never fragmented.
 - **Batched reading with 1 deep-trace allowance (target 2–5 tool turns total)**: Never read files one-by-one. Batch initial patches/sources and 1-hop caller windows into **1–2 parallel turns** (`run_code` `Promise.all` or parallel `read_file`). Allow **at most 1 extra parallel batch** ONLY when proving or refuting a `Critical`/`High` candidate requires out-of-window definitions (e.g., pool/arena `deinit`/`reset`, 2-hop caller invariant, or local toolchain stdlib source).
-- **Read-only & publish gates**: Never edit, stage, commit, merge, or push repository files. Do NOT post PR comments unless `POST_TO_GITHUB: 1` appears in the briefing AND the user explicitly asked to publish; do NOT create GitHub Issues unless explicitly requested after deduplicating against `EXISTING ISSUES SNAPSHOT`.
+- **Read-only & publish gates**: Never edit, stage, commit, merge, or push repository files. Do NOT auto-post PR comments when `POST_TO_GITHUB: 0`; **DO** publish directly via `gh pr comment` whenever `POST_TO_GITHUB: 1` appears in the briefing (from `--comment`/`--post` or explicit phrasing like `#N 待评审 并回复 PR`) **OR** the user explicitly instructs to reply/publish in a follow-up turn (e.g. `回复 PR` — directly post the saved `last_review.md` without re-running the review). Do NOT create GitHub Issues unless explicitly requested after deduplicating against `EXISTING ISSUES SNAPSHOT`.
 
 ---
 
@@ -68,3 +68,4 @@ When `ROUND` is `INITIAL` or `REREVIEW`, write `<HEAD_SHA>` to `<DOSSIER_DIR>/la
 - **`ROUND: INITIAL`** (`#n 待审查` / `review #n`): Use **Template 1**.
 - **`ROUND: REREVIEW`** (`#n 待复审[n]` / `#n 待终审`): Use **Template 2** (honor `ROUND_HINT` as `<R>` when present; when `FINAL_GATE: 1`, evaluate full merge readiness across the final PR state, not just the last commit).
 - **`ROUND: AUDIT` & Issue Filing** (`审查 <模块>` / `--audit`): Use **Template 3** (deduplicate against `EXISTING ISSUES SNAPSHOT` before reporting or running `gh issue create`).
+- **Publish to PR (when authorized)**: When `SOURCE_MODE: gh` and `POST_TO_GITHUB: 1` (or when the user explicitly asks to reply/publish in a follow-up turn such as `回复 PR`), immediately run `gh pr comment <PR_NUM> --body-file "<DOSSIER_DIR>/last_review.md"` after saving `last_review.md` and include the posted comment URL in your response. Never refuse a follow-up `回复 PR` instruction just because the earlier briefing had `POST_TO_GITHUB: 0`.

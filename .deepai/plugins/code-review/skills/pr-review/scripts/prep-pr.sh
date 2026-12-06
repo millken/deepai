@@ -15,6 +15,7 @@ FORCE_INITIAL=0
 FINAL_GATE=0
 ROUND_HINT=""
 ALLOW_POST=0
+EXPLICIT_POST_FLAG=0
 FIRST_POS_SEEN=0
 FOCUS_NOTES=""
 LEGACY_MODE_FLAG=""
@@ -63,7 +64,14 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
       LEGACY_MODE_FLAG="${LEGACY_MODE_FLAG:+$LEGACY_MODE_FLAG, }$tok"
       ;;
     --audit|audit|审计|模块审查|审查模块) FORCE_AUDIT=1 ;;
-    --comment|--post) ALLOW_POST=1 ;;
+    --comment|--post)
+      ALLOW_POST=1
+      EXPLICIT_POST_FLAG=1
+      ;;
+    --no-comment|--no-post)
+      ALLOW_POST=0
+      EXPLICIT_POST_FLAG=1
+      ;;
     https://github.com/*/pull/*)
       FIRST_POS_SEEN=1
       if [ -z "$PR_TARGET" ]; then
@@ -133,6 +141,19 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
       ;;
   esac
 done
+
+# Auto-enable POST_TO_GITHUB when the prompt explicitly asks to reply/comment/post to the PR
+# (unless overridden by --comment/--post/--no-comment/--no-post or negated in natural language).
+if [ "$EXPLICIT_POST_FLAG" -eq 0 ] && [ -n "$RAW_ARGS" ]; then
+  RAW_ARGS_LC=$(printf '%s' "$RAW_ARGS" | LC_ALL=C tr 'A-Z' 'a-z')
+  POST_NEGATED=0
+  if printf '%s' "$RAW_ARGS_LC" | grep -Eq '(不要|别|勿|无需|不用|先不|暂不)(直接)?(回复|评论|发到|发布|贴到|回帖|提交|发表)|不(直接)?(回复|评论|发|发布|贴)[[:space:]]*(审查|评审|复审|终审)?(结果|报告|意见|评论)?[[:space:]]*(到|至|给|进)?[[:space:]]*(此|该|这个|本)?[[:space:]]*(pr|pull[[:space:]]*request|github|#[0-9]+)([^a-z0-9_-]|$)|不(直接)?(回复|评论|发布)([[:space:]]*$|[[:space:]]*(,|，|。|;|；|!|！))|仅本地|只本地|local[[:space:]]+only|(don'\''t|do[[:space:]]+not|no)[[:space:]]+(comment|post|reply|publish)'; then
+    POST_NEGATED=1
+  fi
+  if [ "$POST_NEGATED" -eq 0 ] && printf '%s' "$RAW_ARGS_LC" | grep -Eq '(回复|评论|发布|发表|贴|发|同步|提交|写入|写)[[:space:]]*(审查|评审|复审|终审)?(结果|报告|意见|评论)?[[:space:]]*(到|至|给|进)?[[:space:]]*(此|该|这个|本)?[[:space:]]*(pr|pull[[:space:]]*request|github|#[0-9]+)([^a-z0-9_-]|$)|(并|顺便|同时|顺手|自动)[[:space:]]*(直接)?(回复|评论|发布评论|发表评论|提交评论|(comment|post)([^a-z0-9_-]|$))|(发布|发表|提交)[[:space:]]*评论|(^|[^a-z0-9_-])(comment|post|reply|publish)[[:space:]]+(on|to)[[:space:]]+(the[[:space:]]+|this[[:space:]]+)?(pr|pull[[:space:]]*request|github)([^a-z0-9_-]|$)|(^|[^a-z0-9_-])(and|then)[[:space:]]+(comment|post|reply)([^a-z0-9_-]|$)|(^|[^a-z0-9_-])(post|publish)[[:space:]]+(a[[:space:]]+|the[[:space:]]+)?(pr[[:space:]]+)?(comment|review)([^a-z0-9_-]|$)'; then
+    ALLOW_POST=1
+  fi
+fi
 
 TMP_ROOT="${TMPDIR:-/tmp}"
 TMP_ROOT="${TMP_ROOT%/}"
