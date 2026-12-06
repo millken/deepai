@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/millken/deepai/pkg/models"
@@ -34,18 +35,23 @@ func TestAssembleSystemPrompt_MatchesBuildSystemPromptForNonInteractiveAgent(t *
 	}})
 
 	base := "You are a test role."
+	workDir := "/tmp/test-project"
 	a := New(AgentConfig{
 		LLMProvider:    &captureProvider{},
 		Tools:          reg,
 		Model:          "m",
 		SystemPrompt:   base,
+		WorkDir:        workDir,
 		NonInteractive: true,
 	})
 
 	got := a.BuildSystemPrompt()
-	want := AssembleSystemPrompt(base, reg, true, nil)
+	want := AssembleSystemPrompt(base, reg, true, nil, workDir)
 	if got != want {
 		t.Errorf("BuildSystemPrompt() != AssembleSystemPrompt(...):\nBuildSystemPrompt:\n%s\n\nAssembleSystemPrompt:\n%s", got, want)
+	}
+	if !strings.Contains(got, "Working directory: "+workDir) {
+		t.Errorf("expected Working directory section in assembled prompt:\n%s", got)
 	}
 }
 
@@ -62,8 +68,8 @@ func TestAssembleSystemPrompt_IsPureFunctionOfItsInputs(t *testing.T) {
 		return models.ToolResult{}, nil
 	}})
 
-	a := AssembleSystemPrompt("role prompt", reg, true, nil)
-	b := AssembleSystemPrompt("role prompt", reg, true, nil)
+	a := AssembleSystemPrompt("role prompt", reg, true, nil, "/tmp/test-project")
+	b := AssembleSystemPrompt("role prompt", reg, true, nil, "/tmp/test-project")
 	if a != b {
 		t.Errorf("AssembleSystemPrompt is not deterministic across identical calls:\n%s\n\nvs\n\n%s", a, b)
 	}

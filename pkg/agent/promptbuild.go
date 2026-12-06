@@ -48,16 +48,13 @@ func recentConversationContext(messages []models.Message) string {
 // message history, or ctx anymore — buildTurnInjection is the new home for
 // everything that did.
 func (a *Agent) BuildSystemPrompt() string {
-	sections := assembleSystemPromptSections(a.systemPrompt, a.tools, a.nonInteractive, a.agentCatalog)
-	if wd := strings.TrimSpace(a.workDir); wd != "" {
-		sections = append(sections, formatWorkDirPrompt(wd))
-	}
+	sections := assembleSystemPromptSections(a.systemPrompt, a.tools, a.nonInteractive, a.agentCatalog, a.workDir)
 	sections = a.appendPlanModePrompt(sections)
 	return strings.Join(sections, "\n\n")
 }
 
 func formatWorkDirPrompt(workDir string) string {
-	return fmt.Sprintf("Working directory: %s\nThis is the active project directory: relative paths and default tool operations resolve here. Operate in this directory by default rather than assuming $HOME or searching elsewhere, unless the user explicitly specifies another path.", workDir)
+	return fmt.Sprintf("Working directory: %s\nThis is the active project root: relative paths resolve here. Operate in this directory by default rather than assuming $HOME or searching elsewhere, unless the user explicitly specifies another path.", workDir)
 }
 
 // AssembleSystemPrompt computes and joins the ordered, session-stable
@@ -109,8 +106,8 @@ func formatWorkDirPrompt(workDir string) string {
 // that they ARE joined. The section-returning form now stays unexported
 // (assembleSystemPromptSections) since BuildSystemPrompt still needs the
 // slice shape to splice in the plan-mode tail before its own join.
-func AssembleSystemPrompt(base string, toolReg *tools.Registry, nonInteractive bool, agentCatalog []AgentInfo) string {
-	return strings.Join(assembleSystemPromptSections(base, toolReg, nonInteractive, agentCatalog), "\n\n")
+func AssembleSystemPrompt(base string, toolReg *tools.Registry, nonInteractive bool, agentCatalog []AgentInfo, workDir string) string {
+	return strings.Join(assembleSystemPromptSections(base, toolReg, nonInteractive, agentCatalog, workDir), "\n\n")
 }
 
 // assembleSystemPromptSections is AssembleSystemPrompt's unexported,
@@ -118,7 +115,7 @@ func AssembleSystemPrompt(base string, toolReg *tools.Registry, nonInteractive b
 // full rationale. BuildSystemPrompt calls this directly (not
 // AssembleSystemPrompt) because it still needs the slice shape to append
 // the plan-mode tail (appendPlanModePrompt) before its own final join.
-func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInteractive bool, agentCatalog []AgentInfo) []string {
+func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInteractive bool, agentCatalog []AgentInfo, workDir string) []string {
 	sections := []string{strings.TrimSpace(base)}
 
 	// T5c: only carry the file-operation routing rule when the agent has ANY of
@@ -163,6 +160,9 @@ func assembleSystemPromptSections(base string, toolReg *tools.Registry, nonInter
 	}
 	if toolReg.Get("tool_search") != nil {
 		sections = append(sections, toolSearchPrompt)
+	}
+	if wd := strings.TrimSpace(workDir); wd != "" {
+		sections = append(sections, formatWorkDirPrompt(wd))
 	}
 
 	return sections

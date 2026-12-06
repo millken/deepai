@@ -91,6 +91,7 @@ func buildGoldenAllGatesOn() string {
 		LLMProvider:  &captureProvider{},
 		Tools:        reg,
 		Model:        "m",
+		WorkDir:      "/workspace/demo",
 		AgentCatalog: []AgentInfo{{Type: "coder", Description: "writes code"}},
 	})
 	return a.BuildSystemPrompt()
@@ -105,8 +106,7 @@ func buildGoldenNonInteractiveBashOnly() string {
 
 // Golden values move only when the prompt TEXT is deliberately changed, never
 // as a side effect of restructuring how it is assembled. Last moved:
-// generalPurposeSystemPrompt refined in types_config.go (+121 bytes on all
-// three cases).
+// all_gates_on gained WorkDir="/workspace/demo" to pin the workDir section.
 func TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -129,8 +129,8 @@ func TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor(t *testing.T) {
 		{
 			name:     "all_gates_on",
 			build:    buildGoldenAllGatesOn,
-			wantLen:  6287,
-			wantHash: "6185fe00e96341124282789d66bd3bda8fdbe7e2b038a9d5b8d5ea34f44bd6ad",
+			wantLen:  6524,
+			wantHash: "df06c7bcb0e19cae7e0e82241be0f86bd6c25aaf6c4631714b17c9c6c2b1c234",
 		},
 	}
 	for _, c := range cases {
