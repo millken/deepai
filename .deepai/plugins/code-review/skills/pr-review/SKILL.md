@@ -17,7 +17,7 @@ argument-hint: "[#pr | url | range | module-path] [待审查|待复审[n]|待终
 
 ## Step 1: Unified Pre-Flight Index (1 `bash` Call)
 
-Run `prep-pr.sh` once via `bash` (escaping any single quotes in `$ARGUMENTS` first); it automatically routes `ROUND: INITIAL`, `ROUND: REREVIEW` (with optional `ROUND_HINT` / `FINAL_GATE: 1`), `ROUND: AUDIT`, or multi-PR batches (`#1,#3,#6 待评审` → `=== MULTI-PR REVIEW BRIEFING ===` with an independent `DOSSIER_DIR` per PR):
+Run `prep-pr.sh` once via `bash` (escaping any single quotes in `$ARGUMENTS` first); it automatically routes `ROUND: INITIAL`, `ROUND: REREVIEW` (with optional `ROUND_HINT` / `FINAL_GATE: 1`), `ROUND: AUDIT`, or multi-PR batches (`#1,#3,#6 待评审` / `#1-#5 待评审` → `=== MULTI-PR REVIEW BRIEFING ===` with an independent `DOSSIER_DIR` per PR):
 
 ```bash
 SKILL_ARGS='$ARGUMENTS' bash "${SKILL_DIR}/scripts/prep-pr.sh"

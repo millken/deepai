@@ -22,6 +22,9 @@ FIRST_POS_SEEN=0
 IN_FOCUS=0
 EXPECT_NEXT_PR=0
 PENDING_CONN=""
+RANGE_FROM=""
+RANGE_ERR=""
+MAX_PR_RANGE=20
 FOCUS_NOTES=""
 LEGACY_MODE_FLAG=""
 
@@ -30,6 +33,7 @@ case "$RAW_ARGS" in
 esac
 
 flush_pending_conn() {
+  RANGE_FROM=""
   if [ -n "$PENDING_CONN" ]; then
     FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$PENDING_CONN"
     PENDING_CONN=""
@@ -91,8 +95,48 @@ try_parse_pr_urls() {
   return 0
 }
 
+expand_pr_range() {
+  local s="$1" e="$2" label="$3" sn=0 en=0 span=0 cur=0
+  sn=$((10#$s))
+  en=$((10#$e))
+  if [ "$sn" -le 0 ] || [ "$en" -lt "$sn" ]; then
+    return 1
+  fi
+  span=$((en - sn + 1))
+  if [ "$span" -gt "$MAX_PR_RANGE" ]; then
+    RANGE_ERR="PR range '${label}' spans ${span} PRs (max ${MAX_PR_RANGE} per batch)."
+    return 2
+  fi
+  cur="$sn"
+  while [ "$cur" -le "$en" ]; do
+    add_pr_target "$cur" 1
+    cur=$((cur + 1))
+  done
+  return 0
+}
+
+parse_range_bounds() {
+  local item="$1" norm_r="" s="" e=""
+  if printf '%s' "$item" | grep -Eq '^#[0-9]+\.\.#?[0-9]+$'; then
+    norm_r=$(printf '%s' "$item" | sed -E 's/^#([0-9]+)\.\.#?([0-9]+)$/\1:\2/')
+  elif printf '%s' "$item" | grep -Eq '^#[0-9]+(~|～)#?[0-9]+$|^[0-9]+(~|～)#[0-9]+$'; then
+    norm_r=$(printf '%s' "$item" | sed -E 's/^#?([0-9]+)(~|～)#?([0-9]+)$/\1:\3/')
+  elif printf '%s' "$item" | grep -Eq '^#?[0-9]+(-|－|–|—|到|至)#?[0-9]+$'; then
+    norm_r=$(printf '%s' "$item" | sed -E 's/^#?([0-9]+)(-|－|–|—|到|至)#?([0-9]+)$/\1:\3/')
+  else
+    return 1
+  fi
+  s="${norm_r%%:*}"
+  e="${norm_r##*:}"
+  if [ "$((10#$s))" -le 0 ] || [ "$((10#$e))" -lt "$((10#$s))" ]; then
+    return 1
+  fi
+  printf '%s:%s' "$s" "$e"
+  return 0
+}
+
 try_parse_pr_numbers() {
-  local t="$1" core="" suffix="" norm="" had_trailing=0 is_list=0 has_hash=0 part="" num="" explicit=0
+  local t="$1" core="" suffix="" norm="" had_trailing=0 is_list=0 has_hash=0 has_range=0 part="" num="" explicit=0 bounds="" s="" e="" span=0
   local parts=()
   core=$(printf '%s' "$t" | sed -E 's/((待)?(审查|评审|初审|复审|再审|终审)(\[[0-9]+\]|[0-9]+)?)$//')
   suffix="${t#"$core"}"
@@ -104,7 +148,7 @@ try_parse_pr_numbers() {
     *,) had_trailing=1 ;;
   esac
   norm=$(printf '%s' "$norm" | sed -E 's/,+/,/g; s/^,//; s/,$//')
-  printf '%s' "$norm" | grep -Eq '^#?[0-9]+(,#?[0-9]+)*$' || return 1
+  [ -z "$norm" ] && return 1
 
   case "$norm" in
     *,*) is_list=1 ;;
@@ -112,6 +156,29 @@ try_parse_pr_numbers() {
   case "$norm" in
     \#*) has_hash=1 ;;
   esac
+
+  IFS=, read -r -a parts <<< "$norm"
+  for part in "${parts[@]+"${parts[@]}"}"; do
+    if printf '%s' "$part" | grep -Eq '^#?[0-9]+$'; then
+      case "$part" in
+        \#*) has_hash=1 ;;
+      esac
+    elif bounds=$(parse_range_bounds "$part"); then
+      has_range=1
+      case "$part" in
+        \#*) has_hash=1 ;;
+      esac
+      s="${bounds%%:*}"
+      e="${bounds##*:}"
+      span=$((10#$e - 10#$s + 1))
+      if [ "$span" -gt "$MAX_PR_RANGE" ]; then
+        RANGE_ERR="PR range '${part}' spans ${span} PRs (max ${MAX_PR_RANGE} per batch)."
+        return 0
+      fi
+    else
+      return 1
+    fi
+  done
 
   if [ "${#PR_TARGETS[@]}" -gt 0 ] || [ -n "$PR_TARGET" ]; then
     if [ "$IN_FOCUS" -eq 1 ]; then
@@ -122,14 +189,39 @@ try_parse_pr_numbers() {
     fi
   fi
 
-  IFS=, read -r -a parts <<< "$norm"
+  if [ -n "$RANGE_FROM" ] && [ "${#parts[@]}" -eq 1 ] && [ "$has_range" -eq 0 ]; then
+    num="${parts[0]#\#}"
+    s="$RANGE_FROM"
+    RANGE_FROM=""
+    expand_pr_range "$s" "$num" "#${s}-#${num}" || {
+      local rc=$?
+      [ "$rc" -eq 2 ] && return 0
+      return 1
+    }
+    [ -n "$suffix" ] && apply_review_suffix "$suffix"
+    EXPECT_NEXT_PR="$had_trailing"
+    return 0
+  fi
+
+  RANGE_FROM=""
   for part in "${parts[@]+"${parts[@]}"}"; do
-    num="${part#\#}"
-    explicit=0
-    if [ "$is_list" -eq 1 ] || [ "$has_hash" -eq 1 ] || [ -n "$suffix" ] || [ "$had_trailing" -eq 1 ] || ! git rev-parse --verify "${num}^{commit}" >/dev/null 2>&1; then
-      explicit=1
+    if printf '%s' "$part" | grep -Eq '^#?[0-9]+$'; then
+      num="${part#\#}"
+      explicit=0
+      if [ "$is_list" -eq 1 ] || [ "$has_hash" -eq 1 ] || [ "$has_range" -eq 1 ] || [ -n "$suffix" ] || [ "$had_trailing" -eq 1 ] || ! git rev-parse --verify "${num}^{commit}" >/dev/null 2>&1; then
+        explicit=1
+      fi
+      add_pr_target "$num" "$explicit"
+    else
+      bounds=$(parse_range_bounds "$part")
+      s="${bounds%%:*}"
+      e="${bounds##*:}"
+      expand_pr_range "$s" "$e" "$part" || {
+        local rc=$?
+        [ "$rc" -eq 2 ] && return 0
+        return 1
+      }
     fi
-    add_pr_target "$num" "$explicit"
   done
   [ -n "$suffix" ] && apply_review_suffix "$suffix"
   EXPECT_NEXT_PR="$had_trailing"
@@ -207,6 +299,13 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
       fi
       ;;
     *..*)
+      case "$tok" in
+        \#*)
+          if try_parse_pr_numbers "$tok"; then
+            continue
+          fi
+          ;;
+      esac
       flush_pending_conn
       FIRST_POS_SEEN=1
       EXPECT_NEXT_PR=0
@@ -222,8 +321,23 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
         handle_free_token "$tok"
       fi
       ;;
+    -|~|－|～|–|—|到|至)
+      if [ "${#PR_TARGETS[@]}" -gt 0 ] && [ "$IN_FOCUS" -eq 0 ]; then
+        last_pr="${PR_TARGETS[$((${#PR_TARGETS[@]} - 1))]}"
+        if printf '%s' "$last_pr" | grep -Eq '^[0-9]+$'; then
+          RANGE_FROM="$last_pr"
+          EXPECT_NEXT_PR=1
+          PENDING_CONN="$tok"
+        else
+          handle_free_token "$tok"
+        fi
+      else
+        handle_free_token "$tok"
+      fi
+      ;;
     和|与|\&|and|,|，|、)
       if [ "${#PR_TARGETS[@]}" -gt 0 ] && [ "$IN_FOCUS" -eq 0 ]; then
+        RANGE_FROM=""
         EXPECT_NEXT_PR=1
         case "$tok" in
           ,|，|、) ;;
@@ -274,6 +388,12 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
   esac
 done
 flush_pending_conn
+
+if [ -n "$RANGE_ERR" ]; then
+  echo "REVIEW_STATUS: INVALID_RANGE"
+  echo "ERROR: ${RANGE_ERR}"
+  exit 0
+fi
 
 # Auto-enable POST_TO_GITHUB when the prompt explicitly asks to reply/comment/post to the PR
 # (unless overridden by --comment/--post/--no-comment/--no-post or negated in natural language).
