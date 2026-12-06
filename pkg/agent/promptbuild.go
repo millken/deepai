@@ -49,8 +49,15 @@ func recentConversationContext(messages []models.Message) string {
 // everything that did.
 func (a *Agent) BuildSystemPrompt() string {
 	sections := assembleSystemPromptSections(a.systemPrompt, a.tools, a.nonInteractive, a.agentCatalog)
+	if wd := strings.TrimSpace(a.workDir); wd != "" {
+		sections = append(sections, formatWorkDirPrompt(wd))
+	}
 	sections = a.appendPlanModePrompt(sections)
 	return strings.Join(sections, "\n\n")
+}
+
+func formatWorkDirPrompt(workDir string) string {
+	return fmt.Sprintf("Working directory: %s\nThis is the active project directory: relative paths and default tool operations resolve here. Operate in this directory by default rather than assuming $HOME or searching elsewhere, unless the user explicitly specifies another path.", workDir)
 }
 
 // AssembleSystemPrompt computes and joins the ordered, session-stable

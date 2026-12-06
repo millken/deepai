@@ -375,3 +375,22 @@ func TestRunCodePrompt_GatedOnToolRegistration(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSystemPrompt_IncludesWorkDirWhenSet(t *testing.T) {
+	empty := New(AgentConfig{SystemPrompt: "base", WorkDir: "   "})
+	if strings.Contains(empty.BuildSystemPrompt(), "Working directory:") {
+		t.Fatalf("blank WorkDir should not inject working directory section:\n%s", empty.BuildSystemPrompt())
+	}
+
+	a := New(AgentConfig{SystemPrompt: "base", WorkDir: "/tmp/demo-project"})
+	sp := a.BuildSystemPrompt()
+	if !strings.Contains(sp, "Working directory: /tmp/demo-project") {
+		t.Fatalf("system prompt missing Working directory:\n%s", sp)
+	}
+	if !strings.Contains(sp, "assuming $HOME") {
+		t.Fatalf("system prompt missing $HOME disambiguation:\n%s", sp)
+	}
+	if sp != a.BuildSystemPrompt() {
+		t.Fatal("BuildSystemPrompt with WorkDir must stay byte-stable across calls")
+	}
+}

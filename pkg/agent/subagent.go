@@ -374,6 +374,7 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 			RequestTimeout: task.Config.Timeout,
 			ContextWindow:  e.contextWindow,
 			SystemPrompt:   systemPrompt,
+			WorkDir:        e.workDir,
 			TurnInjectionExtra: func() string {
 				return builtin.LoadProjectMemoryNote(e.workDir)
 			},

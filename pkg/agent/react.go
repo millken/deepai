@@ -207,7 +207,7 @@ type Agent struct {
 	// Plan mode: restrict agent to read-only tools until user approves
 	planMode  atomic.Bool
 	fullTools *tools.Registry // saved full tool set, restored on exit
-	workDir   string          // working directory for plan files
+	workDir   string          // active project working directory
 	planFile  string          // path to the current plan file
 	// deferPlanApproval routes exit_plan_mode's approval decision to a gate
 	// instead of the user (AgentConfig.DeferPlanApproval).

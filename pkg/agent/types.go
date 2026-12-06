@@ -140,7 +140,7 @@ type AgentConfig struct {
 
 	// Plan mode: restrict agent to read-only tools until user approves the plan
 	PlanMode bool
-	WorkDir  string // working directory for writing plan files
+	WorkDir  string // active project working directory (injected into system prompt and used for plan files)
 
 	// PlanFile pins the plan document this agent writes through write_plan.
 	// Empty (every /plan user) keeps the existing behavior: entering plan
