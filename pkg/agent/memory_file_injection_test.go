@@ -92,4 +92,7 @@ func TestSubagentExecutor_InjectsProjectMemoryNote(t *testing.T) {
 	if !strings.Contains(tail, "SUBAGENT_PROJECT_MEMORY_MARKER") {
 		t.Fatalf("subagent trailing turn injection missing .deepai/MEMORY.md content:\n%s", tail)
 	}
+	if !strings.Contains(req.SystemPrompt, "Working directory: "+dir) {
+		t.Fatalf("subagent system prompt missing Working directory %q:\n%s", dir, req.SystemPrompt)
+	}
 }

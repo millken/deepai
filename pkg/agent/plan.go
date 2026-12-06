@@ -101,6 +101,7 @@ func (a *Agent) IsPlanMode() bool {
 func (a *Agent) initPlanFile() {
 	dir := a.workDir
 	if dir == "" {
+		// Fallback for callers/tests that omit AgentConfig.WorkDir (where BuildSystemPrompt skips the workDir section).
 		dir, _ = os.Getwd()
 	}
 	plansDir := filepath.Join(dir, ".deepai", "plans")
