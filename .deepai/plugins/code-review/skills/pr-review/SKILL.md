@@ -17,13 +17,13 @@ argument-hint: "[#pr | url | range | module-path] [待审查|待复审[n]|待终
 
 ## Step 1: Unified Pre-Flight Index (1 `bash` Call)
 
-Run `prep-pr.sh` once via `bash` (escaping any single quotes in `$ARGUMENTS` first); it automatically routes `ROUND: INITIAL`, `ROUND: REREVIEW` (with optional `ROUND_HINT` / `FINAL_GATE: 1`), or `ROUND: AUDIT`:
+Run `prep-pr.sh` once via `bash` (escaping any single quotes in `$ARGUMENTS` first); it automatically routes `ROUND: INITIAL`, `ROUND: REREVIEW` (with optional `ROUND_HINT` / `FINAL_GATE: 1`), `ROUND: AUDIT`, or multi-PR batches (`#1,#3,#6 待评审` → `=== MULTI-PR REVIEW BRIEFING ===` with an independent `DOSSIER_DIR` per PR):
 
 ```bash
 SKILL_ARGS='$ARGUMENTS' bash "${SKILL_DIR}/scripts/prep-pr.sh"
 ```
 
-If `REVIEW_STATUS: EMPTY_DIFF` appears, report it concisely and stop.
+If `REVIEW_STATUS: EMPTY_DIFF` appears (for a single target), report it concisely and stop; in a multi-PR batch, note any `PR_NOT_FOUND`/`EMPTY_DIFF` entries and continue reviewing the remaining PRs.
 
 ---
 
@@ -68,4 +68,5 @@ When `ROUND` is `INITIAL` or `REREVIEW`, write `<HEAD_SHA>` to `<DOSSIER_DIR>/la
 - **`ROUND: INITIAL`** (`#n 待审查` / `review #n`): Use **Template 1**.
 - **`ROUND: REREVIEW`** (`#n 待复审[n]` / `#n 待终审`): Use **Template 2** (honor `ROUND_HINT` as `<R>` when present; when `FINAL_GATE: 1`, evaluate full merge readiness across the final PR state, not just the last commit).
 - **`ROUND: AUDIT` & Issue Filing** (`审查 <模块>` / `--audit`): Use **Template 3** (deduplicate against `EXISTING ISSUES SNAPSHOT` before reporting or running `gh issue create`).
-- **Publish to PR (when authorized)**: When `SOURCE_MODE: gh` and `POST_TO_GITHUB: 1` (or when the user explicitly asks to reply/publish in a follow-up turn such as `回复 PR`), immediately run `gh pr comment <PR_NUM> --body-file "<DOSSIER_DIR>/last_review.md"` after saving `last_review.md` and include the posted comment URL in your response. Never refuse a follow-up `回复 PR` instruction just because the earlier briefing had `POST_TO_GITHUB: 0`.
+- **Multi-PR batches**: Save `last_head_sha` and `last_review.md` separately inside each PR's own `DOSSIER_DIR`, and emit one structured review section per PR.
+- **Publish to PR (when authorized)**: When `SOURCE_MODE: gh` and `POST_TO_GITHUB: 1` (or when the user explicitly asks to reply/publish in a follow-up turn such as `回复 PR`), immediately run `gh pr comment <PR_NUM> --body-file "<DOSSIER_DIR>/last_review.md"` after saving `last_review.md` (for each reviewed PR in a batch) and include the posted comment URL(s) in your response. Never refuse a follow-up `回复 PR` instruction just because the earlier briefing had `POST_TO_GITHUB: 0`.

@@ -2,11 +2,13 @@
 # macOS Bash 3.2+ & BSD awk compatible; noglob prevents focus notes like pkg/* or [2] from expanding.
 set -fuo pipefail
 
+SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 RAW_ARGS="${SKILL_ARGS:-$*}"
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 cd "$REPO_ROOT"
 
 PR_TARGET=""
+PR_TARGETS=()
 IS_EXPLICIT_PR=0
 AUDIT_TARGET=""
 FORCE_AUDIT=0
@@ -17,12 +19,122 @@ ROUND_HINT=""
 ALLOW_POST=0
 EXPLICIT_POST_FLAG=0
 FIRST_POS_SEEN=0
+IN_FOCUS=0
+EXPECT_NEXT_PR=0
+PENDING_CONN=""
 FOCUS_NOTES=""
 LEGACY_MODE_FLAG=""
 
 case "$RAW_ARGS" in
   *--audit*|*审计*|*生产环境*|*模块审查*|*审查模块*|*审查*) FORCE_AUDIT=1 ;;
 esac
+
+flush_pending_conn() {
+  if [ -n "$PENDING_CONN" ]; then
+    FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$PENDING_CONN"
+    PENDING_CONN=""
+    if [ "${#PR_TARGETS[@]}" -gt 0 ] || [ -n "$PR_TARGET" ]; then
+      IN_FOCUS=1
+    fi
+  fi
+}
+
+add_pr_target() {
+  local item="$1" explicit="$2" existing=""
+  PENDING_CONN=""
+  for existing in "${PR_TARGETS[@]+"${PR_TARGETS[@]}"}"; do
+    [ "$existing" = "$item" ] && return 0
+  done
+  PR_TARGETS+=("$item")
+  if [ -z "$PR_TARGET" ]; then
+    PR_TARGET="$item"
+  fi
+  if [ "$explicit" -eq 1 ]; then
+    IS_EXPLICIT_PR=1
+  fi
+  FIRST_POS_SEEN=1
+}
+
+apply_review_suffix() {
+  local s="$1" r_num=""
+  case "$s" in
+    *终审*) FORCE_REREVIEW=1; FINAL_GATE=1 ;;
+    *复审*|*再审*)
+      FORCE_REREVIEW=1
+      r_num=$(printf '%s' "$s" | sed -E 's/^.*(复审|再审)\[?([0-9]+)\]?$/\2/')
+      printf '%s' "$r_num" | grep -Eq '^[0-9]+$' && ROUND_HINT="$r_num"
+      ;;
+    *初审*) FORCE_INITIAL=1 ;;
+  esac
+}
+
+try_parse_pr_urls() {
+  local t="$1" norm="" had_trailing=0 part=""
+  local parts=()
+  norm=$(printf '%s' "$t" | sed -E 's/(，|、|;|；)/,/g')
+  case "$norm" in
+    *,) had_trailing=1 ;;
+  esac
+  norm=$(printf '%s' "$norm" | sed -E 's/,+/,/g; s/^,//; s/,$//')
+  [ -z "$norm" ] && return 1
+  IFS=, read -r -a parts <<< "$norm"
+  for part in "${parts[@]+"${parts[@]}"}"; do
+    printf '%s' "$part" | grep -Eq '^https://github\.com/[^/]+/[^/]+/pull/[0-9]+(/.*)?$' || return 1
+  done
+  if [ "${#PR_TARGETS[@]}" -gt 0 ] && [ "$IN_FOCUS" -eq 1 ] && [ "$EXPECT_NEXT_PR" -eq 0 ]; then
+    return 1
+  fi
+  for part in "${parts[@]+"${parts[@]}"}"; do
+    add_pr_target "$part" 1
+  done
+  EXPECT_NEXT_PR="$had_trailing"
+  return 0
+}
+
+try_parse_pr_numbers() {
+  local t="$1" core="" suffix="" norm="" had_trailing=0 is_list=0 has_hash=0 part="" num="" explicit=0
+  local parts=()
+  core=$(printf '%s' "$t" | sed -E 's/((待)?(审查|评审|初审|复审|再审|终审)(\[[0-9]+\]|[0-9]+)?)$//')
+  suffix="${t#"$core"}"
+  norm=$(printf '%s' "$core" | sed -E 's/(，|、|;|；)/,/g')
+  if printf '%s' "$norm" | grep -Eq '^#[0-9]+(/#?[0-9]+)+$'; then
+    norm=$(printf '%s' "$norm" | tr '/' ',')
+  fi
+  case "$norm" in
+    *,) had_trailing=1 ;;
+  esac
+  norm=$(printf '%s' "$norm" | sed -E 's/,+/,/g; s/^,//; s/,$//')
+  printf '%s' "$norm" | grep -Eq '^#?[0-9]+(,#?[0-9]+)*$' || return 1
+
+  case "$norm" in
+    *,*) is_list=1 ;;
+  esac
+  case "$norm" in
+    \#*) has_hash=1 ;;
+  esac
+
+  if [ "${#PR_TARGETS[@]}" -gt 0 ] || [ -n "$PR_TARGET" ]; then
+    if [ "$IN_FOCUS" -eq 1 ]; then
+      return 1
+    fi
+    if [ "$is_list" -eq 0 ] && [ "$has_hash" -eq 0 ] && [ "$EXPECT_NEXT_PR" -eq 0 ]; then
+      return 1
+    fi
+  fi
+
+  IFS=, read -r -a parts <<< "$norm"
+  for part in "${parts[@]+"${parts[@]}"}"; do
+    num="${part#\#}"
+    explicit=0
+    if [ "$is_list" -eq 1 ] || [ "$has_hash" -eq 1 ] || [ -n "$suffix" ] || [ "$had_trailing" -eq 1 ] || ! git rev-parse --verify "${num}^{commit}" >/dev/null 2>&1; then
+      explicit=1
+    fi
+    add_pr_target "$num" "$explicit"
+  done
+  [ -n "$suffix" ] && apply_review_suffix "$suffix"
+  EXPECT_NEXT_PR="$had_trailing"
+  return 0
+}
 
 handle_free_token() {
   local t="$1" cand=""
@@ -33,7 +145,17 @@ handle_free_token() {
     cand="${cand#./}"
     cand="${cand%/}"
     if [ -n "$cand" ] && [ ! -e "$cand" ]; then
-      cand=$(printf '%s' "$cand" | sed -E 's/^(请|帮我)?(只读)?(代码|模块)?(审查|审计|评审)//')
+      cand=$(printf '%s' "$cand" | sed -E 's/^(请|帮我)?(只读)?(代码|模块)?(待)?(审查|审计|评审|初审|复审|再审|终审)//')
+      if [ "$cand" != "$t" ] && [ -n "$cand" ]; then
+        case "$cand" in
+          \#*)
+            if try_parse_pr_numbers "$cand"; then
+              apply_review_suffix "${t%"$cand"}"
+              return 0
+            fi
+            ;;
+        esac
+      fi
       cand="${cand#"$REPO_ROOT"/}"
       cand="${cand#./}"
       cand="${cand%/}"
@@ -44,11 +166,18 @@ handle_free_token() {
   if [ -z "$PR_TARGET" ] && [ -z "$AUDIT_TARGET" ] && [ -n "$cand" ] && [ -e "$cand" ] && { [ "$FIRST_POS_SEEN" -eq 0 ] || [ "$FORCE_AUDIT" -eq 1 ]; }; then
     AUDIT_TARGET="$cand"
     FIRST_POS_SEEN=1
+    EXPECT_NEXT_PR=0
   elif [ "$FIRST_POS_SEEN" -eq 0 ] && [ "$FORCE_AUDIT" -eq 0 ] && [ -z "$PR_TARGET" ] && [ -z "$AUDIT_TARGET" ] && git rev-parse --verify "${t}^{commit}" >/dev/null 2>&1; then
     PR_TARGET="$t"
     FIRST_POS_SEEN=1
+    EXPECT_NEXT_PR=0
   else
+    flush_pending_conn
     FIRST_POS_SEEN=1
+    EXPECT_NEXT_PR=0
+    if [ "${#PR_TARGETS[@]}" -gt 0 ] || [ -n "$PR_TARGET" ]; then
+      IN_FOCUS=1
+    fi
     FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$t"
   fi
 }
@@ -73,51 +202,47 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
       EXPLICIT_POST_FLAG=1
       ;;
     https://github.com/*/pull/*)
-      FIRST_POS_SEEN=1
-      if [ -z "$PR_TARGET" ]; then
-        PR_TARGET="$tok"
-        IS_EXPLICIT_PR=1
-      else
-        FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$tok"
+      if ! try_parse_pr_urls "$tok"; then
+        handle_free_token "$tok"
       fi
       ;;
     *..*)
+      flush_pending_conn
       FIRST_POS_SEEN=1
+      EXPECT_NEXT_PR=0
       if [ -z "$PR_TARGET" ]; then
         PR_TARGET="$tok"
       else
+        IN_FOCUS=1
         FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$tok"
       fi
       ;;
     \#*[0-9]*|[0-9]*)
-      cleaned=$(printf '%s' "$tok" | sed -E 's/^#?([0-9]+)((待)?(审查|评审|初审|复审|再审|终审)(\[[0-9]+\]|[0-9]+)?)?$/\1/')
-      if printf '%s' "$cleaned" | grep -Eq '^[0-9]+$'; then
-        FIRST_POS_SEEN=1
-        if [ -z "$PR_TARGET" ]; then
-          PR_TARGET="$cleaned"
-          if [ "$tok" != "$cleaned" ] || ! git rev-parse --verify "${cleaned}^{commit}" >/dev/null 2>&1; then
-            IS_EXPLICIT_PR=1
-          fi
-        fi
+      if ! try_parse_pr_numbers "$tok"; then
+        handle_free_token "$tok"
+      fi
+      ;;
+    和|与|\&|and|,|，|、)
+      if [ "${#PR_TARGETS[@]}" -gt 0 ] && [ "$IN_FOCUS" -eq 0 ]; then
+        EXPECT_NEXT_PR=1
         case "$tok" in
-          *终审*) FORCE_REREVIEW=1; FINAL_GATE=1 ;;
-          *复审*|*再审*)
-            FORCE_REREVIEW=1
-            r_num=$(printf '%s' "$tok" | sed -E 's/^.*(复审|再审)\[?([0-9]+)\]?$/\2/')
-            printf '%s' "$r_num" | grep -Eq '^[0-9]+$' && ROUND_HINT="$r_num"
-            ;;
-          *初审*) FORCE_INITIAL=1 ;;
+          ,|，|、) ;;
+          *) PENDING_CONN="$tok" ;;
         esac
       else
         handle_free_token "$tok"
       fi
       ;;
     --final|final|终审|待终审)
+      flush_pending_conn
+      EXPECT_NEXT_PR=0
       FORCE_REREVIEW=1
       FINAL_GATE=1
       ;;
     --rereview|rereview|re-review|*复审*|*再审*)
       if printf '%s' "$tok" | grep -Eq '^(--rereview|rereview|re-review|(待)?(复审|再审)(\[[0-9]+\]|[0-9]+)?)$'; then
+        flush_pending_conn
+        EXPECT_NEXT_PR=0
         FORCE_REREVIEW=1
         r_num=$(printf '%s' "$tok" | sed -E 's/^.*(复审|再审)\[?([0-9]+)\]?$/\2/')
         printf '%s' "$r_num" | grep -Eq '^[0-9]+$' && ROUND_HINT="$r_num"
@@ -131,16 +256,24 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
       if [ "$FORCE_REREVIEW" -eq 1 ] && [ -n "$r_num" ]; then
         ROUND_HINT="$r_num"
       else
-        FOCUS_NOTES="${FOCUS_NOTES:+$FOCUS_NOTES }$tok"
+        handle_free_token "$tok"
       fi
       ;;
-    --initial|initial|初审|待初审) FORCE_INITIAL=1 ;;
-    待审查|待评审|评审|审查|review) ;;
+    --initial|initial|初审|待初审)
+      flush_pending_conn
+      EXPECT_NEXT_PR=0
+      FORCE_INITIAL=1
+      ;;
+    待审查|待评审|评审|审查|review)
+      flush_pending_conn
+      EXPECT_NEXT_PR=0
+      ;;
     *)
       handle_free_token "$tok"
       ;;
   esac
 done
+flush_pending_conn
 
 # Auto-enable POST_TO_GITHUB when the prompt explicitly asks to reply/comment/post to the PR
 # (unless overridden by --comment/--post/--no-comment/--no-post or negated in natural language).
@@ -160,6 +293,72 @@ TMP_ROOT="${TMP_ROOT%/}"
 REPO_KEY=$(printf '%s' "$REPO_ROOT" | cksum | awk '{print $1}')
 BASE_TMP="${TMP_ROOT}/deepai-code-review/repo-${REPO_KEY}"
 mkdir -p "$BASE_TMP"
+
+if [ "${PREP_PR_BATCH_CHILD:-0}" -eq 0 ] && [ "${#PR_TARGETS[@]}" -gt 1 ]; then
+  BATCH_TMP="${BASE_TMP}/batch.$$"
+  mkdir -p "$BATCH_TMP"
+  trap 'rm -rf "$BATCH_TMP"' EXIT
+
+  SHARED_ARGS=""
+  [ "$FINAL_GATE" -eq 1 ] && SHARED_ARGS="${SHARED_ARGS:+$SHARED_ARGS }--final"
+  if [ "$FINAL_GATE" -eq 0 ] && [ "$FORCE_REREVIEW" -eq 1 ]; then
+    SHARED_ARGS="${SHARED_ARGS:+$SHARED_ARGS }--rereview"
+    [ -n "$ROUND_HINT" ] && SHARED_ARGS="${SHARED_ARGS:+$SHARED_ARGS }[${ROUND_HINT}]"
+  fi
+  [ "$FORCE_INITIAL" -eq 1 ] && SHARED_ARGS="${SHARED_ARGS:+$SHARED_ARGS }--initial"
+  if [ "$ALLOW_POST" -eq 1 ]; then
+    SHARED_ARGS="${SHARED_ARGS:+$SHARED_ARGS }--comment"
+  else
+    SHARED_ARGS="${SHARED_ARGS:+$SHARED_ARGS }--no-comment"
+  fi
+  [ -n "$FOCUS_NOTES" ] && SHARED_ARGS="${SHARED_ARGS:+$SHARED_ARGS }${FOCUS_NOTES}"
+
+  PR_COUNT="${#PR_TARGETS[@]}"
+  CHILD_MAX_BYTES=$((20480 / PR_COUNT))
+  [ "$CHILD_MAX_BYTES" -lt 1024 ] && CHILD_MAX_BYTES=1024
+
+  PR_LIST_DISPLAY=""
+  for pt in "${PR_TARGETS[@]}"; do
+    case "$pt" in
+      https://*) disp_target="$pt" ;;
+      *) disp_target="#${pt}" ;;
+    esac
+    PR_LIST_DISPLAY="${PR_LIST_DISPLAY:+${PR_LIST_DISPLAY}, }${disp_target}"
+  done
+
+  echo "=== MULTI-PR REVIEW BRIEFING ==="
+  echo "SOURCE_MODE: gh"
+  echo "PR_COUNT: ${PR_COUNT}"
+  echo "PR_TARGETS: ${PR_LIST_DISPLAY}"
+  echo "POST_TO_GITHUB: ${ALLOW_POST}"
+  [ -n "$FOCUS_NOTES" ] && echo "USER_FOCUS: ${FOCUS_NOTES}"
+  echo "NOTE: Review each PR below independently using its own DOSSIER_DIR (save last_head_sha and last_review.md per PR)."
+
+  IDX=0
+  for pt in "${PR_TARGETS[@]}"; do
+    IDX=$((IDX + 1))
+    case "$pt" in
+      https://*) arg_target="$pt"; disp_target="$pt" ;;
+      *) arg_target="#${pt}"; disp_target="#${pt}" ;;
+    esac
+    child_args="${arg_target}${SHARED_ARGS:+ ${SHARED_ARGS}}"
+    PREP_PR_BATCH_CHILD=1 PREP_PR_MAX_BYTES="$CHILD_MAX_BYTES" SKILL_ARGS="$child_args" \
+      "${BASH:-bash}" "$SCRIPT_PATH" > "${BATCH_TMP}/${IDX}.out" 2> "${BATCH_TMP}/${IDX}.err" || true
+
+    echo ""
+    echo ">>> [${IDX}/${PR_COUNT}] TARGET ${disp_target} <<<"
+    if [ -s "${BATCH_TMP}/${IDX}.out" ]; then
+      cat "${BATCH_TMP}/${IDX}.out"
+    elif [ -s "${BATCH_TMP}/${IDX}.err" ]; then
+      echo "REVIEW_STATUS: SCRIPT_ERROR"
+      echo "ERROR: $(tr '\n' ' ' < "${BATCH_TMP}/${IDX}.err")"
+    else
+      echo "REVIEW_STATUS: SCRIPT_ERROR"
+      echo "ERROR: Empty output while preparing ${disp_target}"
+    fi
+  done
+  exit 0
+fi
 
 SOURCE_MODE="gh"
 GREP_WORKTREE=0
@@ -722,7 +921,7 @@ fi
 cat "$OUT_DIR/briefing_head.txt"
 
 # Bound total stdout (briefing_head + inline patch + markers) under 22KB so bash's 24KB offload never cuts the diff.
-TOTAL_MAX_BYTES=22528
+TOTAL_MAX_BYTES="${PREP_PR_MAX_BYTES:-22528}"
 HEAD_BYTES=$(wc -c < "$OUT_DIR/briefing_head.txt" | tr -d ' ')
 INLINE_BUDGET=$((TOTAL_MAX_BYTES - HEAD_BYTES))
 if [ "$INLINE_BUDGET" -lt 0 ]; then
