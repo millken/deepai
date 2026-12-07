@@ -276,6 +276,81 @@ func TestAnthropicConsumeStream_ThinkingDeltasSendProgress(t *testing.T) {
 	if final.Message.Content == "Let me " {
 		t.Fatal("thinking text leaked into the message content")
 	}
+	if len(final.Message.ThinkingBlocks) != 1 {
+		t.Fatalf("ThinkingBlocks = %+v, want 1 assembled block", final.Message.ThinkingBlocks)
+	}
+	if got := final.Message.ThinkingBlocks[0]; got.Thinking != "Let me think about this hard problem." || got.Signature != "sig-1" {
+		t.Fatalf("ThinkingBlocks[0] = %+v, want full thinking + sig-1", got)
+	}
+}
+
+func TestAnthropicConsumeStream_ThinkingAndRedactedBlocksRoundTripWithToolUse(t *testing.T) {
+	events := []ssestream.Event{
+		anthropicSSEEvent(t, "content_block_start", map[string]any{
+			"type": "content_block_start", "index": 0,
+			"content_block": map[string]any{"type": "thinking"},
+		}),
+		anthropicSSEEvent(t, "content_block_delta", map[string]any{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "thinking_delta", "thinking": "checked pool.zig; "},
+		}),
+		anthropicSSEEvent(t, "content_block_delta", map[string]any{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "thinking_delta", "thinking": "now check dial.zig"},
+		}),
+		anthropicSSEEvent(t, "content_block_delta", map[string]any{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "signature_delta", "signature": "sig-part1-"},
+		}),
+		anthropicSSEEvent(t, "content_block_delta", map[string]any{
+			"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "signature_delta", "signature": "part2"},
+		}),
+		anthropicSSEEvent(t, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 0}),
+		anthropicSSEEvent(t, "content_block_start", map[string]any{
+			"type": "content_block_start", "index": 1,
+			"content_block": map[string]any{"type": "redacted_thinking", "data": "redacted-xyz"},
+		}),
+		anthropicSSEEvent(t, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 1}),
+		anthropicSSEEvent(t, "content_block_start", map[string]any{
+			"type": "content_block_start", "index": 2,
+			"content_block": map[string]any{"type": "tool_use", "id": "call_9", "name": "read_file", "input": map[string]any{}},
+		}),
+		anthropicSSEEvent(t, "content_block_delta", map[string]any{
+			"type": "content_block_delta", "index": 2,
+			"delta": map[string]any{"type": "input_json_delta", "partial_json": `{"path":"dial.zig"}`},
+		}),
+		anthropicSSEEvent(t, "content_block_stop", map[string]any{"type": "content_block_stop", "index": 2}),
+		anthropicSSEEvent(t, "message_delta", map[string]any{
+			"type":  "message_delta",
+			"delta": map[string]any{"stop_reason": "tool_use"},
+			"usage": map[string]any{"output_tokens": 42},
+		}),
+	}
+
+	decoder := &fakeAnthropicDecoder{events: events}
+	stream := ssestream.NewStream[anthropic.MessageStreamEventUnion](decoder, nil)
+	p := &AnthropicProvider{provider: "anthropic"}
+	ch := make(chan StreamChunk, 64)
+	if retry := p.consumeStream(context.Background(), ch, stream, "glm-5.4", false); retry {
+		t.Fatal("unexpected retry")
+	}
+	close(ch)
+	chunks := drainStreamChunks(ch)
+	final := chunks[len(chunks)-1]
+	if final.Message == nil {
+		t.Fatal("missing final message")
+	}
+	if len(final.Message.ThinkingBlocks) != 2 {
+		t.Fatalf("ThinkingBlocks = %+v, want 2 blocks", final.Message.ThinkingBlocks)
+	}
+	if final.Message.ThinkingBlocks[0].Thinking != "checked pool.zig; now check dial.zig" ||
+		final.Message.ThinkingBlocks[0].Signature != "sig-part1-part2" {
+		t.Fatalf("ThinkingBlocks[0] = %+v", final.Message.ThinkingBlocks[0])
+	}
+	if final.Message.ThinkingBlocks[1].RedactedData != "redacted-xyz" {
+		t.Fatalf("ThinkingBlocks[1] = %+v", final.Message.ThinkingBlocks[1])
+	}
 }
 
 // TestAnthropicConsumeStream_ThinkingDeltasBlockRetry pins the emitted flag

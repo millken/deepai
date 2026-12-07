@@ -267,7 +267,7 @@ func compactMessages(messages []models.Message, keepTail int) ([]models.Message,
 		case models.RoleAI:
 			compactedMsg := compactAssistantMessage(msg)
 			result = append(result, compactedMsg)
-			if compactedMsg.Content != msg.Content || len(compactedMsg.ToolCalls) != len(msg.ToolCalls) {
+			if compactedMsg.Content != msg.Content || len(compactedMsg.ToolCalls) != len(msg.ToolCalls) || len(compactedMsg.ThinkingBlocks) != len(msg.ThinkingBlocks) {
 				compacted = true
 			}
 
@@ -446,6 +446,9 @@ func estimateTokens(messages []models.Message, systemPrompt string, _ int) int {
 		// msg.Content already contains the tool result text (same bytes as
 		// ToolResult.Content), so only count it once via msg.Content.
 		size := len(msg.Content)
+		for _, tb := range msg.ThinkingBlocks {
+			size += len(tb.Thinking) + len(tb.Signature) + len(tb.RedactedData)
+		}
 		for _, tc := range msg.ToolCalls {
 			argsJSON, _ := json.Marshal(tc.Arguments)
 			size += len(tc.ID) + len(tc.Name) + len(argsJSON) + 20 // overhead

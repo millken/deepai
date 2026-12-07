@@ -101,16 +101,20 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatRequest) (<-chan
 	return ch, nil
 }
 
+const (
+	defaultAnthropicMaxTokens  int64 = 8192
+	minAnthropicThinkingBudget int64 = 1024
+)
+
 func (p *AnthropicProvider) buildParams(req ChatRequest) anthropic.MessageNewParams {
+	thinkingCfg, maxTokens := mapThinkingConfig(req.ReasoningEffort, req.MaxTokens)
 	params := anthropic.MessageNewParams{
-		Model: req.Model,
+		Model:     req.Model,
+		MaxTokens: maxTokens,
+		Thinking:  thinkingCfg,
 	}
-	if req.MaxTokens != nil {
-		params.MaxTokens = int64(*req.MaxTokens)
-	} else {
-		params.MaxTokens = 8192
-	}
-	if req.Temperature != nil && acceptsTemperature(req.Model) {
+	thinkingActive := thinkingCfg.OfEnabled != nil || thinkingCfg.OfAdaptive != nil
+	if req.Temperature != nil && !thinkingActive && acceptsTemperature(req.Model) {
 		params.Temperature = anthropic.Float(*req.Temperature)
 	}
 	if req.SystemPrompt != "" {
@@ -118,13 +122,10 @@ func (p *AnthropicProvider) buildParams(req ChatRequest) anthropic.MessageNewPar
 			{Text: req.SystemPrompt},
 		}
 	}
-	if req.ReasoningEffort != "" {
-		params.Thinking = mapThinkingConfig(req.ReasoningEffort)
-	}
 	if len(req.Tools) > 0 {
 		params.Tools = mapToolsToAnthropic(req.Tools)
 	}
-	params.Messages = mapMessagesToAnthropic(req.Messages)
+	params.Messages = mapMessagesToAnthropicForRequest(req.Messages, req.Model, thinkingCfg.OfDisabled != nil)
 	return params
 }
 
@@ -138,6 +139,17 @@ func (p *AnthropicProvider) consumeStream(
 	var contentBuf strings.Builder
 	var toolCalls []models.ToolCall
 	toolCallBuilders := make(map[int64]*toolCallBuilder)
+	var thinkingOrder []*thinkingBlockBuilder
+	thinkingBuilders := make(map[int64]*thinkingBlockBuilder)
+	getThinkingBuilder := func(idx int64) *thinkingBlockBuilder {
+		if b, ok := thinkingBuilders[idx]; ok {
+			return b
+		}
+		b := &thinkingBlockBuilder{}
+		thinkingBuilders[idx] = b
+		thinkingOrder = append(thinkingOrder, b)
+		return b
+	}
 	var lastUsage *Usage
 	var stopReason string
 	var emitted bool
@@ -146,11 +158,24 @@ func (p *AnthropicProvider) consumeStream(
 		event := stream.Current()
 		switch event.Type {
 		case "content_block_start":
-			if event.ContentBlock.Type == "tool_use" {
+			switch event.ContentBlock.Type {
+			case "tool_use":
 				toolCallBuilders[event.Index] = &toolCallBuilder{
 					id:   event.ContentBlock.ID,
 					name: event.ContentBlock.Name,
 				}
+			case "thinking":
+				tb := getThinkingBuilder(event.Index)
+				if event.ContentBlock.Thinking != "" {
+					tb.thinking.WriteString(event.ContentBlock.Thinking)
+				}
+				if event.ContentBlock.Signature != "" {
+					tb.signature.WriteString(event.ContentBlock.Signature)
+				}
+			case "redacted_thinking":
+				tb := getThinkingBuilder(event.Index)
+				tb.isRedacted = true
+				tb.redactedData = event.ContentBlock.Data
 			}
 		case "content_block_delta":
 			switch event.Delta.Type {
@@ -194,6 +219,12 @@ func (p *AnthropicProvider) consumeStream(
 				// mid-reasoning has already streamed (and billed) minutes of
 				// output — it must NOT be classified as "nothing was emitted"
 				// and transparently re-run up to 4 attempts.
+				if event.Delta.Thinking != "" {
+					getThinkingBuilder(event.Index).thinking.WriteString(event.Delta.Thinking)
+				}
+				if event.Delta.Signature != "" {
+					getThinkingBuilder(event.Index).signature.WriteString(event.Delta.Signature)
+				}
 				if event.Delta.Thinking != "" || event.Delta.Signature != "" {
 					emitted = true
 					ch <- StreamChunk{Model: model, Progress: true}
@@ -244,16 +275,52 @@ func (p *AnthropicProvider) consumeStream(
 		ch <- StreamChunk{Err: err, Done: true}
 		return false
 	}
-	msg := models.Message{Role: models.RoleAI, Content: contentBuf.String(), ToolCalls: toolCalls}
+	var thinkingBlocks []models.ThinkingBlock
+	for _, tb := range thinkingOrder {
+		if tb.isRedacted {
+			if tb.redactedData != "" {
+				thinkingBlocks = append(thinkingBlocks, models.ThinkingBlock{RedactedData: tb.redactedData})
+			}
+			continue
+		}
+		tText := tb.thinking.String()
+		tSig := tb.signature.String()
+		if tText != "" || tSig != "" {
+			thinkingBlocks = append(thinkingBlocks, models.ThinkingBlock{
+				Thinking:  tText,
+				Signature: tSig,
+			})
+		}
+	}
+	msg := models.Message{
+		Role:           models.RoleAI,
+		Content:        contentBuf.String(),
+		ThinkingBlocks: thinkingBlocks,
+		ToolCalls:      toolCalls,
+	}
 	ch <- StreamChunk{Model: model, Message: &msg, ToolCalls: toolCalls, Usage: lastUsage, Stop: stopReason, Done: true}
 	return false
 }
 
 func (p *AnthropicProvider) mapResponse(msg *anthropic.Message, model string) ChatResponse {
 	var content string
+	var thinkingBlocks []models.ThinkingBlock
 	var toolCalls []models.ToolCall
 	for _, block := range msg.Content {
 		switch block.Type {
+		case "thinking":
+			if block.Thinking != "" || block.Signature != "" {
+				thinkingBlocks = append(thinkingBlocks, models.ThinkingBlock{
+					Thinking:  block.Thinking,
+					Signature: block.Signature,
+				})
+			}
+		case "redacted_thinking":
+			if block.Data != "" {
+				thinkingBlocks = append(thinkingBlocks, models.ThinkingBlock{
+					RedactedData: block.Data,
+				})
+			}
 		case "text":
 			content += block.Text
 		case "tool_use":
@@ -267,7 +334,12 @@ func (p *AnthropicProvider) mapResponse(msg *anthropic.Message, model string) Ch
 			toolCalls = append(toolCalls, tc)
 		}
 	}
-	m := models.Message{Role: models.RoleAI, Content: content, ToolCalls: toolCalls}
+	m := models.Message{
+		Role:           models.RoleAI,
+		Content:        content,
+		ThinkingBlocks: thinkingBlocks,
+		ToolCalls:      toolCalls,
+	}
 	var usage Usage
 	if msg.Usage.InputTokens > 0 || msg.Usage.OutputTokens > 0 {
 		usage = Usage{
@@ -286,8 +358,30 @@ func (p *AnthropicProvider) mapResponse(msg *anthropic.Message, model string) Ch
 // --- message mapping ---
 
 func mapMessagesToAnthropic(msgs []models.Message) []anthropic.MessageParam {
+	return mapMessagesToAnthropicForRequest(msgs, "", false)
+}
+
+func mapMessagesToAnthropicForRequest(msgs []models.Message, model string, thinkingDisabled bool) []anthropic.MessageParam {
+	activeTurnStart := 0
+	inUserTurn := false
+	for i, m := range msgs {
+		switch m.Role {
+		case models.RoleAI:
+			inUserTurn = false
+		case models.RoleTool:
+			inUserTurn = true
+		case models.RoleHuman:
+			if !inUserTurn &&
+				m.Metadata["agent_injected"] != "true" &&
+				m.Metadata["session_summary"] != "true" {
+				activeTurnStart = i
+			}
+			inUserTurn = true
+		}
+	}
+
 	var result []anthropic.MessageParam
-	for _, m := range msgs {
+	for i, m := range msgs {
 		switch m.Role {
 		case models.RoleHuman:
 			if len(m.Images) > 0 {
@@ -305,7 +399,7 @@ func mapMessagesToAnthropic(msgs []models.Message) []anthropic.MessageParam {
 				})
 			}
 		case models.RoleAI:
-			blocks := mapAssistantToBlocks(m)
+			blocks := mapAssistantToBlocks(m, model, !thinkingDisabled && i >= activeTurnStart)
 			result = append(result, anthropic.NewAssistantMessage(blocks...))
 		case models.RoleTool:
 			userBlocks := mapToolResultToUserBlocks(m)
@@ -315,8 +409,25 @@ func mapMessagesToAnthropic(msgs []models.Message) []anthropic.MessageParam {
 	return result
 }
 
-func mapAssistantToBlocks(m models.Message) []anthropic.ContentBlockParamUnion {
+func mapAssistantToBlocks(m models.Message, model string, includeThinking bool) []anthropic.ContentBlockParamUnion {
 	var blocks []anthropic.ContentBlockParamUnion
+	if includeThinking && len(m.ThinkingBlocks) > 0 {
+		isClaude := strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "claude-")
+		for _, tb := range m.ThinkingBlocks {
+			if tb.RedactedData != "" {
+				blocks = append(blocks, anthropic.NewRedactedThinkingBlock(tb.RedactedData))
+				continue
+			}
+			if tb.Thinking == "" && tb.Signature == "" {
+				continue
+			}
+			// Official Claude endpoints cryptographically verify Signature on thinking blocks.
+			if isClaude && tb.Signature == "" {
+				continue
+			}
+			blocks = append(blocks, anthropic.NewThinkingBlock(tb.Signature, tb.Thinking))
+		}
+	}
 	if strings.TrimSpace(m.Content) != "" {
 		blocks = append(blocks, anthropic.NewTextBlock(m.Content))
 	}
@@ -402,20 +513,43 @@ func acceptsTemperature(model string) bool {
 	return !claudeNoSamplingRE.MatchString(strings.ToLower(model))
 }
 
-func mapThinkingConfig(effort string) anthropic.ThinkingConfigParamUnion {
+func mapThinkingConfig(effort string, maxTokens *int) (anthropic.ThinkingConfigParamUnion, int64) {
+	resolvedMax := defaultAnthropicMaxTokens
+	if maxTokens != nil {
+		resolvedMax = int64(*maxTokens)
+	}
+
+	var budget int64
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "disabled", "disable", "none", "off", "false", "0":
 		return anthropic.ThinkingConfigParamUnion{
 			OfDisabled: &anthropic.ThinkingConfigDisabledParam{},
-		}
-	default:
+		}, resolvedMax
+	case "adaptive":
 		return anthropic.ThinkingConfigParamUnion{
-			OfEnabled: &anthropic.ThinkingConfigEnabledParam{
-				BudgetTokens: 10000,
-				Type:         "enabled",
-			},
+			OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{},
+		}, resolvedMax
+	case "minimal":
+		budget = 1024
+	case "low":
+		budget = 2048
+	case "medium":
+		budget = 8192
+	case "high":
+		budget = 24576
+	default:
+		return anthropic.ThinkingConfigParamUnion{}, resolvedMax
+	}
+
+	if maxTokens == nil {
+		resolvedMax = budget + defaultAnthropicMaxTokens
+	} else {
+		budget = min(budget, resolvedMax/2)
+		if budget < minAnthropicThinkingBudget {
+			return anthropic.ThinkingConfigParamUnion{}, resolvedMax
 		}
 	}
+	return anthropic.ThinkingConfigParamOfEnabled(budget), resolvedMax
 }
 
 func ensureContent(content, role string) string {
@@ -497,6 +631,13 @@ type toolCallBuilder struct {
 	id   string
 	name string
 	args string
+}
+
+type thinkingBlockBuilder struct {
+	thinking     strings.Builder
+	signature    strings.Builder
+	redactedData string
+	isRedacted   bool
 }
 
 func streamRetryDelay(attempt int) time.Duration {

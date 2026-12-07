@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -24,11 +25,12 @@ var agentRequestSeq uint64
 // three cases — the caller in Run distinguishes them the same way it always
 // has, via isContextOverflowError/normalizeRunError on the returned err).
 type turnStreamResult struct {
-	text       string
-	toolCalls  []models.ToolCall
-	usage      *llm.Usage
-	stopReason string
-	err        error
+	text           string
+	thinkingBlocks []models.ThinkingBlock
+	toolCalls      []models.ToolCall
+	usage          *llm.Usage
+	stopReason     string
+	err            error
 }
 
 // consumeStream drains one turn's stream channel, emitting
@@ -68,10 +70,11 @@ func (a *Agent) consumeStream(stream <-chan llm.StreamChunk, cancel context.Canc
 	defer idleTimer.Stop()
 
 	var (
-		textBuilder strings.Builder
-		toolCalls   []models.ToolCall
-		streamUsage *llm.Usage
-		stopReason  string
+		textBuilder    strings.Builder
+		thinkingBlocks []models.ThinkingBlock
+		toolCalls      []models.ToolCall
+		streamUsage    *llm.Usage
+		stopReason     string
 		// lastProgress is the wall clock of the most recent
 		// AgentEventProgress this stream emitted; see the Progress branch
 		// below for why the ping is throttled.
@@ -83,10 +86,11 @@ func (a *Agent) consumeStream(stream <-chan llm.StreamChunk, cancel context.Canc
 		case chunk, ok := <-stream:
 			if !ok {
 				return turnStreamResult{
-					text:       textBuilder.String(),
-					toolCalls:  toolCalls,
-					usage:      streamUsage,
-					stopReason: stopReason,
+					text:           textBuilder.String(),
+					thinkingBlocks: thinkingBlocks,
+					toolCalls:      toolCalls,
+					usage:          streamUsage,
+					stopReason:     stopReason,
 				}
 			}
 			// Any chunk at all — including one carrying an error, and
@@ -165,6 +169,9 @@ func (a *Agent) consumeStream(stream <-chan llm.StreamChunk, cancel context.Canc
 					}
 					if len(toolCalls) == 0 && len(chunk.Message.ToolCalls) > 0 {
 						toolCalls = append(toolCalls, chunk.Message.ToolCalls...)
+					}
+					if len(thinkingBlocks) == 0 && len(chunk.Message.ThinkingBlocks) > 0 {
+						thinkingBlocks = slices.Clone(chunk.Message.ThinkingBlocks)
 					}
 				}
 			}
