@@ -1060,12 +1060,14 @@ if [ "$SOURCE_MODE" != "audit" ] && [ "$WORKSPACE_DRIFT" != "NO" ] && [ -n "$HEA
     tr '\n' '\0' < "$OUT_DIR/.meta/snap_cands.txt" | xargs -0 git -c core.quotePath=false ls-tree "$HEAD_SHA" -- 2>/dev/null | awk '$2 == "blob" { sub(/^[^\t]*\t/, ""); print }' > "$OUT_DIR/.meta/snap_blobs.txt" || true
     if [ -s "$OUT_DIR/.meta/snap_blobs.txt" ]; then
       mkdir -p "$OUT_DIR/head"
-      tr '\n' '\0' < "$OUT_DIR/.meta/snap_blobs.txt" | xargs -0 git -c core.quotePath=false archive "$HEAD_SHA" -- 2>/dev/null | tar -xf - -C "$OUT_DIR/head" 2>/dev/null || true
-      HEAD_SNAPSHOT_DIR="$OUT_DIR/head"
+      if tr '\n' '\0' < "$OUT_DIR/.meta/snap_blobs.txt" | xargs -0 git -c core.quotePath=false archive "$HEAD_SHA" -- 2>/dev/null | tar -xf - -C "$OUT_DIR/head" 2>/dev/null; then
+        HEAD_SNAPSHOT_DIR="$OUT_DIR/head"
+      fi
     fi
   fi
 fi
 
+SNAP_MISSING=0
 if [ "$SOURCE_MODE" = "audit" ]; then
   cp "$OUT_DIR/manifest_sorted.tsv" "$OUT_DIR/manifest.tsv"
 else
@@ -1079,6 +1081,7 @@ else
       hf="${HEAD_SNAPSHOT_DIR}/${cp}"
     elif [ -n "$HEAD_SHA" ] && git cat-file -e "${HEAD_SHA}:${cp}" 2>/dev/null; then
       hf="git:${HEAD_SHA:0:8}:${cp}"
+      SNAP_MISSING=$((SNAP_MISSING + 1))
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "$sc" "$cp" "$pm" "$pf" "$hf" >> "$OUT_DIR/manifest.tsv"
   done < "$OUT_DIR/manifest_sorted.tsv"
@@ -1119,6 +1122,7 @@ extract_template "$REVIEW_KIND" > "$OUT_DIR/active_template.md" || true
   [ -n "$BASE_REF" ] && echo "BASE_REF: ${BASE_REF} (${BASE_SHA:0:8})"
   echo "WORKSPACE_DRIFT: ${WORKSPACE_DRIFT}"
   [ -n "$HEAD_SNAPSHOT_DIR" ] && echo "HEAD_SNAPSHOT_DIR: ${HEAD_SNAPSHOT_DIR} (materialized @HEAD_SHA changed + 1-hop caller files; use read_file/code_map directly)"
+  [ "$SNAP_MISSING" -gt 0 ] && echo "HEAD_SNAPSHOT_INCOMPLETE: ${SNAP_MISSING} files (manifest head_file entries prefixed with git: were not materialized; use git show ${HEAD_SHA}:<path>)"
   [ -n "$TOOLCHAIN_DIRS" ] && echo "TOOLCHAIN_STD_DIR: ${TOOLCHAIN_DIRS}"
   echo "ACTIVE_CHANGES: ${ACTIVE_FILES} files (+${TOTAL_ADD} / -${TOTAL_DEL}, skipped_generated=${SKIPPED_FILES})"
   echo "DELETED_GUARD_LINES: ${TOTAL_GUARDS}"
@@ -1269,7 +1273,10 @@ try_emit_fast_context() {
   local sc="" cp="" pm="" pf="" hf="" lc=0
   while IFS=$'\t' read -r sc cp pm pf hf; do
     [ -n "$cp" ] || continue
-    [ "$hf" = "(deleted)" ] && continue
+    case "$hf" in
+      "(deleted)") continue ;;
+      git:*) rm -f "$fc"; return 0 ;;
+    esac
     if [ ! -f "$hf" ]; then
       rm -f "$fc"
       return 0
