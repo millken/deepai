@@ -1,5 +1,5 @@
 {
   "name": "code-review",
-  "version": "2.1.0",
-  "description": "Single-pass PR review and module production audit with blast-radius indexing, self-rebuttal, and issue dedup"
+  "version": "2.2.0",
+  "description": "Single-pass PR review and module production audit with @HEAD snapshots, offload-safe bundles, blast-radius indexing, and self-rebuttal"
 }

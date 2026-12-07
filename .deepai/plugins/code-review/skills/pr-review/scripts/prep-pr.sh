@@ -2,7 +2,9 @@
 # macOS Bash 3.2+ & BSD awk compatible; noglob prevents focus notes like pkg/* or [2] from expanding.
 set -fuo pipefail
 
-SCRIPT_PATH=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+SCRIPT_PATH="${SCRIPT_DIR}/$(basename "$0")"
+TEMPLATES_FILE="${SCRIPT_DIR}/../references/templates.md"
 RAW_ARGS="${SKILL_ARGS:-$*}"
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 cd "$REPO_ROOT"
@@ -31,6 +33,16 @@ LEGACY_MODE_FLAG=""
 case "$RAW_ARGS" in
   *--audit*|*审计*|*生产环境*|*模块审查*|*审查模块*|*审查*) FORCE_AUDIT=1 ;;
 esac
+
+extract_template() {
+  local kind="$1"
+  [ -f "$TEMPLATES_FILE" ] || return 0
+  awk -v s="<!-- TEMPLATE:${kind} -->" -v e="<!-- /TEMPLATE:${kind} -->" '
+    $0 == s { on_flag = 1; next }
+    $0 == e { on_flag = 0; exit }
+    on_flag { print }
+  ' "$TEMPLATES_FILE"
+}
 
 flush_pending_conn() {
   RANGE_FROM=""
@@ -323,7 +335,7 @@ for tok in "${TOKENS[@]+"${TOKENS[@]}"}"; do
       ;;
     -|~|－|～|–|—|到|至)
       if [ "${#PR_TARGETS[@]}" -gt 0 ] && [ "$IN_FOCUS" -eq 0 ]; then
-        last_pr="${PR_TARGETS[$((${#PR_TARGETS[@]} - 1))]}"
+        last_pr="${PR_TARGETS[$(( ${#PR_TARGETS[@]} - 1 ))]}"
         if printf '%s' "$last_pr" | grep -Eq '^[0-9]+$'; then
           RANGE_FROM="$last_pr"
           EXPECT_NEXT_PR=1
@@ -403,7 +415,7 @@ if [ "$EXPLICIT_POST_FLAG" -eq 0 ] && [ -n "$RAW_ARGS" ]; then
   if printf '%s' "$RAW_ARGS_LC" | grep -Eq '(不要|别|勿|无需|不用|先不|暂不)(直接)?(回复|评论|发到|发布|贴到|回帖|提交|发表)|不(直接)?(回复|评论|发|发布|贴)[[:space:]]*(审查|评审|复审|终审)?(结果|报告|意见|评论)?[[:space:]]*(到|至|给|进)?[[:space:]]*(此|该|这个|本)?[[:space:]]*(pr|pull[[:space:]]*request|github|#[0-9]+)([^a-z0-9_-]|$)|不(直接)?(回复|评论|发布)([[:space:]]*$|[[:space:]]*(,|，|。|;|；|!|！))|仅本地|只本地|local[[:space:]]+only|(don'\''t|do[[:space:]]+not|no)[[:space:]]+(comment|post|reply|publish)'; then
     POST_NEGATED=1
   fi
-  if [ "$POST_NEGATED" -eq 0 ] && printf '%s' "$RAW_ARGS_LC" | grep -Eq '(回复|评论|发布|发表|贴|发|同步|提交|写入|写)[[:space:]]*(审查|评审|复审|终审)?(结果|报告|意见|评论)?[[:space:]]*(到|至|给|进)?[[:space:]]*(此|该|这个|本)?[[:space:]]*(pr|pull[[:space:]]*request|github|#[0-9]+)([^a-z0-9_-]|$)|(并|顺便|同时|顺手|自动)[[:space:]]*(直接)?(回复|评论|发布评论|发表评论|提交评论|(comment|post)([^a-z0-9_-]|$))|(发布|发表|提交)[[:space:]]*评论|(^|[^a-z0-9_-])(comment|post|reply|publish)[[:space:]]+(on|to)[[:space:]]+(the[[:space:]]+|this[[:space:]]+)?(pr|pull[[:space:]]*request|github)([^a-z0-9_-]|$)|(^|[^a-z0-9_-])(and|then)[[:space:]]+(comment|post|reply)([^a-z0-9_-]|$)|(^|[^a-z0-9_-])(post|publish)[[:space:]]+(a[[:space:]]+|the[[:space:]]+)?(pr[[:space:]]+)?(comment|review)([^a-z0-9_-]|$)'; then
+  if [ "$POST_NEGATED" -eq 0 ] && printf '%s' "$RAW_ARGS_LC" | grep -Eq '(回复|评论|发布|发表|贴|发|同步|提交|写入|写)[[:space:]]*(审查|评审|复审|终审)?(结果|报告|意见|评论)?[[:space:]]*(到|至|给|进)?[[:space:]]*(此|该|这个|本)?[[:space:]]*(pr|pull[[:space:]]*request|github|#[0-9]+)([^a-z0-9_-]|$)|(并|顺便|同时|顺手|自动)[[:space:]]*(直接)?(回复|评论|发布评论|发表评论|提交评论|(comment|post)([^a-z0-9_-]|$))|(,|，|;|；)[[:space:]]*(直接|顺便|同时|自动)?(回复|发布评论|发表评论|提交评论|贴评论)([[:space:]]*$|[[:space:]]*(,|，|。|;|；|!|！))|(发布|发表|提交)[[:space:]]*评论|(^|[^a-z0-9_-])(comment|post|reply|publish)[[:space:]]+(on|to)[[:space:]]+(the[[:space:]]+|this[[:space:]]+)?(pr|pull[[:space:]]*request|github)([^a-z0-9_-]|$)|(^|[^a-z0-9_-])(and|then)[[:space:]]+(comment|post|reply)([^a-z0-9_-]|$)|(^|[^a-z0-9_-])(post|publish)[[:space:]]+(a[[:space:]]+|the[[:space:]]+)?(pr[[:space:]]+)?(comment|review)([^a-z0-9_-]|$)'; then
     ALLOW_POST=1
   fi
 fi
@@ -434,7 +446,7 @@ if [ "${PREP_PR_BATCH_CHILD:-0}" -eq 0 ] && [ "${#PR_TARGETS[@]}" -gt 1 ]; then
   [ -n "$FOCUS_NOTES" ] && SHARED_ARGS="${SHARED_ARGS:+$SHARED_ARGS }${FOCUS_NOTES}"
 
   PR_COUNT="${#PR_TARGETS[@]}"
-  CHILD_MAX_BYTES=$((20480 / PR_COUNT))
+  CHILD_MAX_BYTES=$((19456 / PR_COUNT))
   [ "$CHILD_MAX_BYTES" -lt 1024 ] && CHILD_MAX_BYTES=1024
 
   PR_LIST_DISPLAY=""
@@ -451,20 +463,38 @@ if [ "${PREP_PR_BATCH_CHILD:-0}" -eq 0 ] && [ "${#PR_TARGETS[@]}" -gt 1 ]; then
   echo "PR_COUNT: ${PR_COUNT}"
   echo "PR_TARGETS: ${PR_LIST_DISPLAY}"
   echo "POST_TO_GITHUB: ${ALLOW_POST}"
+  echo "SCRIPTS_DIR: ${SCRIPT_DIR}"
   [ -n "$FOCUS_NOTES" ] && echo "USER_FOCUS: ${FOCUS_NOTES}"
-  echo "NOTE: Review each PR below independently using its own DOSSIER_DIR (save last_head_sha and last_review.md per PR)."
+  echo "NOTE: Review each PR below independently using its own DOSSIER_DIR (call finish-review.sh per PR)."
+
+  IDX=0
+  ACTIVE_JOBS=0
+  for pt in "${PR_TARGETS[@]}"; do
+    IDX=$((IDX + 1))
+    case "$pt" in
+      https://*) arg_target="$pt" ;;
+      *) arg_target="#${pt}" ;;
+    esac
+    child_args="${arg_target}${SHARED_ARGS:+ ${SHARED_ARGS}}"
+    (
+      PREP_PR_BATCH_CHILD=1 PREP_PR_MAX_BYTES="$CHILD_MAX_BYTES" SKILL_ARGS="$child_args" \
+        "${BASH:-bash}" "$SCRIPT_PATH" > "${BATCH_TMP}/${IDX}.out" 2> "${BATCH_TMP}/${IDX}.err" || true
+    ) &
+    ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
+    if [ "$ACTIVE_JOBS" -ge 4 ]; then
+      wait
+      ACTIVE_JOBS=0
+    fi
+  done
+  wait
 
   IDX=0
   for pt in "${PR_TARGETS[@]}"; do
     IDX=$((IDX + 1))
     case "$pt" in
-      https://*) arg_target="$pt"; disp_target="$pt" ;;
-      *) arg_target="#${pt}"; disp_target="#${pt}" ;;
+      https://*) disp_target="$pt" ;;
+      *) disp_target="#${pt}" ;;
     esac
-    child_args="${arg_target}${SHARED_ARGS:+ ${SHARED_ARGS}}"
-    PREP_PR_BATCH_CHILD=1 PREP_PR_MAX_BYTES="$CHILD_MAX_BYTES" SKILL_ARGS="$child_args" \
-      "${BASH:-bash}" "$SCRIPT_PATH" > "${BATCH_TMP}/${IDX}.out" 2> "${BATCH_TMP}/${IDX}.err" || true
-
     echo ""
     echo ">>> [${IDX}/${PR_COUNT}] TARGET ${disp_target} <<<"
     if [ -s "${BATCH_TMP}/${IDX}.out" ]; then
@@ -477,6 +507,12 @@ if [ "${PREP_PR_BATCH_CHILD:-0}" -eq 0 ] && [ "${#PR_TARGETS[@]}" -gt 1 ]; then
       echo "ERROR: Empty output while preparing ${disp_target}"
     fi
   done
+
+  BATCH_TMPL_KIND="INITIAL"
+  [ "$FORCE_REREVIEW" -eq 1 ] && BATCH_TMPL_KIND="REREVIEW"
+  echo ""
+  echo "--- ACTIVE REPORT TEMPLATE (USE DIRECTLY; DO NOT READ templates.md) ---"
+  extract_template "$BATCH_TMPL_KIND"
   exit 0
 fi
 
@@ -533,9 +569,13 @@ fi
 
 reset_dossier() {
   local dir="$1"
+  if [ -d "$dir/wt" ]; then
+    git worktree remove --force "$dir/wt" >/dev/null 2>&1 || rm -rf "$dir/wt"
+    git worktree prune >/dev/null 2>&1 || true
+  fi
   mkdir -p "$dir"
   find "$dir" -mindepth 1 -maxdepth 1 ! -name last_head_sha ! -name last_review.md -exec rm -rf {} +
-  mkdir -p "$dir/patches"
+  mkdir -p "$dir/patches" "$dir/.meta"
 }
 
 if [ "$SOURCE_MODE" = "audit" ]; then
@@ -563,7 +603,7 @@ if [ "$SOURCE_MODE" = "audit" ]; then
     git log --oneline -n 10 -- "$AUDIT_TARGET" 2>/dev/null || true
   } > "$OUT_DIR/meta_summary.md"
 
-  git diff --no-ext-diff -U0 "$EMPTY_TREE" -- "$AUDIT_TARGET" > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" &
+  git -c core.quotePath=false diff --no-ext-diff -U0 "$EMPTY_TREE" -- "$AUDIT_TARGET" > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" &
   PID_DIFF=$!
   if command -v gh >/dev/null 2>&1; then
     gh issue list --state all --limit 25 ${ISSUE_QUERY:+--search "$ISSUE_QUERY"} > "$OUT_DIR/checks.txt" 2>&1 &
@@ -597,8 +637,11 @@ else
   case "$TARGET_REF" in
     *..*)
       RANGE="$TARGET_REF"
+      LHS="${RANGE%%..*}"
       RHS="${RANGE##*..}"
       [ -z "$RHS" ] && RHS="HEAD"
+      BASE_REF="$LHS"
+      BASE_SHA=$(git rev-parse --verify "${LHS}^{commit}" 2>/dev/null || echo "")
       RHS_SHA=$(git rev-parse --verify "${RHS}^{commit}" 2>/dev/null || echo "")
       ;;
     *)
@@ -656,7 +699,7 @@ else
   } > "$OUT_DIR/meta_summary.md"
 
   # --no-ext-diff bypasses user-configured external diff drivers so awk parses standard unified diffs.
-  git diff --no-ext-diff -U5 "$RANGE" > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" || true
+  git -c core.quotePath=false diff --no-ext-diff -U5 "$RANGE" > "$OUT_DIR/full.patch" 2>"$OUT_DIR/diff.err" || true
   echo "(local git mode: gh pr checks skipped)" > "$OUT_DIR/checks.txt"
 fi
 
@@ -691,7 +734,7 @@ else
 
   if [ "$REVIEW_KIND" = "REREVIEW" ] && [ -n "$PREV_SHA" ] && [ -n "$HEAD_SHA" ] && [ "$PREV_SHA" != "$HEAD_SHA" ]; then
     if git cat-file -e "${PREV_SHA}^{commit}" 2>/dev/null && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-      if git diff --no-ext-diff -U5 "$PREV_SHA" "$HEAD_SHA" > "$OUT_DIR/incremental.patch" 2>/dev/null && [ -s "$OUT_DIR/incremental.patch" ]; then
+      if git -c core.quotePath=false diff --no-ext-diff -U5 "$PREV_SHA" "$HEAD_SHA" > "$OUT_DIR/incremental.patch" 2>/dev/null && [ -s "$OUT_DIR/incremental.patch" ]; then
         HAS_INCREMENTAL=1
         IFS=$'\t' read -r INCR_FILES INCR_LINES <<EOF
 $(awk '
@@ -714,6 +757,13 @@ if [ "$GREP_WORKTREE" -eq 0 ] && [ -n "$HEAD_SHA" ] && [ -n "$LOCAL_SHA" ] && [ 
 elif [ "$GREP_WORKTREE" -eq 0 ] && [ -n "$LOCAL_DIRTY" ]; then
   WORKSPACE_DRIFT="LOCAL_DIRTY (working tree has uncommitted edits)"
 fi
+
+printf '%s\n' "$REPO_ROOT" > "$OUT_DIR/.meta/repo_root"
+printf '%s\n' "$SOURCE_MODE" > "$OUT_DIR/.meta/source_mode"
+printf '%s\n' "$REVIEW_KIND" > "$OUT_DIR/.meta/review_kind"
+printf '%s\n' "$PR_NUM" > "$OUT_DIR/.meta/pr_num"
+printf '%s\n' "$HEAD_SHA" > "$OUT_DIR/.meta/head_sha"
+printf '%s\n' "$ALLOW_POST" > "$OUT_DIR/.meta/allow_post"
 
 awk -v outdir="$OUT_DIR" -v mode="$SOURCE_MODE" '
 function basename(p,   b) {
@@ -754,30 +804,35 @@ function record_sym(s, is_ctx) {
     decl_syms[decl_sym_n] = s
   }
 }
-function extract_decl_sym(line, is_ctx,   rest) {
+function parse_decl_sym(line,   rest) {
   rest = substr(line, 2)
   sub(/^[[:space:]]+/, "", rest)
   if (rest ~ /^func[[:space:]]*\([^)]*\)[[:space:]]*[A-Za-z_][A-Za-z0-9_]*(\(|\[)/) {
     sub(/^func[[:space:]]*\([^)]*\)[[:space:]]*/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest, is_ctx)
+    return rest
   } else if (rest ~ /^((pub|export)[[:space:]]+)?(inline[[:space:]]+)?(func|fn|def)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*([[:space:]]|\(|\[|<)/) {
     sub(/^((pub|export)[[:space:]]+)?(inline[[:space:]]+)?(func|fn|def)[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest, is_ctx)
+    return rest
   } else if (rest ~ /^(pub[[:space:]]+)?const[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*((packed|extern)[[:space:]]+)?(struct|enum|union|error)([[:space:]]|\(|[{]|$)/) {
     sub(/^(pub[[:space:]]+)?const[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest, is_ctx)
+    return rest
   } else if (rest ~ /^(pub[[:space:]]+)?(type|class|interface|struct|enum)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
     sub(/^(pub[[:space:]]+)?(type|class|interface|struct|enum)[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest, is_ctx)
+    return rest
   } else if (rest ~ /^export[[:space:]]+(async[[:space:]]+)?(function|class|interface|type)[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/) {
     sub(/^export[[:space:]]+(async[[:space:]]+)?(function|class|interface|type)[[:space:]]+/, "", rest)
     sub(/[^A-Za-z0-9_].*/, "", rest)
-    record_sym(rest, is_ctx)
+    return rest
   }
+  return ""
+}
+function extract_decl_sym(line, is_ctx,   s) {
+  s = parse_decl_sym(line)
+  if (s != "") record_sym(s, is_ctx)
 }
 function flush_file(   safe, patchfile, score, sz_bonus, si) {
   if (cur_path == "") return
@@ -848,6 +903,7 @@ BEGIN {
   conc_hits = 0
   sec_hits = 0
   hunk = ""
+  pending_ctx_sym = ""
   decl_sym_n = 0
   ctx_sym_n = 0
   for (k in file_seen_decl) delete file_seen_decl[k]
@@ -860,25 +916,35 @@ BEGIN {
   if ($0 ~ /^@@ /) {
     hunk = $0
     in_hunk = 1
+    pending_ctx_sym = ""
     if (!is_test(cur_path) && !is_non_code(cur_path)) {
       ctx = $0
       sub(/^@@ [^@]+ @@[[:space:]]*/, "", ctx)
-      if (ctx != "") extract_decl_sym("+" ctx, 1)
+      if (ctx != "") pending_ctx_sym = parse_decl_sym("+" ctx)
     }
     next
   }
   if (!in_hunk) next
   ch = substr($0, 1, 1)
-  if (ch == "+") {
+  if (ch == " ") {
+    if (!is_test(cur_path) && !is_non_code(cur_path)) {
+      cs = parse_decl_sym($0)
+      if (cs != "") pending_ctx_sym = cs
+    }
+  } else if (ch == "+") {
     add_cnt++
     if (!is_non_code(cur_path)) {
-      if (!is_test(cur_path)) extract_decl_sym($0, 0)
+      if (!is_test(cur_path)) {
+        if (pending_ctx_sym != "") { record_sym(pending_ctx_sym, 1); pending_ctx_sym = "" }
+        extract_decl_sym($0, 0)
+      }
       if ($0 ~ /(go[[:space:]]+[A-Za-z_]|chan[[:space:]]|Mutex|RWMutex|RwLock|Condition|Semaphore|atomic\.|@atomic|@cmpxchg|WaitGroup|errgroup|Thread\.|Io\.Group|io\.(async|concurrent)|context\.With|select[[:space:]]*[{])/) conc_hits++
       if ($0 ~ /(exec\.Command|os\.Remove|filepath\.Join|http\.|sql\.|unsafe\.|tls\.|jwt|token|secret|password|chmod|@(ptrCast|alignCast|intCast|truncate|bitCast|intFromPtr|ptrFromInt)|allowzero|extern[[:space:]]|cImport|posix\.|mmap)/) sec_hits++
     }
   } else if (ch == "-") {
     del_cnt++
     if (!is_test(cur_path) && !is_non_code(cur_path)) {
+      if (pending_ctx_sym != "") { record_sym(pending_ctx_sym, 1); pending_ctx_sym = "" }
       extract_decl_sym($0, 0)
       if ($0 ~ /(Lock\(|Unlock\(|RLock\(|RUnlock\(|\.lock\(|\.unlock\(|defer[[:space:]]|errdefer([[:space:]]|[{])|if[[:space:]]+err[[:space:]]*!=[[:space:]]*nil|[!=]=[[:space:]]*(nil|null)|orelse[[:space:]]|catch[[:space:]]|Close\(|Cancel\(|Rollback\(|\.close\(|\.deinit\(|\.free\(|\.release\(|ctx\.(Err|Done)\(|atomic\.|@atomic)/) {
         guard_hits++
@@ -910,9 +976,9 @@ else
 fi
 
 if [ -f "$OUT_DIR/manifest_raw.tsv" ]; then
-  sort -t$'\t' -k1,1nr "$OUT_DIR/manifest_raw.tsv" > "$OUT_DIR/manifest.tsv"
+  sort -t$'\t' -k1,1nr "$OUT_DIR/manifest_raw.tsv" > "$OUT_DIR/manifest_sorted.tsv"
 else
-  : > "$OUT_DIR/manifest.tsv"
+  : > "$OUT_DIR/manifest_sorted.tsv"
 fi
 
 # Round-robin across highest-risk files first (-k2,2n -k1,1nr) so early diff files cannot starve later ones.
@@ -979,6 +1045,62 @@ if [ -s "$OUT_DIR/changed_symbols.txt" ] && [ -s "$OUT_DIR/changed_paths.txt" ];
   fi
 fi
 
+# Materialize @HEAD_SHA modified + 1-hop caller files into $OUT_DIR/head when WORKSPACE_DRIFT != NO
+# so native read_file and code_map work directly without 10+ bash(git show) round-trips.
+HEAD_SNAPSHOT_DIR=""
+if [ "$SOURCE_MODE" != "audit" ] && [ "$WORKSPACE_DRIFT" != "NO" ] && [ -n "$HEAD_SHA" ] && git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+  {
+    awk -F'\t' 'NR <= 60 { print $2 }' "$OUT_DIR/manifest_sorted.tsv" 2>/dev/null || true
+    if [ -s "$OUT_DIR/blast_radius.md" ]; then
+      sed -nE 's/^- `([^:`]+):[0-9]+`:.*/\1/p' "$OUT_DIR/blast_radius.md" 2>/dev/null || true
+    fi
+  } | awk 'NF > 0 && !seen[$0]++' > "$OUT_DIR/.meta/snap_cands.txt"
+
+  if [ -s "$OUT_DIR/.meta/snap_cands.txt" ]; then
+    tr '\n' '\0' < "$OUT_DIR/.meta/snap_cands.txt" | xargs -0 git -c core.quotePath=false ls-tree "$HEAD_SHA" -- 2>/dev/null | awk '$2 == "blob" { sub(/^[^\t]*\t/, ""); print }' > "$OUT_DIR/.meta/snap_blobs.txt" || true
+    if [ -s "$OUT_DIR/.meta/snap_blobs.txt" ]; then
+      mkdir -p "$OUT_DIR/head"
+      tr '\n' '\0' < "$OUT_DIR/.meta/snap_blobs.txt" | xargs -0 git -c core.quotePath=false archive "$HEAD_SHA" -- 2>/dev/null | tar -xf - -C "$OUT_DIR/head" 2>/dev/null || true
+      HEAD_SNAPSHOT_DIR="$OUT_DIR/head"
+    fi
+  fi
+fi
+
+if [ "$SOURCE_MODE" = "audit" ]; then
+  cp "$OUT_DIR/manifest_sorted.tsv" "$OUT_DIR/manifest.tsv"
+else
+  : > "$OUT_DIR/manifest.tsv"
+  while IFS=$'\t' read -r sc cp pm pf; do
+    [ -n "$cp" ] || continue
+    hf="(deleted)"
+    if [ "$WORKSPACE_DRIFT" = "NO" ]; then
+      [ -f "$cp" ] && hf="$cp"
+    elif [ -n "$HEAD_SNAPSHOT_DIR" ] && [ -f "${HEAD_SNAPSHOT_DIR}/${cp}" ]; then
+      hf="${HEAD_SNAPSHOT_DIR}/${cp}"
+    elif [ -n "$HEAD_SHA" ] && git cat-file -e "${HEAD_SHA}:${cp}" 2>/dev/null; then
+      hf="git:${HEAD_SHA:0:8}:${cp}"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$sc" "$cp" "$pm" "$pf" "$hf" >> "$OUT_DIR/manifest.tsv"
+  done < "$OUT_DIR/manifest_sorted.tsv"
+fi
+
+# Pre-resolve local stdlib path(s) once (handles Zig 0.17+ ZON and pre-0.17 JSON) to avoid trial-and-error shell turns.
+TOOLCHAIN_DIRS=""
+if command -v zig >/dev/null 2>&1 && { [ -f "build.zig" ] || grep -Eq '\.zig$' "$OUT_DIR/changed_paths.txt" 2>/dev/null; }; then
+  ZIG_STD=$(zig env 2>/dev/null | sed -nE 's/^[[:space:]]*[."]*std_dir[": =]+"([^"]+)".*/\1/p' | head -n 1 || true)
+  if [ -n "$ZIG_STD" ] && [ -d "$ZIG_STD" ]; then
+    TOOLCHAIN_DIRS="${TOOLCHAIN_DIRS:+$TOOLCHAIN_DIRS, }zig_std=${ZIG_STD}"
+  fi
+fi
+if command -v go >/dev/null 2>&1 && { [ -f "go.mod" ] || grep -Eq '\.go$' "$OUT_DIR/changed_paths.txt" 2>/dev/null; }; then
+  GO_ROOT=$(go env GOROOT 2>/dev/null || true)
+  if [ -n "$GO_ROOT" ] && [ -d "$GO_ROOT/src" ]; then
+    TOOLCHAIN_DIRS="${TOOLCHAIN_DIRS:+$TOOLCHAIN_DIRS, }go_std=${GO_ROOT}/src"
+  fi
+fi
+
+extract_template "$REVIEW_KIND" > "$OUT_DIR/active_template.md" || true
+
 {
   if [ "$SOURCE_MODE" = "audit" ]; then
     echo "=== MODULE AUDIT BRIEFING ==="
@@ -996,6 +1118,8 @@ fi
   echo "HEAD_SHA: ${HEAD_SHA}"
   [ -n "$BASE_REF" ] && echo "BASE_REF: ${BASE_REF} (${BASE_SHA:0:8})"
   echo "WORKSPACE_DRIFT: ${WORKSPACE_DRIFT}"
+  [ -n "$HEAD_SNAPSHOT_DIR" ] && echo "HEAD_SNAPSHOT_DIR: ${HEAD_SNAPSHOT_DIR} (materialized @HEAD_SHA changed + 1-hop caller files; use read_file/code_map directly)"
+  [ -n "$TOOLCHAIN_DIRS" ] && echo "TOOLCHAIN_STD_DIR: ${TOOLCHAIN_DIRS}"
   echo "ACTIVE_CHANGES: ${ACTIVE_FILES} files (+${TOTAL_ADD} / -${TOTAL_DEL}, skipped_generated=${SKIPPED_FILES})"
   echo "DELETED_GUARD_LINES: ${TOTAL_GUARDS}"
   echo "POST_TO_GITHUB: ${ALLOW_POST}"
@@ -1003,6 +1127,7 @@ fi
   [ -n "$FOCUS_NOTES" ] && echo "USER_FOCUS: ${FOCUS_NOTES}"
   [ -n "$BLAST_RADIUS_NOTE" ] && echo "BLAST_RADIUS_STATUS: ${BLAST_RADIUS_NOTE}"
   echo "DOSSIER_DIR: ${OUT_DIR}"
+  echo "SCRIPTS_DIR: ${SCRIPT_DIR}"
   echo "SUMMARY_FILE: ${OUT_DIR}/meta_summary.md"
   [ -s "$OUT_DIR/last_review.md" ] && echo "PRIOR_REVIEW_FILE: ${OUT_DIR}/last_review.md"
   [ -s "$OUT_DIR/deleted_guards.md" ] && echo "DELETED_GUARDS_FILE: ${OUT_DIR}/deleted_guards.md"
@@ -1018,7 +1143,11 @@ fi
   head -n 20 "$OUT_DIR/checks.txt" 2>/dev/null || true
 
   echo ""
-  echo "--- RISK-RANKED CHANGED FILES (score | path | +/- | target_file) ---"
+  if [ "$SOURCE_MODE" = "audit" ]; then
+    echo "--- RISK-RANKED CHANGED FILES (score | path | +/- | target_file) ---"
+  else
+    echo "--- RISK-RANKED CHANGED FILES (score | path | +/- | patch_file | head_file) ---"
+  fi
   head -n 25 "$OUT_DIR/manifest.tsv" 2>/dev/null || true
   TOTAL_MANIFEST=$(wc -l < "$OUT_DIR/manifest.tsv" | tr -d ' ')
   if [ "${TOTAL_MANIFEST:-0}" -gt 25 ]; then
@@ -1040,18 +1169,138 @@ fi
 
 cat "$OUT_DIR/briefing_head.txt"
 
-# Bound total stdout (briefing_head + inline patch + markers) under 22KB so bash's 24KB offload never cuts the diff.
+# Bound total stdout (briefing_head + inline patch/context + active template) under 22KB so bash's offload never truncates it.
 TOTAL_MAX_BYTES="${PREP_PR_MAX_BYTES:-22528}"
 HEAD_BYTES=$(wc -c < "$OUT_DIR/briefing_head.txt" | tr -d ' ')
-INLINE_BUDGET=$((TOTAL_MAX_BYTES - HEAD_BYTES))
+TMPL_BUDGET=0
+if [ "${PREP_PR_BATCH_CHILD:-0}" -eq 0 ] && [ -s "$OUT_DIR/active_template.md" ]; then
+  TMPL_BUDGET=$(( $(wc -c < "$OUT_DIR/active_template.md" | tr -d ' ') + 110 ))
+fi
+INLINE_BUDGET=$((TOTAL_MAX_BYTES - HEAD_BYTES - TMPL_BUDGET - 128))
 if [ "$INLINE_BUDGET" -lt 0 ]; then
   INLINE_BUDGET=0
 fi
 
+build_patch_bundles() {
+  mkdir -p "$OUT_DIR/bundles"
+  awk -F'\t' -v bdir="$OUT_DIR/bundles" '
+  BEGIN {
+    max_b = 45056
+    max_l = 1100
+    b_idx = 0
+    cur_b = 0
+    cur_l = 0
+    cur_f = 0
+    cur_out = ""
+    cur_names = ""
+  }
+  function flush_b() {
+    if (cur_out == "") return
+    close(cur_out)
+    printf "- `%s` (%dB, %d lines, %d files: %s)\n", cur_out, cur_b, cur_l, cur_f, cur_names
+    cur_out = ""
+    cur_b = 0
+    cur_l = 0
+    cur_f = 0
+    cur_names = ""
+  }
+  {
+    cp = $2
+    pf = $4
+    if (pf == "") next
+    fb = 0
+    fl = 0
+    content = ""
+    while ((getline line < pf) > 0) {
+      content = content line "\n"
+      fb += length(line) + 1
+      fl++
+    }
+    close(pf)
+    if (fb == 0) next
+    if (fb > max_b || fl > max_l) {
+      flush_b()
+      printf "- `%s` (%dB, %d lines — single large diff; read with read_file start_line/end_line)\n", pf, fb, fl
+      next
+    }
+    if (cur_out != "" && (cur_b + fb > max_b || cur_l + fl > max_l)) {
+      flush_b()
+    }
+    if (cur_out == "") {
+      b_idx++
+      cur_out = sprintf("%s/bundle_%02d.patch", bdir, b_idx)
+    }
+    printf "%s", content > cur_out
+    cur_b += fb
+    cur_l += fl
+    cur_f++
+    if (cur_f <= 4) {
+      cur_names = (cur_names == "") ? cp : (cur_names ", " cp)
+    } else if (cur_f == 5) {
+      cur_names = cur_names ", ..."
+    }
+  }
+  END {
+    flush_b()
+  }
+  ' "$OUT_DIR/manifest.tsv" > "$OUT_DIR/bundle_index.md"
+}
+
+try_emit_fast_context() {
+  local used_bytes="$1"
+  local rem=$((INLINE_BUDGET - used_bytes - 220))
+  [ "${PREP_PR_BATCH_CHILD:-0}" -eq 0 ] || return 0
+  [ "$rem" -gt 512 ] || return 0
+  [ "$ACTIVE_FILES" -ge 1 ] && [ "$ACTIVE_FILES" -le 3 ] || return 0
+  [ "$((TOTAL_ADD + TOTAL_DEL))" -le 160 ] || return 0
+
+  local fc="$OUT_DIR/fast_context.txt"
+  : > "$fc"
+  {
+    echo "=== PR SUMMARY (${OUT_DIR}/meta_summary.md) ==="
+    cat "$OUT_DIR/meta_summary.md"
+    if [ "$REVIEW_KIND" = "REREVIEW" ] && [ -s "$OUT_DIR/last_review.md" ]; then
+      echo ""
+      echo "=== PRIOR REVIEW (${OUT_DIR}/last_review.md) ==="
+      cat "$OUT_DIR/last_review.md"
+    fi
+  } >> "$fc"
+
+  local sc="" cp="" pm="" pf="" hf="" lc=0
+  while IFS=$'\t' read -r sc cp pm pf hf; do
+    [ -n "$cp" ] || continue
+    [ "$hf" = "(deleted)" ] && continue
+    if [ ! -f "$hf" ]; then
+      rm -f "$fc"
+      return 0
+    fi
+    lc=$(wc -l < "$hf" | tr -d ' ')
+    if [ "${lc:-9999}" -gt 400 ]; then
+      rm -f "$fc"
+      return 0
+    fi
+    {
+      echo ""
+      echo "=== @HEAD_SHA SOURCE: ${cp} (${lc} lines) ==="
+      awk '{ printf "%4d\t%s\n", NR, $0 }' "$hf"
+    } >> "$fc"
+  done < "$OUT_DIR/manifest.tsv"
+
+  local fb
+  fb=$(wc -c < "$fc" | tr -d ' ')
+  if [ "${fb:-999999}" -le "$rem" ]; then
+    echo ""
+    echo "FAST_PATH: CONTEXT_COMPLETE (summary, patches, full @HEAD_SHA sources, and 1-hop callers are all inline; skip Step 2 file reads unless verifying an external/stdlib symbol)"
+    echo "--- INLINE CONTEXT (SUMMARY & @HEAD SOURCES) ---"
+    cat "$fc"
+    echo "--- END INLINE CONTEXT ---"
+  fi
+}
+
 INLINE_BYTES=0
 if [ "$SOURCE_MODE" = "audit" ]; then
   echo ""
-  echo "INLINE_PATCH: AUDIT_MODE (${ACTIVE_FILES} active files, ${TOTAL_ADD} lines; batch-read top risk-ranked source paths in manifest.tsv)"
+  echo "INLINE_PATCH: AUDIT_MODE (${ACTIVE_FILES} active files, ${TOTAL_ADD} lines; read top risk-ranked target_file paths in manifest.tsv via parallel native read_file calls)"
 elif [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ] && [ "$FINAL_GATE" -eq 0 ]; then
   INLINE_BYTES=$(wc -c < "$OUT_DIR/incremental.patch" | tr -d ' ')
   if [ "${INLINE_BYTES:-0}" -eq 0 ]; then
@@ -1062,12 +1311,13 @@ elif [ "$REVIEW_KIND" = "REREVIEW" ] && [ "$HAS_INCREMENTAL" -eq 1 ] && [ "$FINA
     echo "--- INLINE PATCH ---"
     cat "$OUT_DIR/incremental.patch"
     echo "--- END INLINE PATCH ---"
+    try_emit_fast_context "$INLINE_BYTES"
   else
     echo ""
-    echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > remaining budget ${INLINE_BUDGET}; batch-read ${OUT_DIR}/incremental.patch via read_file)"
+    echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > remaining budget ${INLINE_BUDGET}; read ${OUT_DIR}/incremental.patch via native read_file with line_numbers=false)"
   fi
 else
-  while IFS=$'\t' read -r _ _ _ pf; do
+  while IFS=$'\t' read -r _ _ _ pf _; do
     [ -f "$pf" ] || continue
     sz=$(wc -c < "$pf" | tr -d ' ')
     INLINE_BYTES=$((INLINE_BYTES + sz))
@@ -1078,12 +1328,24 @@ else
   elif [ "${INLINE_BYTES:-0}" -le "$INLINE_BUDGET" ]; then
     echo ""
     echo "--- INLINE PATCH ---"
-    while IFS=$'\t' read -r _ _ _ pf; do
+    while IFS=$'\t' read -r _ _ _ pf _; do
       [ -f "$pf" ] && cat "$pf"
     done < "$OUT_DIR/manifest.tsv"
     echo "--- END INLINE PATCH ---"
+    try_emit_fast_context "$INLINE_BYTES"
   else
+    build_patch_bundles
     echo ""
-    echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > remaining budget ${INLINE_BUDGET}; batch-read the .patch files in manifest.tsv in ONE turn)"
+    echo "INLINE_PATCH: OMITTED (${INLINE_BYTES} bytes > remaining budget ${INLINE_BUDGET}; read top bundle(s) below via parallel native read_file with line_numbers=false — NEVER concatenate >50KB inside run_code)"
+    if [ -s "$OUT_DIR/bundle_index.md" ]; then
+      echo "--- OFFLOAD-SAFE PATCH BUNDLES (<=44KB / <=1100 lines each) ---"
+      cat "$OUT_DIR/bundle_index.md"
+    fi
   fi
+fi
+
+if [ "${PREP_PR_BATCH_CHILD:-0}" -eq 0 ] && [ -s "$OUT_DIR/active_template.md" ]; then
+  echo ""
+  echo "--- ACTIVE REPORT TEMPLATE (USE DIRECTLY; DO NOT READ templates.md) ---"
+  cat "$OUT_DIR/active_template.md"
 fi
