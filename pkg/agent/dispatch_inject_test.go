@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -156,5 +158,108 @@ func TestRunCodeLargeReturnOffloadsAndRecalls(t *testing.T) {
 	combined := recalled1.Content + recalled2.Content
 	if !strings.Contains(combined, `"idx":949`) || strings.Contains(combined, "[truncated:") {
 		t.Fatalf("recalled output lost tail items or was pre-truncated:\n%s", recalled2.Content[max(0, len(recalled2.Content)-200):])
+	}
+}
+
+func TestRunCodeMultiReadOnlyQuotaAndWriteGate(t *testing.T) {
+	workDir := t.TempDir()
+	offloadDir := filepath.Join(t.TempDir(), "offload")
+	chunk := strings.Repeat("func sampleLineForQuotaTest() int { return 42 }\n", 1020) // ~49 KiB per file (with line numbers ~53 KiB)
+	fileA := filepath.Join(workDir, "a.go")
+	fileB := filepath.Join(workDir, "b.go")
+	fileC := filepath.Join(workDir, "c.go")
+	for _, p := range []string{fileA, fileB, fileC} {
+		if err := os.WriteFile(p, []byte(chunk), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	reg := tools.NewRegistry()
+	_ = reg.Register(runcode.RunCodeTool())
+	_ = reg.Register(builtin.ReadFileTool())
+	_ = reg.Register(builtin.BashTool())
+	a := New(AgentConfig{
+		LLMProvider: &captureProvider{},
+		Tools:       reg,
+		Model:       "m",
+		OffloadDir:  offloadDir,
+		WorkDir:     workDir,
+	})
+
+	// 1. Pure multi-call read-only script (~95 KiB, between 64 KiB and 128 KiB) stays in-context without offloading or truncation.
+	readRes := a.runOneTool(context.Background(), "s", models.ToolCall{
+		ID:     "rc_multi_read",
+		Name:   "run_code",
+		Status: models.CallStatusPending,
+		Arguments: map[string]any{
+			"script": fmt.Sprintf(`
+				const [ra, rb] = await Promise.all([
+					tools.read_file({ path: %q }),
+					tools.read_file({ path: %q }),
+				]);
+				return ra.text + "\n" + rb.text;
+			`, fileA, fileB),
+		},
+	})
+	if readRes.Status != models.CallStatusCompleted {
+		t.Fatalf("multi-read status=%s err=%q", readRes.Status, readRes.Error)
+	}
+	if len(readRes.Content) <= offloadThresholdBytes || len(readRes.Content) > maxToolContentBytes {
+		t.Fatalf("expected payload in (64 KiB, 128 KiB], got %d bytes", len(readRes.Content))
+	}
+	if a.offloadIfNeeded(&readRes, offloadDir) {
+		t.Fatalf("pure multi-read run_code (%d bytes <= 128 KiB) should NOT offload", len(readRes.Content))
+	}
+	if stored := toolMessageContent(readRes); stored != readRes.Content {
+		t.Fatalf("toolMessageContent truncated in-quota multi-read result: stored=%d, raw=%d", len(stored), len(readRes.Content))
+	}
+
+	// 2. Any non-parallel-safe call (e.g. bash) keeps the strict 64 KiB offload threshold.
+	mixedRes := a.runOneTool(context.Background(), "s", models.ToolCall{
+		ID:     "rc_mixed_bash",
+		Name:   "run_code",
+		Status: models.CallStatusPending,
+		Arguments: map[string]any{
+			"script": fmt.Sprintf(`
+				const [ra, rb] = await Promise.all([
+					tools.read_file({ path: %q }),
+					tools.read_file({ path: %q }),
+				]);
+				await tools.bash({ command: "true" });
+				return ra.text + "\n" + rb.text;
+			`, fileA, fileB),
+		},
+	})
+	if mixedRes.Status != models.CallStatusCompleted {
+		t.Fatalf("mixed status=%s err=%q", mixedRes.Status, mixedRes.Error)
+	}
+	if !a.offloadIfNeeded(&mixedRes, offloadDir) {
+		t.Fatalf("mixed read+bash run_code (>64 KiB) MUST still offload at 64 KiB")
+	}
+
+	// 3. Pure multi-read script exceeding 128 KiB still offloads cleanly so toolMessageContent never loses bytes.
+	overRes := a.runOneTool(context.Background(), "s", models.ToolCall{
+		ID:     "rc_multi_over",
+		Name:   "run_code",
+		Status: models.CallStatusPending,
+		Arguments: map[string]any{
+			"script": fmt.Sprintf(`
+				const [ra, rb, rc] = await Promise.all([
+					tools.read_file({ path: %q }),
+					tools.read_file({ path: %q }),
+					tools.read_file({ path: %q }),
+				]);
+				return ra.text + "\n" + rb.text + "\n" + rc.text;
+			`, fileA, fileB, fileC),
+		},
+	})
+	if overRes.Status != models.CallStatusCompleted {
+		t.Fatalf("over-cap status=%s err=%q", overRes.Status, overRes.Error)
+	}
+	if len(overRes.Content) <= maxToolContentBytes {
+		t.Fatalf("expected >128 KiB payload, got %d bytes", len(overRes.Content))
+	}
+	if !a.offloadIfNeeded(&overRes, offloadDir) {
+		t.Fatalf("multi-read run_code >128 KiB MUST offload to disk")
 	}
 }

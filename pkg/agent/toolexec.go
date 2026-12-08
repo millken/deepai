@@ -98,7 +98,7 @@ func (a *Agent) offloadIfNeeded(result *models.ToolResult, offloadDir string) bo
 	if v, ok := result.Data[models.ToolDataOffloaded].(bool); ok && v {
 		return true
 	}
-	limit := a.offloadLimit()
+	limit := a.offloadLimitForResult(result)
 	if offloadDir == "" || limit <= 0 || len(result.Content) <= limit {
 		return false
 	}
@@ -143,6 +143,19 @@ func (a *Agent) offloadLimit() int {
 		return 0
 	}
 	return a.offloadBytes
+}
+
+func (a *Agent) offloadLimitForResult(result *models.ToolResult) int {
+	limit := a.offloadLimit()
+	if (a == nil || a.offloadBytes == 0) &&
+		result != nil &&
+		result.ToolName == "run_code" &&
+		result.Status != models.CallStatusFailed &&
+		limit < maxToolContentBytes &&
+		isMultiReadOnlyRunCode(result.Data) {
+		return maxToolContentBytes
+	}
+	return limit
 }
 
 // buildOffloadedContent is the in-context replacement for an offloaded
