@@ -86,7 +86,8 @@ type mockUI struct {
 	interruptCh chan struct{}
 	// flushes counts FlushSubagentBlock calls, pinning that out-of-turn
 	// dispatches commit their fan-out block (review_gate/PR-loop tests).
-	flushes int
+	flushes     int
+	interrupted int
 }
 
 func (m *mockUI) Info(msg string) { m.infoMsgs = append(m.infoMsgs, msg) }
@@ -110,7 +111,7 @@ func (m *mockUI) WaitEnd()                                 {}
 func (m *mockUI) FlushSubagentBlock()                      { m.flushes++ }
 func (m *mockUI) RenderEvent(evt agent.AgentEvent)         { m.events = append(m.events, evt) }
 func (m *mockUI) RenderSubagentEvent(_ subagent.TaskEvent) {}
-func (m *mockUI) RenderInterrupted()                       {}
+func (m *mockUI) RenderInterrupted()                       { m.interrupted++ }
 func (m *mockUI) InterruptCh() <-chan struct{} {
 	if m.interruptCh != nil {
 		return m.interruptCh
@@ -1021,6 +1022,93 @@ func TestHandleCompactCommand_PersistsAndPreservesSkills(t *testing.T) {
 	}
 	if skills := r.carry.ActiveSkills(); len(skills) != 1 || skills[0] != "golang" {
 		t.Fatalf("active skill should survive /compact, got %v", skills)
+	}
+}
+
+type ctxAwareCompactProvider struct {
+	reply  string
+	onChat func(ctx context.Context) error
+}
+
+func (p *ctxAwareCompactProvider) Chat(ctx context.Context, _ llm.ChatRequest) (llm.ChatResponse, error) {
+	if p.onChat != nil {
+		if err := p.onChat(ctx); err != nil {
+			return llm.ChatResponse{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return llm.ChatResponse{}, err
+	}
+	return llm.ChatResponse{
+		Message: models.Message{Role: models.RoleAI, Content: p.reply},
+	}, nil
+}
+
+func (p *ctxAwareCompactProvider) Stream(context.Context, llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	return nil, nil
+}
+
+func TestHandleCompactCommand_DrainsStaleInterruptAndHonorsLiveInterrupt(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+	sess, err := store.Create(models.CreateOpts{Model: "default", CWD: "/tmp"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	initial := []models.Message{
+		{Role: models.RoleHuman, Content: "turn 1 " + strings.Repeat("a", 2000)},
+		{Role: models.RoleAI, Content: "reply 1 " + strings.Repeat("b", 2000)},
+		{Role: models.RoleHuman, Content: "turn 2 " + strings.Repeat("c", 2000)},
+		{Role: models.RoleAI, Content: "reply 2"},
+	}
+	for _, m := range initial {
+		if err := store.AppendMessage(sess.ID, m); err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+	}
+	sess.Messages, _ = store.LoadMessages(sess.ID)
+
+	// 1. A stale remote-interrupt token buffered while idle must be drained
+	// before /compact starts rather than immediately cancelling compaction.
+	intCh := make(chan struct{}, 1)
+	intCh <- struct{}{}
+	prov := &ctxAwareCompactProvider{reply: "summary of turn 1"}
+	ui := &mockUI{interruptCh: intCh}
+	r := &ChatRepl{
+		cfg:          ReplConfig{ModelRegistry: newMockModelRegistry(prov)},
+		ui:           ui,
+		sess:         sess,
+		sessMgr:      store,
+		currentModel: "default",
+		carry:        agent.NewSessionCarry(),
+	}
+
+	r.handleCompactCommand(context.Background(), "")
+	if ui.interrupted != 0 {
+		t.Fatalf("stale interrupt token falsely interrupted /compact (interrupted=%d)", ui.interrupted)
+	}
+	if !strings.Contains(ui.lastInfo(), "Context compacted: 4 -> 3 messages") {
+		t.Fatalf("expected successful /compact, got info=%q", ui.lastInfo())
+	}
+
+	// 2. A genuine interrupt arriving while /compact is in flight must still cancel it.
+	sess.Messages, _ = store.LoadMessages(sess.ID)
+	sess.Messages = append(sess.Messages,
+		models.Message{Role: models.RoleHuman, Content: "turn 3 " + strings.Repeat("d", 2000)},
+		models.Message{Role: models.RoleAI, Content: "reply 3"},
+	)
+	beforeLive := len(sess.Messages)
+	prov.onChat = func(ctx context.Context) error {
+		intCh <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	r.handleCompactCommand(context.Background(), "")
+	if ui.interrupted != 1 {
+		t.Fatalf("live interrupt did not trigger RenderInterrupted (interrupted=%d)", ui.interrupted)
+	}
+	if len(r.sess.Messages) != beforeLive {
+		t.Fatalf("interrupted /compact mutated session messages: got %d, want %d", len(r.sess.Messages), beforeLive)
 	}
 }
 

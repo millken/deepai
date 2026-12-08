@@ -529,20 +529,7 @@ func CompactTranscript(ctx context.Context, messages []models.Message, summarize
 		return messages, 0, 0, false, nil
 	}
 
-	var prevSummaries []string
-	leadIdx := 0
-	for leadIdx < len(messages) && messages[leadIdx].Metadata[metaSessionSummary] == "true" {
-		body := strings.TrimSpace(messages[leadIdx].Content)
-		if nl := strings.IndexByte(body, '\n'); nl >= 0 && strings.HasPrefix(body, "[") {
-			body = strings.TrimSpace(body[nl+1:])
-		}
-		if body != "" {
-			prevSummaries = append(prevSummaries, body)
-		}
-		leadIdx++
-	}
-	prevSummary := strings.Join(prevSummaries, "\n\n")
-	dialogue := messages[leadIdx:]
+	prevSummary, dialogue := leadingSessionSummary(messages)
 	starts := turnStarts(dialogue)
 
 	if summarizer != nil && len(starts) >= 2 {

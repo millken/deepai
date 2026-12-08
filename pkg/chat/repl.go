@@ -2256,6 +2256,7 @@ func (r *ChatRepl) handleCompactCommand(parentCtx context.Context, args string) 
 
 	var waitDone chan struct{}
 	if summarizer != nil && r.ui != nil {
+		r.drainInterrupt()
 		r.ui.WaitStart("Compacting context")
 		defer r.ui.WaitEnd()
 		if intCh := r.ui.InterruptCh(); intCh != nil {

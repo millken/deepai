@@ -957,3 +957,102 @@ func TestRunResultUsage_ContextTokensTracksLatestRequestNotCumulativeSum(t *test
 		t.Fatalf("ContextTokens = %d, want 52000 (latest single request, not cumulative 102000)", res.Usage.ContextTokens)
 	}
 }
+
+type captureSummarizer struct {
+	mu         sync.Mutex
+	prev       string
+	transcript string
+	reply      string
+	done       chan struct{}
+}
+
+func (c *captureSummarizer) Summarize(_ context.Context, previousSummary, transcript string) (string, error) {
+	c.mu.Lock()
+	c.prev = previousSummary
+	c.transcript = transcript
+	reply := c.reply
+	done := c.done
+	c.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
+	return reply, nil
+}
+
+func TestWindowPromptView_PreservesCompactedLeadingSummary(t *testing.T) {
+	var msgs []models.Message
+	msgs = append(msgs, models.Message{
+		Role:     models.RoleHuman,
+		Content:  "[Session summary of compacted earlier turns. Later turns follow in full. This is a consolidation of the dialogue, not a new user request.]\nPRE_COMPACT_GOAL\n",
+		Metadata: map[string]string{metaSessionSummary: "true"},
+	})
+	for i := 1; i <= 11; i++ {
+		msgs = append(msgs,
+			models.Message{Role: models.RoleHuman, Content: fmt.Sprintf("h%d", i)},
+			models.Message{Role: models.RoleAI, Content: fmt.Sprintf("ai%d", i)},
+		)
+	}
+
+	// 1. Before any background job finishes (or when SessionSummarizer is nil),
+	// windowPromptView must keep the leading /compact summary rather than dropping it.
+	aNoSum := New(AgentConfig{
+		LLMProvider:   &promptCaptureProvider{},
+		Tools:         tools.NewRegistry(),
+		KeepFullTurns: 10,
+		Session:       NewSessionCarry(),
+	})
+	viewNoSum := aNoSum.windowPromptView(msgs)
+	if !strings.Contains(viewNoSum[0].Content, "PRE_COMPACT_GOAL") {
+		t.Fatalf("windowPromptView dropped compacted summary when covered=0: %q", viewNoSum[0].Content)
+	}
+	if viewNoSum[1].Content != "h2" {
+		t.Fatalf("kept window starts at %q, want h2", viewNoSum[1].Content)
+	}
+
+	// 2. Background consolidation must receive the leading /compact summary as
+	// previousSummary and merge turn h1 into it without duplicating PRE_COMPACT_GOAL.
+	sum := &captureSummarizer{reply: "MERGED_PRE_AND_H1", done: make(chan struct{})}
+	carry := NewSessionCarry()
+	a := New(AgentConfig{
+		LLMProvider:   &promptCaptureProvider{},
+		Tools:         tools.NewRegistry(),
+		KeepFullTurns: 10,
+		Session:       carry,
+		Summarizer:    sum,
+	})
+	a.maybeStartSessionSummary(context.Background(), msgs)
+	select {
+	case <-sum.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background session summary did not run")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if cov, busy := carry.SummaryCoverage(); cov == 1 && !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background session summary did not complete")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	sum.mu.Lock()
+	gotPrev := sum.prev
+	gotTranscript := sum.transcript
+	sum.mu.Unlock()
+	if gotPrev != "PRE_COMPACT_GOAL" {
+		t.Fatalf("Summarize previousSummary = %q, want PRE_COMPACT_GOAL", gotPrev)
+	}
+	if !strings.Contains(gotTranscript, "h1") || strings.Contains(gotTranscript, "h2") {
+		t.Fatalf("Summarize transcript = %q, want only turn 1", gotTranscript)
+	}
+
+	viewAfter := a.windowPromptView(msgs)
+	if !strings.Contains(viewAfter[0].Content, "MERGED_PRE_AND_H1") {
+		t.Fatalf("windowPromptView missing merged summary: %q", viewAfter[0].Content)
+	}
+	if strings.Contains(viewAfter[0].Content, "PRE_COMPACT_GOAL") {
+		t.Fatalf("windowPromptView duplicated raw pre-compact summary after merge: %q", viewAfter[0].Content)
+	}
+}
