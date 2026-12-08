@@ -67,13 +67,14 @@ func newNilMockModelRegistry() *llm.ModelRegistry {
 // mockUI is a minimal ReplUI for testing slash commands. It captures Info
 // messages and AskQuestion responses.
 type mockUI struct {
-	infoMsgs    []string
-	askResult   string
-	askErr      error
-	statusModel string
-	statusPlan  bool
-	lockLost    bool
-	events      []agent.AgentEvent
+	infoMsgs     []string
+	askResult    string
+	askErr       error
+	statusModel  string
+	statusEffort string
+	statusPlan   bool
+	lockLost     bool
+	events       []agent.AgentEvent
 	// interruptDuringTask makes InterruptCh return an ALREADY-SIGNALLED
 	// channel, so runTurnWithSignal's watcher cancels the turn as soon as it
 	// is scheduled. Pair it with fakeTaskTool.waitForCancel for a
@@ -89,8 +90,9 @@ type mockUI struct {
 }
 
 func (m *mockUI) Info(msg string) { m.infoMsgs = append(m.infoMsgs, msg) }
-func (m *mockUI) SetStatus(model string, planMode bool) {
+func (m *mockUI) SetStatus(model, effort string, planMode bool) {
 	m.statusModel = model
+	m.statusEffort = effort
 	m.statusPlan = planMode
 }
 func (m *mockUI) SetLockLost(lost bool) { m.lockLost = lost }
@@ -903,6 +905,72 @@ func TestHandleModelCommand_PickerCancel(t *testing.T) {
 	r.handleModelCommand(context.Background(), "?")
 	if r.currentModel != "default" {
 		t.Fatalf("currentModel should not change on cancel")
+	}
+}
+
+func TestHandleModelCommand_EffortSyntaxAndPrecedence(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+	sess, _ := store.Create(models.CreateOpts{Model: "glm-5.4"})
+
+	reg, err := llm.NewModelRegistry([]llm.ModelDef{
+		{Name: "glm-5.4", Provider: "anthropic", Model: "glm-5.4"},
+		{Name: "opus", Provider: "anthropic", Model: "claude-opus-5", Effort: "medium"},
+		{Name: "qwen3:32b", Provider: "ollama", Model: "qwen3:32b"},
+	}, "glm-5.4")
+	if err != nil {
+		t.Fatalf("NewModelRegistry: %v", err)
+	}
+
+	ui := &mockUI{}
+	r := &ChatRepl{
+		cfg:          ReplConfig{ModelRegistry: reg, ReasoningEffort: ""},
+		ui:           ui,
+		sess:         sess,
+		sessMgr:      store,
+		currentModel: "glm-5.4",
+	}
+
+	// /model shows glm-5.4 default hint ("defaults to max").
+	r.handleModelCommand(context.Background(), "")
+	if !strings.Contains(ui.lastInfo(), "glm-5.4 defaults to max") || !strings.Contains(ui.lastInfo(), "[effort: default(max)]") {
+		t.Fatalf("/model should surface glm-5.4 default=max hint, got:\n%s", ui.lastInfo())
+	}
+
+	// /model low — sets effort on current model without changing model.
+	r.handleModelCommand(context.Background(), "low")
+	if r.currentModel != "glm-5.4" || r.currentReasoningEffort() != "low" || ui.statusEffort != "low" {
+		t.Fatalf("after '/model low': model=%q effort=%q statusEffort=%q", r.currentModel, r.currentReasoningEffort(), ui.statusEffort)
+	}
+
+	// /model opus — switching to a different model without effort clears session override,
+	// falling back to opus's models[].effort ("medium").
+	r.handleModelCommand(context.Background(), "opus")
+	if r.currentModel != "opus" || r.currentEffort != "" || r.currentReasoningEffort() != "medium" || ui.statusEffort != "medium" {
+		t.Fatalf("after '/model opus': model=%q curEffort=%q effective=%q status=%q",
+			r.currentModel, r.currentEffort, r.currentReasoningEffort(), ui.statusEffort)
+	}
+
+	// Runtime override must beat models[].effort ("medium").
+	r.handleModelCommand(context.Background(), "opus xhigh")
+	if r.currentReasoningEffort() != "xhigh" || ui.statusEffort != "xhigh" {
+		t.Fatalf("session override should beat models[].effort, got effective=%q status=%q", r.currentReasoningEffort(), ui.statusEffort)
+	}
+
+	// Compact alias@effort syntax + colon-containing model alias preserved.
+	r.handleModelCommand(context.Background(), "glm-5.4@max")
+	if r.currentModel != "glm-5.4" || r.currentReasoningEffort() != "max" {
+		t.Fatalf("after 'glm-5.4@max': model=%q effort=%q", r.currentModel, r.currentReasoningEffort())
+	}
+	r.handleModelCommand(context.Background(), "qwen3:32b")
+	if r.currentModel != "qwen3:32b" || r.currentEffort != "" {
+		t.Fatalf("colon alias 'qwen3:32b' should match exact model, got model=%q effort=%q", r.currentModel, r.currentEffort)
+	}
+
+	// Global ReasoningEffort fallback when neither session nor model sets effort.
+	r.cfg.ReasoningEffort = "high"
+	if got := r.currentReasoningEffort(); got != "high" {
+		t.Fatalf("global ReasoningEffort fallback = %q, want high", got)
 	}
 }
 

@@ -101,17 +101,19 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req ChatRequest) (<-chan
 	return ch, nil
 }
 
-const (
-	defaultAnthropicMaxTokens  int64 = 8192
-	minAnthropicThinkingBudget int64 = 1024
-)
+const defaultAnthropicMaxTokens int64 = 8192
 
 func (p *AnthropicProvider) buildParams(req ChatRequest) anthropic.MessageNewParams {
-	thinkingCfg, maxTokens := mapThinkingConfig(req.ReasoningEffort, req.MaxTokens)
+	resolvedMax := defaultAnthropicMaxTokens
+	if req.MaxTokens != nil {
+		resolvedMax = int64(*req.MaxTokens)
+	}
+	thinkingCfg, outputCfg := mapThinkingConfig(req.Model, req.ReasoningEffort)
 	params := anthropic.MessageNewParams{
-		Model:     req.Model,
-		MaxTokens: maxTokens,
-		Thinking:  thinkingCfg,
+		Model:        req.Model,
+		MaxTokens:    resolvedMax,
+		Thinking:     thinkingCfg,
+		OutputConfig: outputCfg,
 	}
 	thinkingActive := thinkingCfg.OfEnabled != nil || thinkingCfg.OfAdaptive != nil
 	if req.Temperature != nil && !thinkingActive && acceptsTemperature(req.Model) {
@@ -513,43 +515,53 @@ func acceptsTemperature(model string) bool {
 	return !claudeNoSamplingRE.MatchString(strings.ToLower(model))
 }
 
-func mapThinkingConfig(effort string, maxTokens *int) (anthropic.ThinkingConfigParamUnion, int64) {
-	resolvedMax := defaultAnthropicMaxTokens
-	if maxTokens != nil {
-		resolvedMax = int64(*maxTokens)
-	}
+func isMandatoryThinkingAnthropicModel(lowerModel string) bool {
+	return strings.HasPrefix(lowerModel, "glm-5.3") ||
+		strings.HasPrefix(lowerModel, "glm-5.4") ||
+		strings.HasPrefix(lowerModel, "claude-sonnet-5-5")
+}
 
-	var budget int64
+func mapThinkingConfig(model, effort string) (anthropic.ThinkingConfigParamUnion, anthropic.OutputConfigParam) {
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	isClaude := strings.HasPrefix(lowerModel, "claude-")
+
+	var outEffort anthropic.OutputConfigEffort
 	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "disabled", "disable", "none", "off", "false", "0":
+		// GLM-5.3/5.4 and Sonnet 5.5 reject thinking.type="disabled" with HTTP 400.
+		if isMandatoryThinkingAnthropicModel(lowerModel) {
+			return anthropic.ThinkingConfigParamUnion{}, anthropic.OutputConfigParam{
+				Effort: anthropic.OutputConfigEffortLow,
+			}
+		}
 		return anthropic.ThinkingConfigParamUnion{
 			OfDisabled: &anthropic.ThinkingConfigDisabledParam{},
-		}, resolvedMax
+		}, anthropic.OutputConfigParam{}
 	case "adaptive":
 		return anthropic.ThinkingConfigParamUnion{
 			OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{},
-		}, resolvedMax
-	case "minimal":
-		budget = 1024
-	case "low":
-		budget = 2048
+		}, anthropic.OutputConfigParam{}
+	case "minimal", "low":
+		outEffort = anthropic.OutputConfigEffortLow
 	case "medium":
-		budget = 8192
+		outEffort = anthropic.OutputConfigEffortMedium
 	case "high":
-		budget = 24576
+		outEffort = anthropic.OutputConfigEffortHigh
+	case "xhigh":
+		outEffort = anthropic.OutputConfigEffortXhigh
+	case "max":
+		outEffort = anthropic.OutputConfigEffortMax
 	default:
-		return anthropic.ThinkingConfigParamUnion{}, resolvedMax
+		return anthropic.ThinkingConfigParamUnion{}, anthropic.OutputConfigParam{}
 	}
 
-	if maxTokens == nil {
-		resolvedMax = budget + defaultAnthropicMaxTokens
-	} else {
-		budget = min(budget, resolvedMax/2)
-		if budget < minAnthropicThinkingBudget {
-			return anthropic.ThinkingConfigParamUnion{}, resolvedMax
-		}
+	outCfg := anthropic.OutputConfigParam{Effort: outEffort}
+	if isClaude {
+		return anthropic.ThinkingConfigParamUnion{
+			OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{},
+		}, outCfg
 	}
-	return anthropic.ThinkingConfigParamOfEnabled(budget), resolvedMax
+	return anthropic.ThinkingConfigParamUnion{}, outCfg
 }
 
 func ensureContent(content, role string) string {

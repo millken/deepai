@@ -1602,9 +1602,9 @@ func (u *raceSafeLockUI) Info(msg string) {
 	defer u.mu.Unlock()
 	u.infoMsgs = append(u.infoMsgs, msg)
 }
-func (u *raceSafeLockUI) SetStatus(string, bool) {}
-func (u *raceSafeLockUI) SetLockLost(lost bool)  { u.lockLost.Store(lost) }
-func (u *raceSafeLockUI) Banner(BannerInfo)      {}
+func (u *raceSafeLockUI) SetStatus(string, string, bool) {}
+func (u *raceSafeLockUI) SetLockLost(lost bool)          { u.lockLost.Store(lost) }
+func (u *raceSafeLockUI) Banner(BannerInfo)              {}
 func (u *raceSafeLockUI) AskQuestion(context.Context, string, []string) (string, error) {
 	return "", nil
 }

@@ -347,3 +347,66 @@ func TestFormatDurationAndTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestModelEffortPicker_ArrowSelectsModelAndEffort(t *testing.T) {
+	m := newTUIModel(BannerInfo{Model: "glm-5.4", Effort: "default(max)"})
+	if !strings.Contains(m.idleFooter(), "effort:default(max)") {
+		t.Fatalf("idleFooter missing initial effort: %q", m.idleFooter())
+	}
+
+	reply := make(chan inputResult, 1)
+	efforts := []string{"default", "low", "medium", "high", "xhigh", "max", "disabled"}
+	m.Update(askQuestionMsg{
+		question:      "Select model & reasoning effort:",
+		options:       []string{"glm-5.4 (anthropic/glm-5.4) *", "claude-opus-5 (anthropic/claude-opus-5)"},
+		hasInitialSel: true,
+		initialSel:    0,
+		efforts:       efforts,
+		effortSel:     0,
+		reply:         reply,
+	})
+
+	if m.askSel != 0 || !strings.Contains(m.askHeader, "[default]") {
+		t.Fatalf("initial picker state wrong: askSel=%d header=%q", m.askSel, m.askHeader)
+	}
+
+	// ↓ selects claude-opus-5 (index 1); →→→ selects "high" (index 3).
+	m.Update(key("down"))
+	m.Update(key("right"))
+	m.Update(key("right"))
+	m.Update(key("right"))
+	if m.askSel != 1 || m.askEffortSel != 3 || !strings.Contains(m.askHeader, "[high]") {
+		t.Fatalf("after arrows: askSel=%d effortSel=%d header=%q", m.askSel, m.askEffortSel, m.askHeader)
+	}
+
+	m.Update(key("enter"))
+	select {
+	case r := <-reply:
+		if r.value != "2" || r.effort != "high" {
+			t.Fatalf("picker submitted value=%q effort=%q, want value=2 effort=high", r.value, r.effort)
+		}
+	default:
+		t.Fatal("Enter should submit selected model and effort")
+	}
+
+	// Esc cancels model picker cleanly without error.
+	reply2 := make(chan inputResult, 1)
+	m.Update(askQuestionMsg{
+		question:      "Select model & reasoning effort:",
+		options:       []string{"glm-5.4"},
+		hasInitialSel: true,
+		initialSel:    0,
+		efforts:       efforts,
+		effortSel:     1,
+		reply:         reply2,
+	})
+	m.Update(key("esc"))
+	select {
+	case r := <-reply2:
+		if r.value != "" || r.effort != "" || r.err != nil {
+			t.Fatalf("Esc cancel should submit empty result, got %+v", r)
+		}
+	default:
+		t.Fatal("Esc should cancel model picker")
+	}
+}

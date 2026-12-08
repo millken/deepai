@@ -344,6 +344,7 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 		ContextWindow:          cfg.ContextWindow,
 		MaxToolCalls:           maxToolCalls,
 		RequestTimeout:         resolveRequestTimeout(cfg.RequestTimeout),
+		ReasoningEffort:        strings.TrimSpace(cfg.ReasoningEffort),
 		Temperature:            cfg.Temperature,
 		Query:                  query,
 		ResumeSession:          resume,

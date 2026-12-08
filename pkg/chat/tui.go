@@ -159,9 +159,9 @@ func (t *TUI) RenderInterrupted() {
 	t.p.Send(interruptedMsg{})
 }
 
-// SetStatus updates the footer (e.g. when plan mode or the model changes).
-func (t *TUI) SetStatus(model string, planMode bool) {
-	t.p.Send(statusMsg{model: model, planMode: planMode})
+// SetStatus updates the footer (e.g. when plan mode, model, or effort changes).
+func (t *TUI) SetStatus(model, effort string, planMode bool) {
+	t.p.Send(statusMsg{model: model, effort: effort, planMode: planMode})
 }
 
 // SetLockLost toggles the persistent session-lock-lost banner (D5, session-
@@ -205,6 +205,33 @@ func (t *TUI) AskQuestion(ctx context.Context, question string, options []string
 		return "", r.err
 	}
 	return resolveAskAnswer(r.value, options), nil
+}
+
+// PickModelEffort renders an interactive model picker with ↑/↓ model selection
+// and ←/→ reasoning effort cycling in a single view.
+func (t *TUI) PickModelEffort(ctx context.Context, question string, options []string, initialSel int, efforts []string, effortSel int) (string, string, error) {
+	reply := make(chan inputResult, 1)
+	t.p.Send(askQuestionMsg{
+		question:      question,
+		options:       options,
+		hasInitialSel: initialSel >= 0 && initialSel < len(options),
+		initialSel:    initialSel,
+		efforts:       efforts,
+		effortSel:     effortSel,
+		reply:         reply,
+	})
+	var r inputResult
+	select {
+	case r = <-reply:
+	case <-ctx.Done():
+		return "", "", ctx.Err()
+	case <-t.done:
+		return "", "", io.EOF
+	}
+	if r.err != nil {
+		return "", "", r.err
+	}
+	return resolveAskAnswer(r.value, options), r.effort, nil
 }
 
 // resolveAskAnswer maps a submitted answer onto the ask's options: a number in
@@ -256,6 +283,7 @@ func (t *TUI) SaveHistory() {
 
 type inputResult struct {
 	value  string
+	effort string
 	images []models.MessageImage
 	err    error
 }
@@ -274,15 +302,20 @@ type turnEndMsg struct{ usage *agent.Usage }
 type interruptedMsg struct{}
 type statusMsg struct {
 	model    string
+	effort   string
 	planMode bool
 }
 type lockLostMsg struct{ lost bool }
 type requestInputMsg struct{ reply chan inputResult }
 type historyMsg struct{ items []string }
 type askQuestionMsg struct {
-	question string
-	options  []string
-	reply    chan inputResult
+	question      string
+	options       []string
+	hasInitialSel bool
+	initialSel    int
+	efforts       []string
+	effortSel     int
+	reply         chan inputResult
 }
 
 type remoteInputMsg struct{ text string }
@@ -318,6 +351,8 @@ type tuiModel struct {
 	askQuestion  string   // question text of the active ask
 	askOptions   []string // numbered choices of the active ask
 	askSel       int      // highlighted choice (-1: none, Enter submits typed text)
+	askEfforts   []string // optional ←/→ effort choices for model picker
+	askEffortSel int      // highlighted effort index in askEfforts
 	aiPartial    string   // accumulated streamed assistant text (rendered on flush)
 
 	// activeTools lists the main agent's in-flight tool calls by name, so the
@@ -357,6 +392,7 @@ type tuiModel struct {
 	elapsed       time.Duration
 	lastUsage     *agent.Usage
 	model         string
+	effort        string
 	planMode      bool
 	contextWindow int
 	// lockLost is set by lockLostMsg (D5, session-lock review round 2):
@@ -494,6 +530,7 @@ func newTUIModel(status BannerInfo) *tuiModel {
 		histIdx:       -1,
 		askSel:        -1,
 		model:         status.Model,
+		effort:        status.Effort,
 		interruptCh:   make(chan struct{}, 1),
 		cancelTaskCh:  make(chan string, 8),
 		histStore:     newHistoryStore(),
@@ -654,6 +691,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case statusMsg:
 		m.model = msg.model
+		m.effort = msg.effort
 		m.planMode = msg.planMode
 		return m, nil
 
@@ -679,6 +717,14 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.askQuestion = msg.question
 		m.askOptions = msg.options
 		m.askSel = -1
+		if msg.hasInitialSel && msg.initialSel >= 0 && msg.initialSel < len(msg.options) {
+			m.askSel = msg.initialSel
+		}
+		m.askEfforts = msg.efforts
+		m.askEffortSel = 0
+		if msg.effortSel >= 0 && msg.effortSel < len(msg.efforts) {
+			m.askEffortSel = msg.effortSel
+		}
 		m.askHeader = m.renderAskHeader()
 		m.ta.SetValue("")
 		m.ta.Focus()
@@ -811,6 +857,10 @@ func (m *tuiModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "esc":
+		if m.askActive && len(m.askEfforts) > 0 && m.ta.Value() == "" {
+			m.submitInput(inputResult{})
+			return m, nil
+		}
 		if len(m.suggestions) > 0 {
 			m.suggestions = nil
 			m.suggestIdx = 0
@@ -892,6 +942,16 @@ func (m *tuiModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.ta.CursorEnd()
 			return m, nil
 		}
+
+	case "left":
+		if m.moveAskEffort(-1) {
+			return m, nil
+		}
+
+	case "right":
+		if m.moveAskEffort(1) {
+			return m, nil
+		}
 	}
 
 	if m.inputVisible {
@@ -920,6 +980,16 @@ func (m *tuiModel) moveAskSelection(delta int) bool {
 	default:
 		m.askSel = (m.askSel + delta + n) % n
 	}
+	m.askHeader = m.renderAskHeader()
+	return true
+}
+
+func (m *tuiModel) moveAskEffort(delta int) bool {
+	n := len(m.askEfforts)
+	if !m.askActive || n == 0 || m.ta.Value() != "" {
+		return false
+	}
+	m.askEffortSel = (m.askEffortSel + delta + n) % n
 	m.askHeader = m.renderAskHeader()
 	return true
 }
@@ -989,6 +1059,9 @@ func (m *tuiModel) submitInput(r inputResult) {
 	if r.images == nil && len(m.pendingImages) > 0 && !m.askActive {
 		r.images = m.pendingImages
 	}
+	if r.err == nil && strings.TrimSpace(r.value) != "" && len(m.askEfforts) > 0 && m.askEffortSel >= 0 && m.askEffortSel < len(m.askEfforts) {
+		r.effort = m.askEfforts[m.askEffortSel]
+	}
 	if m.inputReply != nil {
 		m.inputReply <- r
 		m.inputReply = nil
@@ -1008,6 +1081,8 @@ func (m *tuiModel) clearAsk() {
 	m.askQuestion = ""
 	m.askOptions = nil
 	m.askSel = -1
+	m.askEfforts = nil
+	m.askEffortSel = 0
 }
 
 // ticking reports whether something on screen needs the spinner and the
@@ -2006,7 +2081,22 @@ func (m *tuiModel) renderAskHeader() string {
 			b.WriteString("\n    " + line)
 		}
 	}
-	if len(m.askOptions) > 0 {
+	if len(m.askEfforts) > 0 {
+		var eb strings.Builder
+		eb.WriteString(m.styles.Dim.Render("  Effort: "))
+		for i, ef := range m.askEfforts {
+			if i > 0 {
+				eb.WriteString("  ")
+			}
+			if i == m.askEffortSel {
+				eb.WriteString(m.styles.Highlight.Render("[" + ef + "]"))
+			} else {
+				eb.WriteString(m.styles.Dim.Render(ef))
+			}
+		}
+		b.WriteString("\n" + eb.String())
+		b.WriteString("\n" + m.styles.Dim.Render("  ↑↓ model · ←→ effort · Enter confirm · Esc cancel"))
+	} else if len(m.askOptions) > 0 {
 		b.WriteString("\n" + m.styles.Dim.Render("  ↑↓ select · Enter confirm · or type a number / your own answer"))
 	}
 	return b.String()
@@ -2225,11 +2315,15 @@ func (m *tuiModel) idleFooter() string {
 	if model == "" {
 		model = "model"
 	}
+	effort := m.effort
+	if effort == "" {
+		effort = "default"
+	}
 	out := "markdown"
 	if !m.renderMD {
 		out = "raw"
 	}
-	footer := m.styles.Dim.Render(fmt.Sprintf("  %s · %s · ctrl+r:%s · ctrl+v:image · /help", model, mode, out))
+	footer := m.styles.Dim.Render(fmt.Sprintf("  %s · effort:%s · %s · ctrl+r:%s · ctrl+v:image · /help", model, effort, mode, out))
 	if ctx := m.contextGauge(); ctx != "" {
 		footer += " " + ctx
 	}

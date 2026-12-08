@@ -29,16 +29,17 @@ import (
 
 // ReplConfig holds configuration for the chat REPL.
 type ReplConfig struct {
-	Provider       string
-	ModelRegistry  *llm.ModelRegistry
-	DatabaseURL    string
-	ContextWindow  int
-	MaxToolCalls   int
-	RequestTimeout time.Duration
-	Temperature    *float64 // global fallback; models[].temperature wins per alias
-	Query          string   // non-interactive single query
-	ResumeSession  string   // session ID or title to resume
-	ContinueLast   bool     // resume most recent session
+	Provider        string
+	ModelRegistry   *llm.ModelRegistry
+	DatabaseURL     string
+	ContextWindow   int
+	MaxToolCalls    int
+	RequestTimeout  time.Duration
+	ReasoningEffort string   // global fallback; session override and models[].effort win
+	Temperature     *float64 // global fallback; models[].temperature wins per alias
+	Query           string   // non-interactive single query
+	ResumeSession   string   // session ID or title to resume
+	ContinueLast    bool     // resume most recent session
 	// ContinueAny widens ContinueLast from "latest session in WorkDir" back
 	// to the old, unscoped "latest session anywhere" (models.SessionRepository
 	// .Latest()). Off by default: an unscoped -c is what let a `deepai -c` in
@@ -143,7 +144,7 @@ type ReplConfig struct {
 // implicitly. Defining it as an interface lets tests inject a mock.
 type ReplUI interface {
 	Info(msg string)
-	SetStatus(model string, planMode bool)
+	SetStatus(model, effort string, planMode bool)
 	// SetLockLost toggles a PERSISTENT, always-rendered notice that this
 	// process no longer owns (or has re-confirmed owning) its session lock
 	// — see onLockLost and startNewSession (D5, session-lock review round
@@ -189,6 +190,10 @@ type TaskCanceller interface {
 type remoteTarget interface {
 	SubmitRemoteInput(text string)
 	RemoteInterrupt()
+}
+
+type modelEffortPicker interface {
+	PickModelEffort(ctx context.Context, question string, options []string, initialSel int, efforts []string, effortSel int) (string, string, error)
 }
 
 // sessionLockState bundles the two booleans that together describe this
@@ -796,7 +801,7 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 	if r.cfg.MCPReport != "" {
 		r.ui.Info("  " + r.cfg.MCPReport)
 	}
-	r.ui.SetStatus(r.currentModel, r.planMode)
+	r.syncStatus()
 
 	r.validateReviewModel()
 
@@ -922,6 +927,7 @@ func (r *ChatRepl) bannerInfo() BannerInfo {
 		Provider:      provider,
 		Model:         model,
 		ModelAlias:    r.currentModel,
+		Effort:        r.statusEffortLabel(),
 		ToolCount:     toolCount,
 		SkillCount:    skillCount,
 		SkillNames:    skillNames,
@@ -1746,7 +1752,7 @@ EventLoop:
 	// full tool access while the agent has actually restricted itself to
 	// read-only tools. Safe to call here: runTurn executes on the REPL's
 	// own goroutine, same as every other SetStatus call site.
-	r.ui.SetStatus(r.currentModel, r.planMode)
+	r.syncStatus()
 
 	if turnErr != nil {
 		r.saveSession()
@@ -2006,7 +2012,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		}
 		r.clearGrillMeState()
 		r.planMode = true
-		r.ui.SetStatus(r.currentModel, r.planMode)
+		r.syncStatus()
 		r.ui.Info("  Plan mode enabled. Agent will explore and plan before writing code.\n  Use /run to disable, or the agent will ask you to approve the plan.")
 	case "grill-me":
 		r.handleGrillMeCommand(parentCtx, cmd.Args)
@@ -2014,7 +2020,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.planMode = false
 		r.lastPlanFile = ""
 		r.clearGrillMeState()
-		r.ui.SetStatus(r.currentModel, r.planMode)
+		r.syncStatus()
 		r.ui.Info("  Plan mode disabled. Agent has full tool access.")
 	case "model":
 		r.handleModelCommand(parentCtx, cmd.Args)
@@ -2165,98 +2171,192 @@ func (r *ChatRepl) handleSkillSlashCommand(parentCtx context.Context, cmd SlashC
 	return true
 }
 
-// handleModelCommand implements /model: show current, list available, switch by
-// alias, or launch an interactive picker via the persistent TUI input box.
+var pickerEffortChoices = []string{"default", "low", "medium", "high", "xhigh", "max", "disabled"}
+
+func normalizeEffort(raw string) (string, bool) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "default", "minimal", "low", "medium", "high", "xhigh", "max", "adaptive", "disabled":
+		return v, true
+	default:
+		return "", false
+	}
+}
+
+func modelDefaultEffortHint(model string) string {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(m, "glm-5.2") || strings.HasPrefix(m, "glm-5.3") || strings.HasPrefix(m, "glm-5.4") {
+		return "max"
+	}
+	return ""
+}
+
+func (r *ChatRepl) syncStatus() {
+	if r.ui != nil {
+		r.ui.SetStatus(r.currentModel, r.statusEffortLabel(), r.planMode)
+	}
+}
+
+// handleModelCommand implements /model: show current model & effort, list
+// available models, switch model and/or effort, or open the interactive picker.
 func (r *ChatRepl) handleModelCommand(ctx context.Context, args string) {
 	args = strings.TrimSpace(args)
 	reg := r.cfg.ModelRegistry
 
-	// /model (no args) or /model list — show current + available.
 	if args == "" || args == "list" {
 		var sb strings.Builder
 		def, _ := reg.Resolve(r.currentModel)
-		fmt.Fprintf(&sb, "  Current model: %s (%s/%s)", r.currentModel, def.Provider, def.Model)
+		fmt.Fprintf(&sb, "  Current model: %s (%s/%s)\n  Reasoning effort: %s",
+			r.currentModel, def.Provider, def.Model, r.effectiveEffortDetail())
 		models := reg.List()
 		if len(models) > 1 {
 			fmt.Fprintf(&sb, "\n  Available models:")
 			for _, m := range models {
 				marker := "  "
+				override := ""
 				if strings.EqualFold(m.Name, r.currentModel) {
 					marker = "→ "
+					override = r.currentEffort
 				}
-				fmt.Fprintf(&sb, "\n    %s%-12s — %s/%s", marker, m.Name, m.Provider, m.Model)
+				fmt.Fprintf(&sb, "\n    %s%-12s — %s/%s  [effort: %s]",
+					marker, m.Name, m.Provider, m.Model, r.modelEffortShortLabel(m.Name, override))
 			}
 		}
+		fmt.Fprintf(&sb, "\n  Usage: /model <name> [effort] | /model <effort> | /model ? (picker)")
 		r.ui.Info(sb.String())
 		return
 	}
 
-	// /model ? — interactive picker through the TUI's own input box.
 	if args == "?" {
 		r.pickModel(ctx)
 		return
 	}
 
-	// /model <alias> — switch by name.
-	if !reg.Has(args) {
-		r.ui.Info(fmt.Sprintf("  Unknown model %q. Available: %s", args, r.availableModelNames()))
+	alias, effort, hasEffort, errMsg := r.parseModelCommandArgs(args)
+	if errMsg != "" {
+		r.ui.Info(errMsg)
 		return
 	}
-	r.applyModel(ctx, strings.ToLower(args))
+	r.applyModelSelection(alias, effort, hasEffort)
 }
 
-// pickModel presents an interactive model picker through the persistent TUI
-// input box (AskQuestion), avoiding a nested huh/tea.Program that would
-// conflict with the running Bubble Tea program.
+func (r *ChatRepl) parseModelCommandArgs(args string) (alias string, effort string, hasEffort bool, errMsg string) {
+	reg := r.cfg.ModelRegistry
+	if reg != nil && reg.Has(args) {
+		return strings.ToLower(args), "", false, ""
+	}
+	if !strings.ContainsAny(args, " \t@:") {
+		if eff, ok := normalizeEffort(args); ok {
+			return r.currentModel, eff, true, ""
+		}
+		return "", "", false, fmt.Sprintf("  Unknown model %q. Available: %s", args, r.availableModelNames())
+	}
+
+	var rawAlias, rawEffort string
+	if fields := strings.Fields(args); len(fields) == 2 {
+		rawAlias, rawEffort = fields[0], fields[1]
+	} else if len(fields) == 1 {
+		idx := strings.LastIndexAny(args, "@:")
+		rawAlias, rawEffort = args[:idx], args[idx+1:]
+	} else {
+		return "", "", false, "  Usage: /model <name> [effort] | /model <effort> | /model ?"
+	}
+
+	if reg == nil || !reg.Has(rawAlias) {
+		return "", "", false, fmt.Sprintf("  Unknown model %q. Available: %s", rawAlias, r.availableModelNames())
+	}
+	eff, ok := normalizeEffort(rawEffort)
+	if !ok {
+		return "", "", false, fmt.Sprintf("  Invalid effort %q. Valid: low, medium, high, xhigh, max, disabled, default", rawEffort)
+	}
+	return strings.ToLower(rawAlias), eff, true, ""
+}
+
+// pickModel presents an interactive model + effort picker through the persistent
+// TUI input box, avoiding a nested huh/tea.Program.
 func (r *ChatRepl) pickModel(ctx context.Context) {
 	reg := r.cfg.ModelRegistry
 	models := reg.List()
-	if len(models) <= 1 {
-		r.ui.Info("  Only one model configured.")
+	if len(models) == 0 {
+		r.ui.Info("  No models configured.")
 		return
 	}
-	var options []string
-	for _, m := range models {
-		label := fmt.Sprintf("%s (%s/%s)", m.Name, m.Provider, m.Model)
+	options := make([]string, 0, len(models))
+	currentIdx := 0
+	for i, m := range models {
+		override := ""
+		if strings.EqualFold(m.Name, r.currentModel) {
+			currentIdx = i
+			override = r.currentEffort
+		}
+		label := fmt.Sprintf("%s (%s/%s) [effort: %s]", m.Name, m.Provider, m.Model, r.modelEffortShortLabel(m.Name, override))
 		if strings.EqualFold(m.Name, r.currentModel) {
 			label += " *"
 		}
 		options = append(options, label)
 	}
-	header := "Select model:\n"
-	for i, opt := range options {
-		header += fmt.Sprintf("  %d. %s\n", i+1, opt)
+
+	efforts := slices.Clone(pickerEffortChoices)
+	effortIdx := 0
+	if cur := strings.TrimSpace(r.currentEffort); cur != "" {
+		if idx := slices.Index(efforts, cur); idx >= 0 {
+			effortIdx = idx
+		} else {
+			efforts = append(efforts, cur)
+			effortIdx = len(efforts) - 1
+		}
 	}
-	header += "Enter number or alias (empty to cancel):"
-	answer, err := r.ui.AskQuestion(ctx, header, options)
+
+	var (
+		answer       string
+		pickedEffort string
+		err          error
+	)
+	if picker, ok := r.ui.(modelEffortPicker); ok {
+		answer, pickedEffort, err = picker.PickModelEffort(ctx, "Select model & reasoning effort:", options, currentIdx, efforts, effortIdx)
+	} else {
+		answer, err = r.ui.AskQuestion(ctx, "Select model (enter number or '<alias> [effort]', empty to cancel):", options)
+	}
 	if err != nil || strings.TrimSpace(answer) == "" {
 		return
 	}
 	answer = strings.TrimSpace(answer)
-	// AskQuestion returns the option text when a number is entered; extract alias.
-	// Otherwise the user may have typed an alias directly.
+
 	for _, m := range models {
-		if strings.EqualFold(answer, m.Name) {
-			r.applyModel(ctx, strings.ToLower(m.Name))
-			return
-		}
-		// Match "alias (provider/model)" or "alias (provider/model) *"
 		prefix := m.Name + " ("
 		if strings.HasPrefix(strings.ToLower(answer), strings.ToLower(prefix)) {
-			r.applyModel(ctx, strings.ToLower(m.Name))
+			r.applyModelSelection(strings.ToLower(m.Name), pickedEffort, pickedEffort != "")
 			return
 		}
 	}
-	r.ui.Info(fmt.Sprintf("  Unknown selection %q.", answer))
+	alias, effort, hasEffort, errMsg := r.parseModelCommandArgs(answer)
+	if errMsg != "" {
+		r.ui.Info(errMsg)
+		return
+	}
+	if !hasEffort && pickedEffort != "" {
+		effort = pickedEffort
+		hasEffort = true
+	}
+	r.applyModelSelection(alias, effort, hasEffort)
 }
 
-// applyModel switches to the named alias, updates UI, and persists to session.
-func (r *ChatRepl) applyModel(_ context.Context, alias string) {
-	r.currentModel = alias
-	r.ui.SetStatus(r.currentModel, r.planMode)
+func (r *ChatRepl) applyModelSelection(alias, effort string, hasEffort bool) {
+	switchingModel := !strings.EqualFold(r.currentModel, alias)
+	r.currentModel = strings.ToLower(alias)
+	switch {
+	case hasEffort && effort == "default":
+		r.currentEffort = ""
+	case hasEffort:
+		r.currentEffort = effort
+	case switchingModel:
+		r.currentEffort = ""
+	}
+	r.syncStatus()
 	def, _ := r.cfg.ModelRegistry.Resolve(r.currentModel)
 	r.persistModel()
-	r.ui.Info(fmt.Sprintf("  Model changed to: %s (%s/%s)\n  (takes effect on next turn)", r.currentModel, def.Provider, def.Model))
+	r.ui.Info(fmt.Sprintf("  Model changed to: %s (%s/%s) · effort: %s\n  (takes effect on next turn)",
+		r.currentModel, def.Provider, def.Model, r.statusEffortLabel()))
 }
 
 // availableModelNames returns a comma-separated list of model aliases.
@@ -2269,17 +2369,66 @@ func (r *ChatRepl) availableModelNames() string {
 }
 
 // currentReasoningEffort returns the effective reasoning effort for the current
-// model: model-level override if set, otherwise REPL runtime setting (r.currentEffort),
-// finally empty string (provider default).
+// model: REPL session override (r.currentEffort) > models[].effort > global
+// config reasoning_effort > "" (provider default).
 func (r *ChatRepl) currentReasoningEffort() string {
-	if r.cfg.ModelRegistry == nil {
-		return r.currentEffort
+	if e := strings.TrimSpace(r.currentEffort); e != "" {
+		return e
 	}
-	def, ok := r.cfg.ModelRegistry.Resolve(r.currentModel)
-	if !ok || def.Effort == "" {
-		return r.currentEffort
+	if r.cfg.ModelRegistry != nil {
+		if def, ok := r.cfg.ModelRegistry.Resolve(r.currentModel); ok && strings.TrimSpace(def.Effort) != "" {
+			return strings.TrimSpace(def.Effort)
+		}
 	}
-	return def.Effort
+	return strings.TrimSpace(r.cfg.ReasoningEffort)
+}
+
+func (r *ChatRepl) modelEffortShortLabel(alias, sessionOverride string) string {
+	if e := strings.TrimSpace(sessionOverride); e != "" {
+		return e
+	}
+	var modelName string
+	if r.cfg.ModelRegistry != nil {
+		if def, ok := r.cfg.ModelRegistry.Resolve(alias); ok {
+			if e := strings.TrimSpace(def.Effort); e != "" {
+				return e
+			}
+			modelName = def.Model
+		}
+	}
+	if e := strings.TrimSpace(r.cfg.ReasoningEffort); e != "" {
+		return e
+	}
+	if hint := modelDefaultEffortHint(modelName); hint != "" {
+		return "default(" + hint + ")"
+	}
+	return "default"
+}
+
+func (r *ChatRepl) statusEffortLabel() string {
+	return r.modelEffortShortLabel(r.currentModel, r.currentEffort)
+}
+
+func (r *ChatRepl) effectiveEffortDetail() string {
+	if e := strings.TrimSpace(r.currentEffort); e != "" {
+		return e + " (session)"
+	}
+	var modelName string
+	if r.cfg.ModelRegistry != nil {
+		if def, ok := r.cfg.ModelRegistry.Resolve(r.currentModel); ok {
+			if e := strings.TrimSpace(def.Effort); e != "" {
+				return e + " (model config)"
+			}
+			modelName = def.Model
+		}
+	}
+	if e := strings.TrimSpace(r.cfg.ReasoningEffort); e != "" {
+		return e + " (config)"
+	}
+	if hint := modelDefaultEffortHint(modelName); hint != "" {
+		return fmt.Sprintf("default (%s defaults to %s)", modelName, hint)
+	}
+	return "default (provider default)"
 }
 
 // currentTemperature returns the effective sampling temperature for the
@@ -2305,39 +2454,33 @@ func (r *ChatRepl) currentImageDetail() string {
 }
 
 // handleEffortCommand implements /effort: show current, list valid values, or set effort.
-func (r *ChatRepl) handleEffortCommand(ctx context.Context, args string) {
+func (r *ChatRepl) handleEffortCommand(_ context.Context, args string) {
 	args = strings.TrimSpace(args)
 
-	// /effort (no args) — show current effort
 	if args == "" {
-		effort := r.currentReasoningEffort()
-		if effort == "" {
-			effort = "(provider default)"
-		}
-		r.ui.Info(fmt.Sprintf("  Current reasoning effort: %s", effort))
-		r.ui.Info("  Valid values: low, medium, high, disabled, default")
+		r.ui.Info(fmt.Sprintf("  Current reasoning effort: %s", r.effectiveEffortDetail()))
+		r.ui.Info("  Valid values: low, medium, high, xhigh, max, disabled, default")
 		r.ui.Info("  Usage: /effort <value>")
 		return
 	}
 
-	// /effort default — 重置为空（使用模型配置或 provider default）
-	if args == "default" {
+	eff, ok := normalizeEffort(args)
+	if !ok {
+		r.ui.Info(fmt.Sprintf("  Invalid effort %q. Valid: low, medium, high, xhigh, max, disabled, default", args))
+		return
+	}
+
+	if eff == "default" {
 		r.currentEffort = ""
+		r.syncStatus()
 		r.persistModel()
-		r.ui.Info("  Reasoning effort reset to model/provider default")
+		r.ui.Info(fmt.Sprintf("  Reasoning effort reset to default (%s)", r.statusEffortLabel()))
 		r.ui.Info("  (takes effect on next turn)")
 		return
 	}
 
-	// Validate and set effort
-	validValues := map[string]bool{"low": true, "medium": true, "high": true, "disabled": true}
-	argsLower := strings.ToLower(args)
-	if !validValues[argsLower] {
-		r.ui.Info(fmt.Sprintf("  Invalid effort %q. Valid: low, medium, high, disabled, default", args))
-		return
-	}
-
-	r.currentEffort = argsLower
+	r.currentEffort = eff
+	r.syncStatus()
 	r.persistModel()
 	r.ui.Info(fmt.Sprintf("  Reasoning effort set to: %s", r.currentEffort))
 	r.ui.Info("  (takes effect on next turn)")
@@ -2758,6 +2901,7 @@ func (r *ChatRepl) statusText() string {
 	} else {
 		fmt.Fprintf(&sb, "  Model: %s\n", r.currentModel)
 	}
+	fmt.Fprintf(&sb, "  Reasoning effort: %s\n", r.effectiveEffortDetail())
 	fmt.Fprintf(&sb, "  Session: %s\n", sessionID)
 	fmt.Fprintf(&sb, "  Loaded tools: %d (builtin/custom: %d, mcp: %d)\n", len(tools), len(tools)-mcpTools, mcpTools)
 	fmt.Fprintf(&sb, "  Image clipboard: %s\n", imageproc.ClipboardSupport())
@@ -2820,12 +2964,7 @@ func (r *ChatRepl) doctorText(ctx context.Context) string {
 	var sb strings.Builder
 	sb.WriteString("  Doctor — environment diagnostics:\n\n")
 
-	// 显示当前 effort 设置
-	effort := r.currentEffort
-	if effort == "" {
-		effort = "(provider default)"
-	}
-	fmt.Fprintf(&sb, "  Current reasoning effort: %s\n\n", effort)
+	fmt.Fprintf(&sb, "  Current reasoning effort: %s\n\n", r.effectiveEffortDetail())
 
 	sb.WriteString(r.doctorModels(ctx))
 	sb.WriteString("\n\n")

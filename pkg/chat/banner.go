@@ -14,6 +14,7 @@ type BannerInfo struct {
 	Provider      string
 	Model         string
 	ModelAlias    string
+	Effort        string
 	ToolCount     int
 	SkillCount    int
 	SkillNames    []string
@@ -45,6 +46,9 @@ func RenderBanner(w io.Writer, info BannerInfo) {
 		modelDisplay = info.ModelAlias + " (" + info.Model + ")"
 	}
 	fmt.Fprintln(w, boxLine("Model", modelDisplay, innerWidth))
+	if info.Effort != "" {
+		fmt.Fprintln(w, boxLine("Effort", info.Effort, innerWidth))
+	}
 	fmt.Fprintln(w, boxLine("Session", info.SessionID, innerWidth))
 
 	toolsLine := fmt.Sprintf("%d tools", info.ToolCount)

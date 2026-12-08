@@ -40,7 +40,7 @@ func (r *ChatRepl) handleGrillMeCommand(parentCtx context.Context, args string) 
 		r.lastPlanFile = ""
 	}
 	r.planMode = true
-	r.ui.SetStatus(r.currentModel, r.planMode)
+	r.syncStatus()
 	r.ui.Info("  Grill-me interview started (plan mode, read-only). Approve the plan or use /run to exit.")
 
 	userMsg := buildGrillMeUserMessage(args)

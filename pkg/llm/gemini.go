@@ -508,7 +508,7 @@ func mapThinkingLevel(effort string) genai.ThinkingLevel {
 		return genai.ThinkingLevelLow
 	case "medium":
 		return genai.ThinkingLevelMedium
-	case "high":
+	case "high", "xhigh", "max":
 		return genai.ThinkingLevelHigh
 	default:
 		return ""

@@ -123,11 +123,11 @@ func (p *OpenAICompatProvider) buildParams(req ChatRequest) openai.ChatCompletio
 	}
 	if req.ReasoningEffort != "" {
 		switch strings.ToLower(strings.TrimSpace(req.ReasoningEffort)) {
-		case "low", "medium", "high":
+		case "minimal", "low", "medium", "high", "xhigh", "max":
 			params.ReasoningEffort = openai.ReasoningEffort(strings.ToLower(strings.TrimSpace(req.ReasoningEffort)))
 			// "disabled", "none", "off", "auto" etc. → do not set the field;
 			// the server default applies. Prevents 400 errors from providers that
-			// only accept low/medium/high.
+			// only accept supported effort tiers.
 		}
 	}
 	if len(req.Tools) > 0 {

@@ -294,89 +294,75 @@ func TestBuildParams_TemperatureSuppressedForNoSamplingModels(t *testing.T) {
 	}
 }
 
-func TestBuildParams_ThinkingBudgetsAndMaxTokensClamping(t *testing.T) {
+func TestBuildParams_OutputConfigEffortAndThinking(t *testing.T) {
 	p := &AnthropicProvider{}
 
-	// Unpinned MaxTokens (nil): each enabled tier gets its full budget plus
-	// defaultAnthropicMaxTokens (8192) headroom so budget_tokens < max_tokens.
-	unpinned := []struct {
+	glmCases := []struct {
 		effort     string
-		wantBudget int64
-		wantMax    int64
-		wantOff    bool
-		wantOmit   bool
+		wantEffort anthropic.OutputConfigEffort
 	}{
-		{effort: "", wantMax: 8192, wantOmit: true},
-		{effort: "default", wantMax: 8192, wantOmit: true},
-		{effort: "auto", wantMax: 8192, wantOmit: true},
-		{effort: "disabled", wantMax: 8192, wantOff: true},
-		{effort: "off", wantMax: 8192, wantOff: true},
-		{effort: "minimal", wantBudget: 1024, wantMax: 1024 + 8192},
-		{effort: "low", wantBudget: 2048, wantMax: 2048 + 8192},
-		{effort: "medium", wantBudget: 8192, wantMax: 8192 + 8192},
-		{effort: "high", wantBudget: 24576, wantMax: 24576 + 8192},
+		{effort: "", wantEffort: ""},
+		{effort: "default", wantEffort: ""},
+		{effort: "auto", wantEffort: ""},
+		{effort: "disabled", wantEffort: anthropic.OutputConfigEffortLow},
+		{effort: "off", wantEffort: anthropic.OutputConfigEffortLow},
+		{effort: "minimal", wantEffort: anthropic.OutputConfigEffortLow},
+		{effort: "low", wantEffort: anthropic.OutputConfigEffortLow},
+		{effort: "medium", wantEffort: anthropic.OutputConfigEffortMedium},
+		{effort: "high", wantEffort: anthropic.OutputConfigEffortHigh},
+		{effort: "xhigh", wantEffort: anthropic.OutputConfigEffortXhigh},
+		{effort: "max", wantEffort: anthropic.OutputConfigEffortMax},
 	}
-	for _, tt := range unpinned {
+	for _, tt := range glmCases {
 		params := p.buildParams(ChatRequest{Model: "glm-5.4", ReasoningEffort: tt.effort})
-		if params.MaxTokens != tt.wantMax {
-			t.Errorf("unpinned effort=%q: MaxTokens=%d, want %d", tt.effort, params.MaxTokens, tt.wantMax)
+		if params.MaxTokens != 8192 {
+			t.Errorf("glm-5.4 effort=%q: MaxTokens=%d, want 8192", tt.effort, params.MaxTokens)
 		}
-		switch {
-		case tt.wantOmit:
-			if params.Thinking.OfEnabled != nil || params.Thinking.OfDisabled != nil || params.Thinking.OfAdaptive != nil {
-				t.Errorf("unpinned effort=%q: expected Thinking omitted, got %+v", tt.effort, params.Thinking)
-			}
-		case tt.wantOff:
-			if params.Thinking.OfDisabled == nil {
-				t.Errorf("unpinned effort=%q: expected OfDisabled, got %+v", tt.effort, params.Thinking)
-			}
-		default:
-			if params.Thinking.OfEnabled == nil || params.Thinking.OfEnabled.BudgetTokens != tt.wantBudget {
-				t.Errorf("unpinned effort=%q: budget=%+v, want %d", tt.effort, params.Thinking.OfEnabled, tt.wantBudget)
-			}
-			if params.Thinking.OfEnabled != nil && params.Thinking.OfEnabled.BudgetTokens >= params.MaxTokens {
-				t.Errorf("unpinned effort=%q: budget %d must be < MaxTokens %d", tt.effort, params.Thinking.OfEnabled.BudgetTokens, params.MaxTokens)
-			}
+		if params.OutputConfig.Effort != tt.wantEffort {
+			t.Errorf("glm-5.4 effort=%q: OutputConfig.Effort=%q, want %q", tt.effort, params.OutputConfig.Effort, tt.wantEffort)
+		}
+		if params.Thinking.OfEnabled != nil || params.Thinking.OfDisabled != nil || params.Thinking.OfAdaptive != nil {
+			t.Errorf("glm-5.4 effort=%q: expected Thinking omitted, got %+v", tt.effort, params.Thinking)
 		}
 	}
 
-	adaptiveParams := p.buildParams(ChatRequest{Model: "claude-opus-4-7", ReasoningEffort: "adaptive"})
-	if adaptiveParams.Thinking.OfAdaptive == nil {
-		t.Errorf("effort=adaptive: expected OfAdaptive, got %+v", adaptiveParams.Thinking)
-	}
-
-	// Pinned MaxTokens: honored as ceiling, clamping budget to maxTokens/2 so
-	// visible output/tool-call JSON keeps >=50% headroom; drops Thinking if <1024.
-	pinned := []struct {
-		effort     string
-		maxTok     int
-		wantBudget int64
-		wantOmit   bool
+	claudeCases := []struct {
+		effort       string
+		wantEffort   anthropic.OutputConfigEffort
+		wantAdaptive bool
+		wantDisabled bool
 	}{
-		{effort: "low", maxTok: 16384, wantBudget: 2048},
-		{effort: "medium", maxTok: 16384, wantBudget: 8192},
-		{effort: "high", maxTok: 16384, wantBudget: 8192},
-		{effort: "high", maxTok: 65536, wantBudget: 24576},
-		{effort: "medium", maxTok: 4096, wantBudget: 2048},
-		{effort: "high", maxTok: 2048, wantBudget: 1024},
-		{effort: "high", maxTok: 2047, wantOmit: true},
-		{effort: "low", maxTok: 512, wantOmit: true},
+		{effort: "", wantEffort: ""},
+		{effort: "default", wantEffort: ""},
+		{effort: "disabled", wantDisabled: true},
+		{effort: "adaptive", wantAdaptive: true},
+		{effort: "low", wantEffort: anthropic.OutputConfigEffortLow, wantAdaptive: true},
+		{effort: "medium", wantEffort: anthropic.OutputConfigEffortMedium, wantAdaptive: true},
+		{effort: "high", wantEffort: anthropic.OutputConfigEffortHigh, wantAdaptive: true},
+		{effort: "xhigh", wantEffort: anthropic.OutputConfigEffortXhigh, wantAdaptive: true},
+		{effort: "max", wantEffort: anthropic.OutputConfigEffortMax, wantAdaptive: true},
 	}
-	for _, tt := range pinned {
-		maxCopy := tt.maxTok
-		params := p.buildParams(ChatRequest{Model: "claude-sonnet-4-6", ReasoningEffort: tt.effort, MaxTokens: &maxCopy})
-		if params.MaxTokens != int64(tt.maxTok) {
-			t.Errorf("pinned effort=%q max=%d: MaxTokens=%d, want %d", tt.effort, tt.maxTok, params.MaxTokens, tt.maxTok)
+	for _, tt := range claudeCases {
+		maxTok := 16384
+		params := p.buildParams(ChatRequest{Model: "claude-opus-5", ReasoningEffort: tt.effort, MaxTokens: &maxTok})
+		if params.MaxTokens != 16384 {
+			t.Errorf("claude effort=%q: MaxTokens=%d, want 16384", tt.effort, params.MaxTokens)
 		}
-		if tt.wantOmit {
-			if params.Thinking.OfEnabled != nil {
-				t.Errorf("pinned effort=%q max=%d: expected Thinking omitted below 1024 floor, got %+v", tt.effort, tt.maxTok, params.Thinking.OfEnabled)
-			}
-			continue
+		if params.OutputConfig.Effort != tt.wantEffort {
+			t.Errorf("claude effort=%q: OutputConfig.Effort=%q, want %q", tt.effort, params.OutputConfig.Effort, tt.wantEffort)
 		}
-		if params.Thinking.OfEnabled == nil || params.Thinking.OfEnabled.BudgetTokens != tt.wantBudget {
-			t.Errorf("pinned effort=%q max=%d: budget=%+v, want %d", tt.effort, tt.maxTok, params.Thinking.OfEnabled, tt.wantBudget)
+		if (params.Thinking.OfAdaptive != nil) != tt.wantAdaptive {
+			t.Errorf("claude effort=%q: OfAdaptive=%v, want %v", tt.effort, params.Thinking.OfAdaptive != nil, tt.wantAdaptive)
 		}
+		if (params.Thinking.OfDisabled != nil) != tt.wantDisabled {
+			t.Errorf("claude effort=%q: OfDisabled=%v, want %v", tt.effort, params.Thinking.OfDisabled != nil, tt.wantDisabled)
+		}
+	}
+
+	sonnet55Disabled := p.buildParams(ChatRequest{Model: "claude-sonnet-5-5", ReasoningEffort: "disabled"})
+	if sonnet55Disabled.Thinking.OfDisabled != nil || sonnet55Disabled.OutputConfig.Effort != anthropic.OutputConfigEffortLow {
+		t.Errorf("claude-sonnet-5-5 disabled should degrade to effort=low without OfDisabled, got thinking=%+v output=%+v",
+			sonnet55Disabled.Thinking, sonnet55Disabled.OutputConfig)
 	}
 }
 
@@ -384,7 +370,7 @@ func TestBuildParams_TemperatureSuppressedWhenThinkingActive(t *testing.T) {
 	p := &AnthropicProvider{}
 	temp := 0.2
 
-	for _, effort := range []string{"low", "medium", "high", "adaptive"} {
+	for _, effort := range []string{"low", "medium", "high", "xhigh", "max", "adaptive"} {
 		params := p.buildParams(ChatRequest{Model: "claude-sonnet-4-6", ReasoningEffort: effort, Temperature: &temp})
 		if params.Temperature.Valid() {
 			t.Errorf("effort=%q: temperature must be suppressed when thinking is enabled", effort)

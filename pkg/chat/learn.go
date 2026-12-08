@@ -60,7 +60,7 @@ func (r *ChatRepl) handleLearnCommand(parentCtx context.Context, args string) {
 		r.disableEnterPlan = prevDisableEnterPlan
 		r.cfg.ToolRegistry = prevTools
 		r.cfg.ToolSearch = prevToolSearch
-		r.ui.SetStatus(r.currentModel, r.planMode)
+		r.syncStatus()
 	}()
 
 	if prevTools != nil {
