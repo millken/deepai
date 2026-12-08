@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/packages/respjson"
 	"github.com/openai/openai-go/v3/packages/ssestream"
 )
 
@@ -22,6 +24,7 @@ import (
 // It covers all OpenAI-compatible providers (openai, qwen, groq, ollama, glm, bedrock, deepseek, openai-compat).
 type OpenAICompatProvider struct {
 	provider string
+	baseURL  string
 	client   openai.Client
 }
 
@@ -40,7 +43,7 @@ func NewOpenAICompatProvider(provider, apiKey, baseURL string, httpClient *http.
 		opts = append(opts, option.WithBaseURL(baseURL))
 	}
 	client := openai.NewClient(opts...)
-	return &OpenAICompatProvider{provider: provider, client: client}, nil
+	return &OpenAICompatProvider{provider: provider, baseURL: baseURL, client: client}, nil
 }
 
 func (p *OpenAICompatProvider) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
@@ -130,19 +133,45 @@ func (p *OpenAICompatProvider) buildParams(req ChatRequest) openai.ChatCompletio
 	if len(req.Tools) > 0 {
 		params.Tools = mapToolsToOpenAI(req.Tools)
 	}
-	params.Messages = mapMessagesToOpenAI(req.SystemPrompt, req.Messages, req.ImageDetail)
+	includeReasoning := !isOpenAIThinkingDisabled(req.ReasoningEffort) && !isOfficialOpenAIEndpoint(p.provider, p.baseURL)
+	params.Messages = mapMessagesToOpenAIForRequest(req.SystemPrompt, req.Messages, req.ImageDetail, includeReasoning)
 	return params
 }
 
-// reasoningDeltaFields are the delta keys that reasoning models use for their
-// thinking stream on OpenAI-compatible endpoints. None is part of the official
+func isOpenAIThinkingDisabled(effort string) bool {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "disabled", "off", "none", "0":
+		return true
+	default:
+		return false
+	}
+}
+
+// isOfficialOpenAIEndpoint reports whether this provider targets OpenAI's own
+// Chat Completions API, which rejects unknown message fields such as
+// reasoning_content with HTTP 400.
+func isOfficialOpenAIEndpoint(provider, baseURL string) bool {
+	if !strings.EqualFold(strings.TrimSpace(provider), "openai") {
+		return false
+	}
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return true
+	}
+	u, err := url.Parse(trimmed)
+	return err == nil && strings.EqualFold(u.Hostname(), "api.openai.com")
+}
+
+// reasoningDeltaFields are the keys that reasoning models use for their
+// thinking output on OpenAI-compatible endpoints. None is part of the official
 // OpenAI schema, so the SDK leaves them in ExtraFields rather than exposing a
 // typed field. "reasoning_content" is DeepSeek's name, adopted by Qwen, GLM and
 // Kimi; "reasoning" is what OpenRouter and several gateways emit.
 var reasoningDeltaFields = []string{"reasoning_content", "reasoning"}
 
-// reasoningDelta returns the thinking text carried by an untyped reasoning
-// field, or "" when the delta carries none.
+// reasoningFromExtraFields returns the thinking text carried by an untyped
+// reasoning field on a streaming delta or non-streaming message, or "" when
+// none is present.
 //
 // Note respjson.Field.Valid() is deliberately NOT consulted: the SDK records
 // every extra field as status `invalid` ("couldn't be marshalled into an
@@ -150,9 +179,9 @@ var reasoningDeltaFields = []string{"reasoning_content", "reasoning"}
 // false for every reasoning delta ever sent. Raw() still returns the correct
 // JSON value, so decoding it is the real test — an omitted field yields "" and
 // fails to decode, and a null or non-string value decodes to the empty string.
-func reasoningDelta(delta openai.ChatCompletionChunkChoiceDelta) string {
+func reasoningFromExtraFields(extra map[string]respjson.Field) string {
 	for _, name := range reasoningDeltaFields {
-		field, ok := delta.JSON.ExtraFields[name]
+		field, ok := extra[name]
 		if !ok {
 			continue
 		}
@@ -172,6 +201,7 @@ func (p *OpenAICompatProvider) consumeStream(
 	retryable bool,
 ) (retry bool, stripReasoningEffort bool) {
 	var contentBuf strings.Builder
+	var reasoningBuf strings.Builder
 	var toolCalls []models.ToolCall
 	toolCallBuilders := make(map[int64]*toolCallBuilder)
 	var lastUsage *Usage
@@ -190,19 +220,13 @@ func (p *OpenAICompatProvider) consumeStream(
 			// Reasoning models (DeepSeek, Qwen, GLM — all OpenAI-compat, see
 			// registry.go) stream their entire thinking phase as
 			// reasoning_content deltas carrying no content and no tool calls.
-			// Without a signal here, pkg/agent's stream idle watchdog sees total
-			// silence for that whole phase and cancels a perfectly healthy
-			// request ("stream idle timeout: no data received after 2m0s") the
-			// moment a hard problem thinks for longer than the idle window. The
-			// Anthropic provider does the same for thinking_delta.
-			//
-			// emitted is set too, deliberately: a reasoning stream that dies
-			// mid-thought has already produced (and billed) output, so it must
-			// not be classified as "nothing was emitted" and transparently
-			// re-run. The text itself is NOT forwarded as a Delta — reasoning is
-			// a liveness signal, not assistant content.
-			if reasoningDelta(choice.Delta) != "" {
+			// Emit Progress so pkg/agent's stream idle watchdog stays alive,
+			// and buffer the text into Message.ThinkingBlocks so multi-step
+			// tool turns preserve the reasoning chain without leaking it into
+			// visible assistant Content.
+			if rt := reasoningFromExtraFields(choice.Delta.JSON.ExtraFields); rt != "" {
 				emitted = true
+				reasoningBuf.WriteString(rt)
 				ch <- StreamChunk{Model: model, Progress: true}
 			}
 			for _, tc := range choice.Delta.ToolCalls {
@@ -286,7 +310,16 @@ func (p *OpenAICompatProvider) consumeStream(
 	if len(toolCalls) > 0 && !emittedToolCall {
 		ch <- StreamChunk{Model: model, ToolCalls: toolCalls}
 	}
-	msg := models.Message{Role: models.RoleAI, Content: contentBuf.String(), ToolCalls: toolCalls}
+	var thinkingBlocks []models.ThinkingBlock
+	if rt := reasoningBuf.String(); rt != "" {
+		thinkingBlocks = []models.ThinkingBlock{{Thinking: rt}}
+	}
+	msg := models.Message{
+		Role:           models.RoleAI,
+		Content:        contentBuf.String(),
+		ThinkingBlocks: thinkingBlocks,
+		ToolCalls:      toolCalls,
+	}
 	ch <- StreamChunk{Model: model, Message: &msg, ToolCalls: toolCalls, Usage: lastUsage, Stop: stopReason, Done: true}
 	return false, false
 }
@@ -319,10 +352,15 @@ func (p *OpenAICompatProvider) mapResponse(resp *openai.ChatCompletion, model st
 		return ChatResponse{Model: model}
 	}
 	choice := resp.Choices[0]
+	var thinkingBlocks []models.ThinkingBlock
+	if rt := reasoningFromExtraFields(choice.Message.JSON.ExtraFields); rt != "" {
+		thinkingBlocks = []models.ThinkingBlock{{Thinking: rt}}
+	}
 	m := models.Message{
-		Role:      models.RoleAI,
-		Content:   choice.Message.Content,
-		ToolCalls: mapOpenAIToolCalls(choice.Message.ToolCalls),
+		Role:           models.RoleAI,
+		Content:        choice.Message.Content,
+		ThinkingBlocks: thinkingBlocks,
+		ToolCalls:      mapOpenAIToolCalls(choice.Message.ToolCalls),
 	}
 	var usage Usage
 	if resp.Usage.PromptTokens > 0 || resp.Usage.CompletionTokens > 0 {
@@ -343,14 +381,36 @@ func (p *OpenAICompatProvider) mapResponse(resp *openai.ChatCompletion, model st
 // --- message mapping ---
 
 func mapMessagesToOpenAI(systemPrompt string, msgs []models.Message, imageDetail string) []openai.ChatCompletionMessageParamUnion {
+	return mapMessagesToOpenAIForRequest(systemPrompt, msgs, imageDetail, true)
+}
+
+func mapMessagesToOpenAIForRequest(systemPrompt string, msgs []models.Message, imageDetail string, includeReasoning bool) []openai.ChatCompletionMessageParamUnion {
 	if imageDetail == "" {
 		imageDetail = "low"
 	}
+	activeTurnStart := 0
+	inUserTurn := false
+	for i, m := range msgs {
+		switch m.Role {
+		case models.RoleAI:
+			inUserTurn = false
+		case models.RoleTool:
+			inUserTurn = true
+		case models.RoleHuman:
+			if !inUserTurn &&
+				m.Metadata["agent_injected"] != "true" &&
+				m.Metadata["session_summary"] != "true" {
+				activeTurnStart = i
+			}
+			inUserTurn = true
+		}
+	}
+
 	var result []openai.ChatCompletionMessageParamUnion
 	if systemPrompt != "" {
 		result = append(result, openai.SystemMessage(systemPrompt))
 	}
-	for _, m := range msgs {
+	for i, m := range msgs {
 		switch m.Role {
 		case models.RoleHuman:
 			var next openai.ChatCompletionMessageParamUnion
@@ -362,12 +422,11 @@ func mapMessagesToOpenAI(systemPrompt string, msgs []models.Message, imageDetail
 			}
 			result = appendOrMergeOpenAIUser(result, next)
 		case models.RoleAI:
-			if len(m.ToolCalls) > 0 {
-				result = append(result, mapAssistantWithToolCalls(m))
-			} else {
-				content := ensureContent(m.Content, "assistant")
-				result = append(result, openai.AssistantMessage(content))
+			var reasoning string
+			if includeReasoning && i >= activeTurnStart {
+				reasoning = joinThinkingText(m.ThinkingBlocks)
 			}
+			result = append(result, mapAssistantToOpenAI(m, reasoning))
 		case models.RoleTool:
 			if m.ToolResult != nil {
 				content := ensureContent(m.Content, "tool")
@@ -454,35 +513,79 @@ func mapHumanWithImages(m models.Message, imageDetail string) openai.ChatComplet
 	return openai.UserMessage(parts)
 }
 
-func mapAssistantWithToolCalls(m models.Message) openai.ChatCompletionMessageParamUnion {
-	tcs := make([]openai.ChatCompletionMessageToolCallUnionParam, 0, len(m.ToolCalls))
-	for _, tc := range m.ToolCalls {
-		argsJSON, _ := json.Marshal(tc.Arguments)
-		if tc.Arguments == nil {
-			argsJSON = []byte("{}")
+type openAIAssistantWithReasoning struct {
+	Role             string                                           `json:"role"`
+	Content          string                                           `json:"content"`
+	ReasoningContent string                                           `json:"reasoning_content"`
+	ToolCalls        []openai.ChatCompletionMessageToolCallUnionParam `json:"tool_calls,omitempty"`
+}
+
+func joinThinkingText(blocks []models.ThinkingBlock) string {
+	var b strings.Builder
+	for _, tb := range blocks {
+		if tb.Thinking == "" {
+			continue
 		}
-		tcs = append(tcs, openai.ChatCompletionMessageToolCallUnionParam{
-			OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
-				ID: tc.ID,
-				Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
-					Name:      tc.Name,
-					Arguments: string(argsJSON),
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString(tb.Thinking)
+	}
+	return b.String()
+}
+
+func mapAssistantToOpenAI(m models.Message, reasoning string) openai.ChatCompletionMessageParamUnion {
+	var tcs []openai.ChatCompletionMessageToolCallUnionParam
+	if len(m.ToolCalls) > 0 {
+		tcs = make([]openai.ChatCompletionMessageToolCallUnionParam, 0, len(m.ToolCalls))
+		for _, tc := range m.ToolCalls {
+			argsJSON, _ := json.Marshal(tc.Arguments)
+			if tc.Arguments == nil {
+				argsJSON = []byte("{}")
+			}
+			tcs = append(tcs, openai.ChatCompletionMessageToolCallUnionParam{
+				OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+					ID: tc.ID,
+					Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+						Name:      tc.Name,
+						Arguments: string(argsJSON),
+					},
 				},
-			},
+			})
+		}
+	}
+
+	var content string
+	if len(tcs) > 0 {
+		content = m.Content
+		if strings.TrimSpace(content) == "" {
+			content = "(no response text)"
+		}
+	} else {
+		content = ensureContent(m.Content, "assistant")
+	}
+
+	if reasoning != "" {
+		assistant := param.Override[openai.ChatCompletionAssistantMessageParam](openAIAssistantWithReasoning{
+			Role:             "assistant",
+			Content:          content,
+			ReasoningContent: reasoning,
+			ToolCalls:        tcs,
 		})
+		return openai.ChatCompletionMessageParamUnion{OfAssistant: &assistant}
 	}
-	content := m.Content
-	if strings.TrimSpace(content) == "" {
-		content = "(no response text)"
-	}
-	return openai.ChatCompletionMessageParamUnion{
-		OfAssistant: &openai.ChatCompletionAssistantMessageParam{
-			Content: openai.ChatCompletionAssistantMessageParamContentUnion{
-				OfString: param.NewOpt(content),
+
+	if len(tcs) > 0 {
+		return openai.ChatCompletionMessageParamUnion{
+			OfAssistant: &openai.ChatCompletionAssistantMessageParam{
+				Content: openai.ChatCompletionAssistantMessageParamContentUnion{
+					OfString: param.NewOpt(content),
+				},
+				ToolCalls: tcs,
 			},
-			ToolCalls: tcs,
-		},
+		}
 	}
+	return openai.AssistantMessage(content)
 }
 
 func mapOpenAIToolCalls(calls []openai.ChatCompletionMessageToolCallUnion) []models.ToolCall {
