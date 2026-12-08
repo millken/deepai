@@ -3,7 +3,7 @@
 # Build the project
 build:
 	mkdir -p bin
-	go build -o ./bin/deepai ./cmd/deepai
+	go build -trimpath -ldflags="-s -w" -o ./bin/deepai ./cmd/deepai
 
 # install(1) writes a new file and renames it into place; `cp` overwrote the
 # existing one in place, keeping its inode. On macOS that is fatal: Go's arm64
