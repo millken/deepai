@@ -22,6 +22,12 @@ func DBFile() string { return config.DBFile() }
 // InputHistoryFile returns the path to the CLI input history file.
 func InputHistoryFile() string { return config.InputHistoryFile() }
 
+// LogsDir returns the path to ~/.deepai/logs.
+func LogsDir() string { return config.LogsDir() }
+
+// DefaultErrorLogFile returns the default Warn/Error log path (~/.deepai/logs/error.log).
+func DefaultErrorLogFile() string { return config.DefaultErrorLogFile() }
+
 // GlobalInstructions returns the path to the global AGENTS.md.
 func GlobalInstructions() string { return config.GlobalInstructions() }
 
