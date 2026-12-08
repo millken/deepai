@@ -163,18 +163,42 @@ func messagesForTurns(msgs []models.Message, from, to int) []models.Message {
 	return out
 }
 
+// leadingSessionSummary extracts the body text of any leading session_summary
+// messages (such as one persisted by /compact) and returns the remaining
+// dialogue slice.
+func leadingSessionSummary(msgs []models.Message) (string, []models.Message) {
+	var parts []string
+	leadIdx := 0
+	for leadIdx < len(msgs) && msgs[leadIdx].Metadata[metaSessionSummary] == "true" {
+		body := strings.TrimSpace(msgs[leadIdx].Content)
+		if nl := strings.IndexByte(body, '\n'); nl >= 0 && strings.HasPrefix(body, "[Session summary") {
+			body = strings.TrimSpace(body[nl+1:])
+		}
+		if body != "" {
+			parts = append(parts, body)
+		}
+		leadIdx++
+	}
+	return strings.Join(parts, "\n\n"), msgs[leadIdx:]
+}
+
 // sessionSummaryMessage is RoleHuman on purpose. Both provider mappers drop
 // a RoleSystem message that sits inside the message list; only
 // ChatRequest.SystemPrompt becomes the system message. opensUserTurn ignores
 // this message so it is not itself a user turn.
 func sessionSummaryMessage(text string, covered, boundary int, summaryEnabled bool) models.Message {
 	var b strings.Builder
+	trimmed := strings.TrimSpace(text)
 	if covered > 0 {
 		fmt.Fprintf(&b, "[Session summary of user turns 1–%d. Later turns follow in full. This is a consolidation of the dialogue, not a new user request.]\n", covered)
-		if strings.TrimSpace(text) != "" {
-			b.WriteString(strings.TrimSpace(text))
+		if trimmed != "" {
+			b.WriteString(trimmed)
 			b.WriteString("\n")
 		}
+	} else if trimmed != "" {
+		b.WriteString("[Session summary of compacted earlier turns. Later turns follow in full. This is a consolidation of the dialogue, not a new user request.]\n")
+		b.WriteString(trimmed)
+		b.WriteString("\n")
 	}
 	if covered < boundary {
 		if summaryEnabled {
@@ -518,6 +542,9 @@ func (a *Agent) windowPromptView(view []models.Message) []models.Message {
 	if covered > boundary {
 		covered = boundary
 	}
+	if strings.TrimSpace(text) == "" {
+		text, _ = leadingSessionSummary(view)
+	}
 	head := sessionSummaryMessage(text, covered, boundary, a.summarizer != nil)
 	out := make([]models.Message, 0, 1+len(kept))
 	out = append(out, head)
@@ -540,6 +567,9 @@ func (a *Agent) maybeStartSessionSummary(ctx context.Context, msgs []models.Mess
 	id, previous, ok := a.summary.begin(boundary)
 	if !ok {
 		return
+	}
+	if strings.TrimSpace(previous) == "" {
+		previous, _ = leadingSessionSummary(msgs)
 	}
 	// begin does not change covered. Re-read it so the span starts where the
 	// published summary ends. Nothing else can complete while this id holds
@@ -788,10 +818,14 @@ func (s llmSessionSummarizer) Summarize(ctx context.Context, previousSummary, tr
 	} else {
 		b.WriteString(transcript)
 	}
-	maxTokens := 2048
+	maxTokens := 4096
+	// GLM-5.3/5.4 default to max thinking and count thinking inside max_tokens;
+	// "disabled" degrades to effort="low" on mandatory-thinking models and turns
+	// thinking off elsewhere so summary text is not starved.
 	resp, err := s.provider.Chat(ctx, llm.ChatRequest{
-		Model:        s.model,
-		SystemPrompt: sessionSummarySystemPrompt,
+		Model:           s.model,
+		SystemPrompt:    sessionSummarySystemPrompt,
+		ReasoningEffort: "disabled",
 		Messages: []models.Message{{
 			Role:    models.RoleHuman,
 			Content: b.String(),

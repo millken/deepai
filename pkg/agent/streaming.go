@@ -286,6 +286,7 @@ func accumulateUsage(dst *Usage, src *llm.Usage) {
 	dst.InputTokens += src.InputTokens
 	dst.OutputTokens += src.OutputTokens
 	dst.TotalTokens += src.TotalTokens
+	dst.CacheReadTokens += src.CacheReadTokens
 }
 
 func cloneUsage(src *Usage) *Usage {

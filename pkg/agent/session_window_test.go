@@ -833,3 +833,226 @@ func joinContents(msgs []models.Message) string {
 	}
 	return b.String()
 }
+
+func TestLLMSessionSummarizer_DisablesThinkingAndRaisesMaxTokens(t *testing.T) {
+	cp := &chatOnlyProvider{reply: "concise summary"}
+	s := NewLLMSessionSummarizer(cp, "glm-5.4")
+	got, err := s.Summarize(context.Background(), "prev", "human: hello\nai: world")
+	if err != nil {
+		t.Fatalf("Summarize: %v", err)
+	}
+	if got != "concise summary" {
+		t.Fatalf("got %q, want concise summary", got)
+	}
+	if cp.req.ReasoningEffort != "disabled" {
+		t.Fatalf("ReasoningEffort = %q, want disabled", cp.req.ReasoningEffort)
+	}
+	if cp.req.MaxTokens == nil || *cp.req.MaxTokens != 4096 {
+		t.Fatalf("MaxTokens = %v, want 4096", cp.req.MaxTokens)
+	}
+}
+
+func TestCompactTranscript_LLMConsolidationAndSingleTurnHeuristic(t *testing.T) {
+	cp := &chatOnlyProvider{reply: "consolidated turns 1-2"}
+	summarizer := NewLLMSessionSummarizer(cp, "glm-5.4")
+
+	msgs := []models.Message{
+		{Role: models.RoleHuman, Content: "investigate auth bug " + strings.Repeat("x", 1500)},
+		{Role: models.RoleAI, Content: "reading auth.go", ToolCalls: []models.ToolCall{{ID: "c1", Name: "read_file", Arguments: map[string]any{"path": "auth.go"}}}},
+		{Role: models.RoleTool, Content: strings.Repeat("file line\n", 400), ToolResult: &models.ToolResult{CallID: "c1", ToolName: "read_file"}},
+		{Role: models.RoleAI, Content: "found nil check issue"},
+		{Role: models.RoleHuman, Content: "check token refresh too " + strings.Repeat("y", 1500)},
+		{Role: models.RoleAI, Content: "checked refresh.go"},
+		{Role: models.RoleHuman, Content: "now patch auth.go"},
+		{Role: models.RoleAI, Content: "patched auth.go"},
+	}
+
+	compacted, beforeTok, afterTok, changed, err := CompactTranscript(context.Background(), msgs, summarizer, "keep auth details")
+	if err != nil {
+		t.Fatalf("CompactTranscript: %v", err)
+	}
+	if !changed || afterTok >= beforeTok {
+		t.Fatalf("expected compaction: changed=%v before=%d after=%d", changed, beforeTok, afterTok)
+	}
+	if len(compacted) != 3 {
+		t.Fatalf("expected 3 messages (summary + latest user turn pair), got %d", len(compacted))
+	}
+	if compacted[0].Metadata[metaSessionSummary] != "true" || !strings.Contains(compacted[0].Content, "consolidated turns 1-2") {
+		t.Fatalf("compacted[0] = %+v", compacted[0])
+	}
+	if !strings.Contains(cp.req.Messages[0].Content, "Focus instructions: keep auth details") {
+		t.Fatalf("focus instructions not forwarded: %s", cp.req.Messages[0].Content)
+	}
+
+	// Single-turn transcript with oversized tool results falls back to heuristic compaction.
+	single := []models.Message{
+		{Role: models.RoleHuman, Content: "run suite"},
+		{Role: models.RoleAI, ToolCalls: []models.ToolCall{{ID: "c1", Name: "bash", Arguments: map[string]any{"command": "go test"}}}},
+		{Role: models.RoleTool, Content: strings.Repeat("PASS line\n", 500), ToolResult: &models.ToolResult{CallID: "c1", ToolName: "bash"}},
+		{Role: models.RoleAI, ToolCalls: []models.ToolCall{{ID: "c2", Name: "bash", Arguments: map[string]any{"command": "go vet"}}}},
+		{Role: models.RoleTool, Content: "ok", ToolResult: &models.ToolResult{CallID: "c2", ToolName: "bash"}},
+		{Role: models.RoleAI, Content: "all green"},
+	}
+	cSingle, bSingle, aSingle, okSingle, err := CompactTranscript(context.Background(), single, nil, "")
+	if err != nil || !okSingle || aSingle >= bSingle {
+		t.Fatalf("single-turn heuristic compact failed: ok=%v before=%d after=%d err=%v", okSingle, bSingle, aSingle, err)
+	}
+	if cSingle[2].ToolResult == nil || cSingle[2].ToolResult.CallID != "c1" {
+		t.Fatalf("compacted tool message lost CallID: %+v", cSingle[2])
+	}
+}
+
+type steppedUsageProvider struct {
+	step int
+}
+
+func (p *steppedUsageProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+	return llm.ChatResponse{}, nil
+}
+
+func (p *steppedUsageProvider) Stream(context.Context, llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	p.step++
+	n := p.step
+	ch := make(chan llm.StreamChunk, 1)
+	go func() {
+		defer close(ch)
+		if n == 1 {
+			ch <- llm.StreamChunk{
+				ToolCalls: []models.ToolCall{{ID: "t1", Name: "noop"}},
+				Usage:     &llm.Usage{InputTokens: 50000, OutputTokens: 200, CacheReadTokens: 40000},
+				Stop:      "tool_use",
+				Done:      true,
+			}
+			return
+		}
+		ch <- llm.StreamChunk{
+			Message: &models.Message{Role: models.RoleAI, Content: "done"},
+			Usage:   &llm.Usage{InputTokens: 52000, OutputTokens: 300, CacheReadTokens: 48000},
+			Stop:    "end_turn",
+			Done:    true,
+		}
+	}()
+	return ch, nil
+}
+
+func TestRunResultUsage_ContextTokensTracksLatestRequestNotCumulativeSum(t *testing.T) {
+	reg := tools.NewRegistry()
+	_ = reg.Register(models.Tool{
+		Name:        "noop",
+		Description: "noop",
+		InputSchema: map[string]any{"type": "object"},
+		Handler: func(context.Context, models.ToolCall) (models.ToolResult, error) {
+			return models.ToolResult{Content: "ok"}, nil
+		},
+	})
+	a := New(AgentConfig{LLMProvider: &steppedUsageProvider{}, Tools: reg})
+	res, err := a.Run(context.Background(), "s1", []models.Message{{Role: models.RoleHuman, Content: "go"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Usage.InputTokens != 102000 || res.Usage.CacheReadTokens != 88000 || res.Usage.OutputTokens != 500 {
+		t.Fatalf("cumulative usage = %+v, want in=102000 cache=88000 out=500", res.Usage)
+	}
+	if res.Usage.ContextTokens != 52000 {
+		t.Fatalf("ContextTokens = %d, want 52000 (latest single request, not cumulative 102000)", res.Usage.ContextTokens)
+	}
+}
+
+type captureSummarizer struct {
+	mu         sync.Mutex
+	prev       string
+	transcript string
+	reply      string
+	done       chan struct{}
+}
+
+func (c *captureSummarizer) Summarize(_ context.Context, previousSummary, transcript string) (string, error) {
+	c.mu.Lock()
+	c.prev = previousSummary
+	c.transcript = transcript
+	reply := c.reply
+	done := c.done
+	c.mu.Unlock()
+	if done != nil {
+		close(done)
+	}
+	return reply, nil
+}
+
+func TestWindowPromptView_PreservesCompactedLeadingSummary(t *testing.T) {
+	var msgs []models.Message
+	msgs = append(msgs, models.Message{
+		Role:     models.RoleHuman,
+		Content:  "[Session summary of compacted earlier turns. Later turns follow in full. This is a consolidation of the dialogue, not a new user request.]\nPRE_COMPACT_GOAL\n",
+		Metadata: map[string]string{metaSessionSummary: "true"},
+	})
+	for i := 1; i <= 11; i++ {
+		msgs = append(msgs,
+			models.Message{Role: models.RoleHuman, Content: fmt.Sprintf("h%d", i)},
+			models.Message{Role: models.RoleAI, Content: fmt.Sprintf("ai%d", i)},
+		)
+	}
+
+	// 1. Before any background job finishes (or when SessionSummarizer is nil),
+	// windowPromptView must keep the leading /compact summary rather than dropping it.
+	aNoSum := New(AgentConfig{
+		LLMProvider:   &promptCaptureProvider{},
+		Tools:         tools.NewRegistry(),
+		KeepFullTurns: 10,
+		Session:       NewSessionCarry(),
+	})
+	viewNoSum := aNoSum.windowPromptView(msgs)
+	if !strings.Contains(viewNoSum[0].Content, "PRE_COMPACT_GOAL") {
+		t.Fatalf("windowPromptView dropped compacted summary when covered=0: %q", viewNoSum[0].Content)
+	}
+	if viewNoSum[1].Content != "h2" {
+		t.Fatalf("kept window starts at %q, want h2", viewNoSum[1].Content)
+	}
+
+	// 2. Background consolidation must receive the leading /compact summary as
+	// previousSummary and merge turn h1 into it without duplicating PRE_COMPACT_GOAL.
+	sum := &captureSummarizer{reply: "MERGED_PRE_AND_H1", done: make(chan struct{})}
+	carry := NewSessionCarry()
+	a := New(AgentConfig{
+		LLMProvider:   &promptCaptureProvider{},
+		Tools:         tools.NewRegistry(),
+		KeepFullTurns: 10,
+		Session:       carry,
+		Summarizer:    sum,
+	})
+	a.maybeStartSessionSummary(context.Background(), msgs)
+	select {
+	case <-sum.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background session summary did not run")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if cov, busy := carry.SummaryCoverage(); cov == 1 && !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("background session summary did not complete")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	sum.mu.Lock()
+	gotPrev := sum.prev
+	gotTranscript := sum.transcript
+	sum.mu.Unlock()
+	if gotPrev != "PRE_COMPACT_GOAL" {
+		t.Fatalf("Summarize previousSummary = %q, want PRE_COMPACT_GOAL", gotPrev)
+	}
+	if !strings.Contains(gotTranscript, "h1") || strings.Contains(gotTranscript, "h2") {
+		t.Fatalf("Summarize transcript = %q, want only turn 1", gotTranscript)
+	}
+
+	viewAfter := a.windowPromptView(msgs)
+	if !strings.Contains(viewAfter[0].Content, "MERGED_PRE_AND_H1") {
+		t.Fatalf("windowPromptView missing merged summary: %q", viewAfter[0].Content)
+	}
+	if strings.Contains(viewAfter[0].Content, "PRE_COMPACT_GOAL") {
+		t.Fatalf("windowPromptView duplicated raw pre-compact summary after merge: %q", viewAfter[0].Content)
+	}
+}

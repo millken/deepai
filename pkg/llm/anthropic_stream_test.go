@@ -393,3 +393,76 @@ func TestAnthropicConsumeStream_ThinkingDeltasBlockRetry(t *testing.T) {
 		t.Fatal("expected the transient error to be surfaced as a chunk since emitted blocked the retry")
 	}
 }
+
+func TestAnthropicConsumeStream_UsageMergesMessageDeltaAndCacheTokens(t *testing.T) {
+	cases := []struct {
+		name      string
+		startU    map[string]any
+		deltaU    map[string]any
+		wantIn    int
+		wantOut   int
+		wantCache int
+	}{
+		{
+			name:      "glm anthropic-compat reports input and cache in message_delta only",
+			startU:    map[string]any{"input_tokens": 0, "output_tokens": 0},
+			deltaU:    map[string]any{"input_tokens": 14200, "cache_read_input_tokens": 68000, "output_tokens": 505},
+			wantIn:    82200,
+			wantOut:   505,
+			wantCache: 68000,
+		},
+		{
+			name:      "official anthropic reports input+cache in message_start and only output in message_delta",
+			startU:    map[string]any{"input_tokens": 560, "cache_creation_input_tokens": 1200, "cache_read_input_tokens": 64000},
+			deltaU:    map[string]any{"output_tokens": 310},
+			wantIn:    65760,
+			wantOut:   310,
+			wantCache: 64000,
+		},
+		{
+			name:      "explicit zero input_tokens in message_delta overwrites message_start estimate without double counting",
+			startU:    map[string]any{"input_tokens": 8535},
+			deltaU:    map[string]any{"input_tokens": 0, "cache_read_input_tokens": 8535, "output_tokens": 120},
+			wantIn:    8535,
+			wantOut:   120,
+			wantCache: 8535,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []ssestream.Event{
+				anthropicSSEEvent(t, "message_start", map[string]any{
+					"type": "message_start",
+					"message": map[string]any{
+						"role": "assistant", "model": "glm-5.4",
+						"usage": tc.startU,
+					},
+				}),
+				anthropicSSEEvent(t, "content_block_delta", map[string]any{
+					"type": "content_block_delta", "index": 0,
+					"delta": map[string]any{"type": "text_delta", "text": "ok"},
+				}),
+				anthropicSSEEvent(t, "message_delta", map[string]any{
+					"type":  "message_delta",
+					"delta": map[string]any{"stop_reason": "end_turn"},
+					"usage": tc.deltaU,
+				}),
+			}
+			decoder := &fakeAnthropicDecoder{events: events}
+			stream := ssestream.NewStream[anthropic.MessageStreamEventUnion](decoder, nil)
+			p := &AnthropicProvider{provider: "anthropic"}
+			ch := make(chan StreamChunk, 16)
+			p.consumeStream(context.Background(), ch, stream, "glm-5.4", false)
+			close(ch)
+			chunks := drainStreamChunks(ch)
+			final := chunks[len(chunks)-1]
+			if final.Usage == nil {
+				t.Fatal("expected non-nil Usage on final chunk")
+			}
+			if final.Usage.InputTokens != tc.wantIn || final.Usage.OutputTokens != tc.wantOut || final.Usage.CacheReadTokens != tc.wantCache {
+				t.Fatalf("Usage = %+v, want in=%d out=%d cache=%d", final.Usage, tc.wantIn, tc.wantOut, tc.wantCache)
+			}
+		})
+	}
+}

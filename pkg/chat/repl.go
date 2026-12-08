@@ -196,6 +196,15 @@ type modelEffortPicker interface {
 	PickModelEffort(ctx context.Context, question string, options []string, initialSel int, efforts []string, effortSel int) (string, string, error)
 }
 
+type contextWindowUpdater interface {
+	SetContextWindow(window int)
+	SetContextTokens(tokens int)
+}
+
+type sessionMessageReplacer interface {
+	ReplaceMessages(sessionID string, msgs []models.Message) error
+}
+
 // sessionLockState bundles the two booleans that together describe this
 // process's session-lock situation — writes suspended, and whether the
 // user has already been notified about the CURRENT loss — behind one
@@ -1438,12 +1447,8 @@ func mainAgentMaxTokens() *int {
 	return &n
 }
 
-// sessionSummarizer is the background model for turns that have left the
-// verbatim window. It is resolved per turn so /model and session_summary_model
-// apply to the next turn. A resolution failure leaves the window in place
-// without a summary rather than blocking the turn.
-func (r *ChatRepl) sessionSummarizer() agent.SessionSummarizer {
-	if r.cfg.SessionSummaryDisabled || r.cfg.KeepFullTurns <= 0 || r.cfg.ModelRegistry == nil {
+func (r *ChatRepl) resolveSummarizer() agent.SessionSummarizer {
+	if r.cfg.SessionSummaryDisabled || r.cfg.ModelRegistry == nil {
 		return nil
 	}
 	alias := r.cfg.SessionSummaryModel
@@ -1456,6 +1461,17 @@ func (r *ChatRepl) sessionSummarizer() agent.SessionSummarizer {
 		return nil
 	}
 	return agent.NewLLMSessionSummarizer(provider, modelName)
+}
+
+// sessionSummarizer is the background model for turns that have left the
+// verbatim window. It is resolved per turn so /model and session_summary_model
+// apply to the next turn. A resolution failure leaves the window in place
+// without a summary rather than blocking the turn.
+func (r *ChatRepl) sessionSummarizer() agent.SessionSummarizer {
+	if r.cfg.KeepFullTurns <= 0 {
+		return nil
+	}
+	return r.resolveSummarizer()
 }
 
 func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []models.MessageImage, continuation bool) error {
@@ -1978,7 +1994,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		PrintHistory(&sb, r.sess.Messages)
 		r.ui.Info(strings.TrimRight(sb.String(), "\n"))
 	case "compact":
-		r.ui.Info("  Compaction is automatic when context fills up.")
+		r.handleCompactCommand(parentCtx, cmd.Args)
 	case "learn":
 		r.handleLearnCommand(parentCtx, cmd.Args)
 	case "new":
@@ -2194,7 +2210,94 @@ func modelDefaultEffortHint(model string) string {
 func (r *ChatRepl) syncStatus() {
 	if r.ui != nil {
 		r.ui.SetStatus(r.currentModel, r.statusEffortLabel(), r.planMode)
+		if cu, ok := r.ui.(contextWindowUpdater); ok {
+			cu.SetContextWindow(r.currentContextWindow())
+		}
 	}
+}
+
+func (r *ChatRepl) syncContextTokens(tokens int) {
+	if cu, ok := r.ui.(contextWindowUpdater); ok {
+		cu.SetContextTokens(tokens)
+	}
+}
+
+func (r *ChatRepl) replacePersistedMessages(sessionID string, msgs []models.Message) error {
+	if r.sessMgr == nil {
+		return nil
+	}
+	if rep, ok := r.sessMgr.(sessionMessageReplacer); ok {
+		return rep.ReplaceMessages(sessionID, msgs)
+	}
+	if err := r.sessMgr.DeleteMessagesAfterSeq(sessionID, 0); err != nil {
+		return err
+	}
+	for _, m := range msgs {
+		if err := r.sessMgr.AppendMessage(sessionID, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *ChatRepl) handleCompactCommand(parentCtx context.Context, args string) {
+	if r.lockState.isSuspended() {
+		r.ui.Info(lockLostRejectMsg)
+		return
+	}
+	if r.sess == nil || len(r.sess.Messages) == 0 {
+		r.ui.Info("  Nothing to compact (session is empty).")
+		return
+	}
+
+	summarizer := r.resolveSummarizer()
+	compactCtx, cancel := context.WithTimeout(parentCtx, 60*time.Second)
+	defer cancel()
+
+	var waitDone chan struct{}
+	if summarizer != nil && r.ui != nil {
+		r.drainInterrupt()
+		r.ui.WaitStart("Compacting context")
+		defer r.ui.WaitEnd()
+		if intCh := r.ui.InterruptCh(); intCh != nil {
+			waitDone = make(chan struct{})
+			defer close(waitDone)
+			go func() {
+				select {
+				case <-intCh:
+					cancel()
+				case <-waitDone:
+				case <-compactCtx.Done():
+				}
+			}()
+		}
+	}
+
+	beforeCount := len(r.sess.Messages)
+	compacted, beforeTok, afterTok, changed, err := agent.CompactTranscript(compactCtx, r.sess.Messages, summarizer, args)
+	if err != nil {
+		if errors.Is(err, context.Canceled) && parentCtx.Err() == nil {
+			r.ui.RenderInterrupted()
+			return
+		}
+		r.ui.Info(fmt.Sprintf("  Compact failed: %v", err))
+		return
+	}
+	if !changed {
+		r.ui.Info(fmt.Sprintf("  Session is already compact (%d messages, ~%s tokens).", beforeCount, formatTokensPrecise(beforeTok)))
+		return
+	}
+
+	r.sess.Messages = compacted
+	if err := r.replacePersistedMessages(r.sess.ID, compacted); err != nil {
+		slog.Warn("persist compacted messages failed", "err", err)
+	}
+	if r.carry != nil {
+		r.carry.ResetAfterCompact()
+	}
+	r.syncContextTokens(afterTok)
+	r.ui.Info(fmt.Sprintf("  Context compacted: %d -> %d messages (~%s -> ~%s tokens)",
+		beforeCount, len(compacted), formatTokensPrecise(beforeTok), formatTokensPrecise(afterTok)))
 }
 
 // handleModelCommand implements /model: show current model & effort, list
@@ -2601,6 +2704,7 @@ func (r *ChatRepl) clearSession() {
 			slog.Warn("clear persisted messages failed", "err", err)
 		}
 	}
+	r.syncContextTokens(0)
 	r.ui.Info("  Session history cleared.")
 }
 
@@ -2669,6 +2773,7 @@ func (r *ChatRepl) startNewSession() {
 	// conversation's carried Agent state — same reset as clearSession, for
 	// the same reason (see SessionCarry's doc comment).
 	r.carry = agent.NewSessionCarry()
+	r.syncContextTokens(0)
 	r.persistModel()
 	if discardingUnsaved {
 		r.ui.Info(fmt.Sprintf("  New session started: %s（此前那段未保存的内容不会带入新会话——如果还想保留，下次改用 /fork）", sess.ID))
@@ -2777,6 +2882,7 @@ func (r *ChatRepl) undoLastTurn() {
 	// carry rather than only its anchors, matching /clear and /new.
 	r.carry = agent.NewSessionCarry()
 	r.lastPlanFile = ""
+	r.syncContextTokens(agent.EstimateMessagesTokens(r.sess.Messages))
 	r.ui.Info(fmt.Sprintf("  Undone %d messages.", removed))
 }
 
@@ -2902,6 +3008,24 @@ func (r *ChatRepl) statusText() string {
 		fmt.Fprintf(&sb, "  Model: %s\n", r.currentModel)
 	}
 	fmt.Fprintf(&sb, "  Reasoning effort: %s\n", r.effectiveEffortDetail())
+	estTok := 0
+	if r.sess != nil {
+		estTok = agent.EstimateMessagesTokens(r.sess.Messages)
+	}
+	ctxWin := r.currentContextWindow()
+	ctxLine := fmt.Sprintf("  Context: ~%s tokens", formatTokensPrecise(estTok))
+	if ctxWin > 0 {
+		ctxLine = fmt.Sprintf("  Context: ~%s / %s tokens (%d%%)", formatTokensPrecise(estTok), formatTokensPrecise(ctxWin), estTok*100/ctxWin)
+	}
+	if r.cfg.KeepFullTurns > 0 {
+		ctxLine += fmt.Sprintf(" · auto-window: last %d turns", r.cfg.KeepFullTurns)
+		if covered, busy := r.carry.SummaryCoverage(); covered > 0 {
+			ctxLine += fmt.Sprintf(" (turns 1–%d summarized)", covered)
+		} else if busy {
+			ctxLine += " (summarizing…)"
+		}
+	}
+	sb.WriteString(ctxLine + "\n")
 	fmt.Fprintf(&sb, "  Session: %s\n", sessionID)
 	fmt.Fprintf(&sb, "  Loaded tools: %d (builtin/custom: %d, mcp: %d)\n", len(tools), len(tools)-mcpTools, mcpTools)
 	fmt.Fprintf(&sb, "  Image clipboard: %s\n", imageproc.ClipboardSupport())

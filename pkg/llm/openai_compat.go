@@ -266,9 +266,10 @@ func (p *OpenAICompatProvider) consumeStream(
 		}
 		if chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
 			lastUsage = &Usage{
-				InputTokens:  int(chunk.Usage.PromptTokens),
-				OutputTokens: int(chunk.Usage.CompletionTokens),
-				TotalTokens:  int(chunk.Usage.TotalTokens),
+				InputTokens:     int(chunk.Usage.PromptTokens),
+				OutputTokens:    int(chunk.Usage.CompletionTokens),
+				TotalTokens:     int(chunk.Usage.TotalTokens),
+				CacheReadTokens: int(chunk.Usage.PromptTokensDetails.CachedTokens),
 			}
 		}
 		// Debug: log all usage fields to diagnose provider behavior
@@ -365,9 +366,10 @@ func (p *OpenAICompatProvider) mapResponse(resp *openai.ChatCompletion, model st
 	var usage Usage
 	if resp.Usage.PromptTokens > 0 || resp.Usage.CompletionTokens > 0 {
 		usage = Usage{
-			InputTokens:  int(resp.Usage.PromptTokens),
-			OutputTokens: int(resp.Usage.CompletionTokens),
-			TotalTokens:  int(resp.Usage.TotalTokens),
+			InputTokens:     int(resp.Usage.PromptTokens),
+			OutputTokens:    int(resp.Usage.CompletionTokens),
+			TotalTokens:     int(resp.Usage.TotalTokens),
+			CacheReadTokens: int(resp.Usage.PromptTokensDetails.CachedTokens),
 		}
 	}
 	// 优先使用服务端返回的模型名，如果为空则回退到请求时的模型名
