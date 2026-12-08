@@ -152,9 +152,15 @@ func (p *AnthropicProvider) consumeStream(
 		thinkingOrder = append(thinkingOrder, b)
 		return b
 	}
-	var lastUsage *Usage
-	var stopReason string
-	var emitted bool
+	var (
+		rawInput     int64
+		cacheCreate  int64
+		cacheRead    int64
+		outputTokens int64
+		hasUsage     bool
+		stopReason   string
+		emitted      bool
+	)
 
 	for stream.Next() {
 		event := stream.Current()
@@ -254,18 +260,41 @@ func (p *AnthropicProvider) consumeStream(
 				delete(toolCallBuilders, event.Index)
 			}
 		case "message_start":
-			if event.Message.Usage.InputTokens > 0 {
-				lastUsage = &Usage{
-					InputTokens: int(event.Message.Usage.InputTokens),
-				}
+			u := event.Message.Usage
+			if u.JSON.InputTokens.Valid() {
+				rawInput = u.InputTokens
+				hasUsage = true
+			}
+			if u.JSON.CacheCreationInputTokens.Valid() {
+				cacheCreate = u.CacheCreationInputTokens
+				hasUsage = true
+			}
+			if u.JSON.CacheReadInputTokens.Valid() {
+				cacheRead = u.CacheReadInputTokens
+				hasUsage = true
+			}
+			if u.JSON.OutputTokens.Valid() && u.OutputTokens > 0 {
+				outputTokens = u.OutputTokens
+				hasUsage = true
 			}
 		case "message_delta":
 			stopReason = string(event.Delta.StopReason)
-			if event.Usage.OutputTokens > 0 {
-				if lastUsage == nil {
-					lastUsage = &Usage{}
-				}
-				lastUsage.OutputTokens = int(event.Usage.OutputTokens)
+			u := event.Usage
+			if u.JSON.InputTokens.Valid() {
+				rawInput = u.InputTokens
+				hasUsage = true
+			}
+			if u.JSON.CacheCreationInputTokens.Valid() {
+				cacheCreate = u.CacheCreationInputTokens
+				hasUsage = true
+			}
+			if u.JSON.CacheReadInputTokens.Valid() {
+				cacheRead = u.CacheReadInputTokens
+				hasUsage = true
+			}
+			if u.JSON.OutputTokens.Valid() {
+				outputTokens = u.OutputTokens
+				hasUsage = true
 			}
 		}
 	}
@@ -299,6 +328,17 @@ func (p *AnthropicProvider) consumeStream(
 		Content:        contentBuf.String(),
 		ThinkingBlocks: thinkingBlocks,
 		ToolCalls:      toolCalls,
+	}
+	var lastUsage *Usage
+	totalInput := int(rawInput + cacheCreate + cacheRead)
+	outTok := int(outputTokens)
+	if hasUsage && (totalInput > 0 || outTok > 0) {
+		lastUsage = &Usage{
+			InputTokens:     totalInput,
+			OutputTokens:    outTok,
+			TotalTokens:     totalInput + outTok,
+			CacheReadTokens: int(cacheRead),
+		}
 	}
 	ch <- StreamChunk{Model: model, Message: &msg, ToolCalls: toolCalls, Usage: lastUsage, Stop: stopReason, Done: true}
 	return false
@@ -343,10 +383,14 @@ func (p *AnthropicProvider) mapResponse(msg *anthropic.Message, model string) Ch
 		ToolCalls:      toolCalls,
 	}
 	var usage Usage
-	if msg.Usage.InputTokens > 0 || msg.Usage.OutputTokens > 0 {
+	totalInput := int(msg.Usage.InputTokens + msg.Usage.CacheCreationInputTokens + msg.Usage.CacheReadInputTokens)
+	outTok := int(msg.Usage.OutputTokens)
+	if totalInput > 0 || outTok > 0 {
 		usage = Usage{
-			InputTokens:  int(msg.Usage.InputTokens),
-			OutputTokens: int(msg.Usage.OutputTokens),
+			InputTokens:     totalInput,
+			OutputTokens:    outTok,
+			TotalTokens:     totalInput + outTok,
+			CacheReadTokens: int(msg.Usage.CacheReadInputTokens),
 		}
 	}
 	// 优先使用服务端返回的模型名，如果为空则回退到请求时的模型名

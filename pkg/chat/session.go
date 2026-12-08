@@ -447,6 +447,59 @@ func (s *SQLiteSessionStore) DeleteMessagesAfterSeq(sessionID string, afterSeq i
 	return err
 }
 
+// ReplaceMessages atomically replaces all stored messages of sessionID with
+// msgs (renumbered 1..N) inside a single SQLite transaction.
+func (s *SQLiteSessionStore) ReplaceMessages(sessionID string, msgs []models.Message) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin replace messages: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM messages WHERE session_id = ?`, sessionID); err != nil {
+		return fmt.Errorf("clear session messages: %w", err)
+	}
+
+	now := time.Now()
+	for i, m := range msgs {
+		toolCallsJSON := "[]"
+		if len(m.ToolCalls) > 0 {
+			b, _ := json.Marshal(m.ToolCalls)
+			toolCallsJSON = string(b)
+		}
+		toolResultJSON := ""
+		if m.ToolResult != nil {
+			b, _ := json.Marshal(m.ToolResult)
+			toolResultJSON = string(b)
+		}
+		metaJSON := ""
+		if len(m.Metadata) > 0 {
+			b, _ := json.Marshal(m.Metadata)
+			metaJSON = string(b)
+		}
+		createdAt := m.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = now
+		}
+		msgID := m.ID
+		if msgID == "" {
+			msgID = sessionID + "_" + nextSeqID()
+		}
+		content := contentWithImagePlaceholder(m.Content, m.Images)
+		if _, err := tx.Exec(`
+			INSERT INTO messages (id, session_id, seq, role, content, tool_calls, tool_result, metadata, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, msgID, sessionID, i+1, string(m.Role), content, toolCallsJSON, toolResultJSON, metaJSON, unixFrac(createdAt)); err != nil {
+			return fmt.Errorf("insert compacted message %d: %w", i, err)
+		}
+	}
+
+	if _, err := tx.Exec(`UPDATE sessions SET updated_at = ? WHERE id = ?`, unixFrac(now), sessionID); err != nil {
+		return fmt.Errorf("update session timestamp: %w", err)
+	}
+	return tx.Commit()
+}
+
 func (s *SQLiteSessionStore) DeleteLastUserTurn(sessionID string) (int, error) {
 	res, err := s.db.Exec(`
 		DELETE FROM messages

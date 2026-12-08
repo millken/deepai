@@ -974,6 +974,56 @@ func TestHandleModelCommand_EffortSyntaxAndPrecedence(t *testing.T) {
 	}
 }
 
+func TestHandleCompactCommand_PersistsAndPreservesSkills(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+	sess, err := store.Create(models.CreateOpts{Model: "default", CWD: "/tmp"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	initial := []models.Message{
+		{Role: models.RoleHuman, Content: "task 1 " + strings.Repeat("a", 2000)},
+		{Role: models.RoleAI, Content: "done 1 " + strings.Repeat("b", 2000)},
+		{Role: models.RoleHuman, Content: "task 2 " + strings.Repeat("c", 2000)},
+		{Role: models.RoleAI, Content: "done 2"},
+	}
+	for _, m := range initial {
+		if err := store.AppendMessage(sess.ID, m); err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+	}
+	sess.Messages, _ = store.LoadMessages(sess.ID)
+
+	mock := &mockLLMProvider{response: "summary of task 1"}
+	carry := agent.NewSessionCarry()
+	carry.ApplySkill("golang", "use Go 1.26 idioms")
+	ui := &mockUI{}
+	r := &ChatRepl{
+		cfg:          ReplConfig{ModelRegistry: newMockModelRegistry(mock)},
+		ui:           ui,
+		sess:         sess,
+		sessMgr:      store,
+		currentModel: "default",
+		carry:        carry,
+	}
+
+	r.handleCompactCommand(context.Background(), "focus on task 1")
+	if !strings.Contains(ui.lastInfo(), "Context compacted: 4 -> 3 messages") {
+		t.Fatalf("unexpected /compact output: %q", ui.lastInfo())
+	}
+	persisted, err := store.LoadMessages(sess.ID)
+	if err != nil {
+		t.Fatalf("LoadMessages: %v", err)
+	}
+	if len(persisted) != 3 || !strings.Contains(persisted[0].Content, "summary of task 1") {
+		t.Fatalf("persisted messages not replaced: %+v", persisted)
+	}
+	if skills := r.carry.ActiveSkills(); len(skills) != 1 || skills[0] != "golang" {
+		t.Fatalf("active skill should survive /compact, got %v", skills)
+	}
+}
+
 // TestMainAgentMaxTokens_UsesSharedConstant pins that the main (interactive
 // REPL) agent's MaxTokens comes from agent.ResolveMaxOutputTokens, the same
 // resolver pkg/commands/chat.go's subagentMaxTokens uses. Before this fix

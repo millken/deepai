@@ -13,9 +13,13 @@ import (
 
 // Usage tracks token counts for a run.
 type Usage struct {
-	InputTokens  int `json:"input_tokens,omitempty"`
-	OutputTokens int `json:"output_tokens,omitempty"`
-	TotalTokens  int `json:"total_tokens,omitempty"`
+	InputTokens     int `json:"input_tokens,omitempty"`
+	OutputTokens    int `json:"output_tokens,omitempty"`
+	TotalTokens     int `json:"total_tokens,omitempty"`
+	CacheReadTokens int `json:"cache_read_tokens,omitempty"`
+	// ContextTokens is the prompt size of the main agent's most recent LLM
+	// request (excluding multi-step accumulation and subagents).
+	ContextTokens int `json:"context_tokens,omitempty"`
 }
 
 // RunResult is the normalized outcome of an agent run.

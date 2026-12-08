@@ -164,6 +164,16 @@ func (t *TUI) SetStatus(model, effort string, planMode bool) {
 	t.p.Send(statusMsg{model: model, effort: effort, planMode: planMode})
 }
 
+// SetContextWindow updates the active model's context window for the footer gauge.
+func (t *TUI) SetContextWindow(window int) {
+	t.p.Send(contextStateMsg{contextWindow: window, contextTokens: -1})
+}
+
+// SetContextTokens updates or clears (when 0) the footer's live context-fill count.
+func (t *TUI) SetContextTokens(tokens int) {
+	t.p.Send(contextStateMsg{contextWindow: -1, contextTokens: tokens})
+}
+
 // SetLockLost toggles the persistent session-lock-lost banner (D5, session-
 // lock review round 2) — see ReplUI.SetLockLost's doc comment.
 func (t *TUI) SetLockLost(lost bool) {
@@ -304,6 +314,10 @@ type statusMsg struct {
 	model    string
 	effort   string
 	planMode bool
+}
+type contextStateMsg struct {
+	contextWindow int
+	contextTokens int
 }
 type lockLostMsg struct{ lost bool }
 type requestInputMsg struct{ reply chan inputResult }
@@ -693,6 +707,20 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.model = msg.model
 		m.effort = msg.effort
 		m.planMode = msg.planMode
+		return m, nil
+
+	case contextStateMsg:
+		if msg.contextWindow >= 0 {
+			m.contextWindow = msg.contextWindow
+		}
+		if msg.contextTokens == 0 {
+			m.lastUsage = nil
+		} else if msg.contextTokens > 0 {
+			if m.lastUsage == nil {
+				m.lastUsage = &agent.Usage{}
+			}
+			m.lastUsage.ContextTokens = msg.contextTokens
+		}
 		return m, nil
 
 	case lockLostMsg:
@@ -2036,7 +2064,11 @@ func (m *tuiModel) statsLine() string {
 	var parts []string
 	parts = append(parts, fmt.Sprintf("Turn %d", m.turn))
 	if m.lastUsage != nil {
-		parts = append(parts, fmt.Sprintf("%s in / %s out", formatTokensPrecise(m.lastUsage.InputTokens), formatTokensPrecise(m.lastUsage.OutputTokens)))
+		inLabel := formatTokensPrecise(m.lastUsage.InputTokens) + " in"
+		if m.lastUsage.CacheReadTokens > 0 {
+			inLabel += fmt.Sprintf(" (%s cached)", formatTokensPrecise(m.lastUsage.CacheReadTokens))
+		}
+		parts = append(parts, fmt.Sprintf("%s / %s out", inLabel, formatTokensPrecise(m.lastUsage.OutputTokens)))
 	}
 	parts = append(parts, formatDuration(time.Since(m.turnStart), true))
 	return m.styles.Stats.Render("  " + strings.Join(parts, " · "))
@@ -2288,10 +2320,17 @@ func (m *tuiModel) liveTail(s string, n int) string {
 // contextGauge renders the context-window fill as a colored "· ctx N%", warning
 // as it approaches the 0.75 auto-compaction threshold. Empty when unknown.
 func (m *tuiModel) contextGauge() string {
-	if m.contextWindow <= 0 || m.lastUsage == nil || m.lastUsage.InputTokens <= 0 {
+	if m.contextWindow <= 0 || m.lastUsage == nil {
 		return ""
 	}
-	pct := m.lastUsage.InputTokens * 100 / m.contextWindow
+	ctxTokens := m.lastUsage.ContextTokens
+	if ctxTokens <= 0 {
+		ctxTokens = m.lastUsage.InputTokens
+	}
+	if ctxTokens <= 0 {
+		return ""
+	}
+	pct := ctxTokens * 100 / m.contextWindow
 	label := fmt.Sprintf("· ctx %d%%", pct)
 	switch {
 	case pct >= 75:

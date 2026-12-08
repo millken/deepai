@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,8 +103,28 @@ func (a *Agent) maybeCompact(ctx context.Context, sessionID string, turn int, ru
 	// None of that touches runMessages. A provider overflow still compacts
 	// through compactOnOverflow.
 	if a.keepFullTurns > 0 {
-		promptView = a.guardWindowPressure(a.windowPromptView(promptView), systemPrompt)
-		return runMessages, appendTurnInjection(promptView, a.turnInjection)
+		windowed := a.windowPromptView(promptView)
+		guarded := a.guardWindowPressure(windowed, systemPrompt)
+		if !a.pressureNotified && a.contextWindow > 0 {
+			beforeEst := a.estimateContextTokens(appendTurnInjection(windowed, a.turnInjection), systemPrompt)
+			afterEst := a.estimateContextTokens(appendTurnInjection(guarded, a.turnInjection), systemPrompt)
+			if afterEst < beforeEst {
+				a.pressureNotified = true
+				emit(AgentEvent{
+					Type: AgentEventCompact,
+					CompactStats: &CompactStats{
+						MessagesBefore: len(windowed),
+						MessagesAfter:  len(guarded),
+						InputTokens:    beforeEst,
+						AfterTokens:    afterEst,
+						ContextWindow:  a.contextWindow,
+						Ratio:          float64(beforeEst) / float64(a.contextWindow),
+						AfterRatio:     float64(afterEst) / float64(a.contextWindow),
+					},
+				})
+			}
+		}
+		return runMessages, appendTurnInjection(guarded, a.turnInjection)
 	}
 
 	// Context compaction: compress old messages when approaching context window.
@@ -488,4 +509,81 @@ func estimateTokens(messages []models.Message, systemPrompt string, _ int) int {
 		return 1
 	}
 	return tokens
+}
+
+// EstimateMessagesTokens returns the calibrated byte-heuristic token estimate
+// for a message transcript.
+func EstimateMessagesTokens(messages []models.Message) int {
+	return estimateTokens(messages, "", 0)
+}
+
+// CompactTranscript performs an explicit user-requested /compact over messages.
+// When summarizer is non-nil and the transcript spans 2+ user turns, all turns
+// before the latest user turn are consolidated into one session_summary message
+// (merging any prior leading session_summary), and oversized tool bodies inside
+// the kept latest turn are also trimmed. For single-turn or summarizer-less
+// transcripts, heuristic tool/assistant compaction is applied.
+func CompactTranscript(ctx context.Context, messages []models.Message, summarizer SessionSummarizer, focus string) ([]models.Message, int, int, bool, error) {
+	beforeTokens := EstimateMessagesTokens(messages)
+	if len(messages) == 0 {
+		return messages, 0, 0, false, nil
+	}
+
+	var prevSummaries []string
+	leadIdx := 0
+	for leadIdx < len(messages) && messages[leadIdx].Metadata[metaSessionSummary] == "true" {
+		body := strings.TrimSpace(messages[leadIdx].Content)
+		if nl := strings.IndexByte(body, '\n'); nl >= 0 && strings.HasPrefix(body, "[") {
+			body = strings.TrimSpace(body[nl+1:])
+		}
+		if body != "" {
+			prevSummaries = append(prevSummaries, body)
+		}
+		leadIdx++
+	}
+	prevSummary := strings.Join(prevSummaries, "\n\n")
+	dialogue := messages[leadIdx:]
+	starts := turnStarts(dialogue)
+
+	if summarizer != nil && len(starts) >= 2 {
+		cutIdx := starts[len(starts)-1]
+		toSummarize := dialogue[:cutIdx]
+		kept := slices.Clone(dialogue[cutIdx:])
+		if len(kept) > 4 {
+			if ck, ok := compactMessages(kept, 2); ok {
+				kept = ck
+			}
+		}
+
+		transcript := renderSummaryTranscript(toSummarize)
+		if f := strings.TrimSpace(focus); f != "" {
+			transcript += "\n\nFocus instructions: " + f
+		}
+		summaryText, err := summarizer.Summarize(ctx, prevSummary, transcript)
+		if err != nil {
+			return nil, beforeTokens, beforeTokens, false, err
+		}
+		summaryText = strings.TrimSpace(summaryText)
+		if summaryText != "" {
+			summaryMsg := models.Message{
+				Role:     models.RoleHuman,
+				Content:  "[Session summary of compacted earlier turns. Later turns follow in full. This is a consolidation of the dialogue, not a new user request.]\n" + summaryText + "\n",
+				Metadata: map[string]string{metaSessionSummary: "true"},
+			}
+			out := make([]models.Message, 0, 1+len(kept))
+			out = append(out, summaryMsg)
+			out = append(out, kept...)
+			afterTokens := EstimateMessagesTokens(out)
+			if strings.TrimSpace(focus) != "" || afterTokens < beforeTokens {
+				return out, beforeTokens, afterTokens, true, nil
+			}
+		}
+	}
+
+	compacted, ok := compactMessages(messages, 2)
+	afterTokens := EstimateMessagesTokens(compacted)
+	if !ok || afterTokens >= beforeTokens {
+		return messages, beforeTokens, beforeTokens, false, nil
+	}
+	return compacted, beforeTokens, afterTokens, true, nil
 }

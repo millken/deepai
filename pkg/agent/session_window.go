@@ -788,10 +788,14 @@ func (s llmSessionSummarizer) Summarize(ctx context.Context, previousSummary, tr
 	} else {
 		b.WriteString(transcript)
 	}
-	maxTokens := 2048
+	maxTokens := 4096
+	// GLM-5.3/5.4 default to max thinking and count thinking inside max_tokens;
+	// "disabled" degrades to effort="low" on mandatory-thinking models and turns
+	// thinking off elsewhere so summary text is not starved.
 	resp, err := s.provider.Chat(ctx, llm.ChatRequest{
-		Model:        s.model,
-		SystemPrompt: sessionSummarySystemPrompt,
+		Model:           s.model,
+		SystemPrompt:    sessionSummarySystemPrompt,
+		ReasoningEffort: "disabled",
 		Messages: []models.Message{{
 			Role:    models.RoleHuman,
 			Content: b.String(),

@@ -476,6 +476,24 @@ func TestContextGauge(t *testing.T) {
 	if g := m.contextGauge(); !strings.Contains(g, "compacting soon") {
 		t.Fatalf("expected high-usage warning, got %q", g)
 	}
+	// Multi-step turns accumulate InputTokens across steps, while ContextTokens
+	// records the latest request's actual window occupancy.
+	m.lastUsage = &agent.Usage{InputTokens: 900, ContextTokens: 60, CacheReadTokens: 45, OutputTokens: 12}
+	if g := m.contextGauge(); !strings.Contains(g, "ctx 6%") || strings.Contains(g, "compacting soon") {
+		t.Fatalf("contextGauge should use ContextTokens (6%%), got %q", g)
+	}
+	if sl := m.statsLine(); !strings.Contains(sl, "900 in (45 cached) / 12 out") {
+		t.Fatalf("statsLine should show cumulative input + cached count, got %q", sl)
+	}
+	// contextStateMsg updates contextWindow on /model and resets gauge on /clear.
+	m.Update(contextStateMsg{contextWindow: 2000, contextTokens: 200})
+	if g := m.contextGauge(); !strings.Contains(g, "ctx 10%") {
+		t.Fatalf("after contextStateMsg expected ctx 10%%, got %q", g)
+	}
+	m.Update(contextStateMsg{contextWindow: -1, contextTokens: 0})
+	if g := m.contextGauge(); g != "" {
+		t.Fatalf("zero contextTokens should clear gauge, got %q", g)
+	}
 }
 
 func TestRenderLastMessageToggleSymmetry(t *testing.T) {

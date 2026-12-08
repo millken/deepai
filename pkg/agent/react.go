@@ -137,6 +137,7 @@ type Agent struct {
 	// never again after the first inconclusive attempt.
 	compactionStalled   bool
 	compactionStalledAt int
+	pressureNotified    bool
 
 	// turnInjection is the per-Run trailing message carrying the volatile
 	// content (date + memory injections) that used to be baked into the
@@ -1038,6 +1039,7 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 		if streamUsage != nil {
 			accumulateUsage(usage, streamUsage)
 			if streamUsage.InputTokens > 0 {
+				usage.ContextTokens = streamUsage.InputTokens
 				// The assistant message for this turn isn't appended yet, so
 				// len(runMessages) is exactly the CANONICAL message set the
 				// provider just counted. lastInputTokens, however, is the
@@ -1050,6 +1052,9 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 				// exact (Run-constant) content once.
 				a.setTokenAnchor(streamUsage.InputTokens, len(runMessages))
 			}
+		}
+		if streamUsage == nil || streamUsage.InputTokens <= 0 {
+			usage.ContextTokens = a.estimateContextTokens(promptView, reqSystemPrompt)
 		}
 
 		// Phase 0 primary metric: provider-reported tokens for this turn, joined

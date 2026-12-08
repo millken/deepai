@@ -352,3 +352,27 @@ func (s *SessionCarry) MissionCharter() string {
 	}
 	return s.missionCharter
 }
+
+// SummaryCoverage reports how many leading user turns the background session
+// summary has consolidated so far, and whether a summary job is currently running.
+func (s *SessionCarry) SummaryCoverage() (covered int, busy bool) {
+	if s == nil || s.summary == nil {
+		return 0, false
+	}
+	_, covered, busy = s.summary.snapshot()
+	return covered, busy
+}
+
+// ResetAfterCompact clears token-count anchors and in-memory window summary
+// state after an explicit /compact rewrite while keeping loaded skills,
+// todos, and read-tracking intact.
+func (s *SessionCarry) ResetAfterCompact() {
+	if s == nil {
+		return
+	}
+	s.lastInputTokens = 0
+	s.lastTokenCountMsgs = 0
+	s.compactionStalled = false
+	s.compactionStalledAt = 0
+	s.summary = nil
+}

@@ -205,9 +205,10 @@ func (p *GeminiProvider) consumeStream(
 		}
 		if u := resp.UsageMetadata; u != nil && (u.PromptTokenCount > 0 || u.CandidatesTokenCount > 0) {
 			lastUsage = &Usage{
-				InputTokens:  int(u.PromptTokenCount),
-				OutputTokens: int(u.CandidatesTokenCount) + int(u.ThoughtsTokenCount),
-				TotalTokens:  int(u.TotalTokenCount),
+				InputTokens:     int(u.PromptTokenCount),
+				OutputTokens:    int(u.CandidatesTokenCount) + int(u.ThoughtsTokenCount),
+				TotalTokens:     int(u.TotalTokenCount),
+				CacheReadTokens: int(u.CachedContentTokenCount),
 			}
 		}
 		if len(resp.Candidates) == 0 {
@@ -314,9 +315,10 @@ func (p *GeminiProvider) mapResponse(resp *genai.GenerateContentResponse, model 
 	var usage Usage
 	if u := resp.UsageMetadata; u != nil && (u.PromptTokenCount > 0 || u.CandidatesTokenCount > 0) {
 		usage = Usage{
-			InputTokens:  int(u.PromptTokenCount),
-			OutputTokens: int(u.CandidatesTokenCount) + int(u.ThoughtsTokenCount),
-			TotalTokens:  int(u.TotalTokenCount),
+			InputTokens:     int(u.PromptTokenCount),
+			OutputTokens:    int(u.CandidatesTokenCount) + int(u.ThoughtsTokenCount),
+			TotalTokens:     int(u.TotalTokenCount),
+			CacheReadTokens: int(u.CachedContentTokenCount),
 		}
 	}
 	// 优先使用服务端返回的模型名，如果为空则回退到请求时的模型名

@@ -123,9 +123,10 @@ type StreamChunk struct {
 
 // Usage tracks token counts when a provider returns them.
 type Usage struct {
-	InputTokens  int `json:"input_tokens,omitempty"`
-	OutputTokens int `json:"output_tokens,omitempty"`
-	TotalTokens  int `json:"total_tokens,omitempty"`
+	InputTokens     int `json:"input_tokens,omitempty"`
+	OutputTokens    int `json:"output_tokens,omitempty"`
+	TotalTokens     int `json:"total_tokens,omitempty"`
+	CacheReadTokens int `json:"cache_read_tokens,omitempty"`
 }
 
 func (r ChatRequest) Validate() error {
