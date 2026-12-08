@@ -433,3 +433,30 @@ func TestToolCall_ThoughtSignatureJSONRoundTrip(t *testing.T) {
 		t.Fatalf("thought signature did not survive JSON round-trip: %q", got)
 	}
 }
+
+func TestMessage_ThinkingBlocksJSONRoundTrip(t *testing.T) {
+	msg := Message{
+		ID:        "m2",
+		SessionID: "s1",
+		Role:      RoleAI,
+		ThinkingBlocks: []ThinkingBlock{
+			{Thinking: "step 1", Signature: "sig-1"},
+			{RedactedData: "enc-1"},
+		},
+		ToolCalls: []ToolCall{{ID: "c1", Name: "bash"}},
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded Message
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(decoded.ThinkingBlocks) != 2 ||
+		decoded.ThinkingBlocks[0].Thinking != "step 1" ||
+		decoded.ThinkingBlocks[0].Signature != "sig-1" ||
+		decoded.ThinkingBlocks[1].RedactedData != "enc-1" {
+		t.Fatalf("ThinkingBlocks did not survive JSON round-trip: %+v", decoded.ThinkingBlocks)
+	}
+}

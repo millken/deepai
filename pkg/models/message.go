@@ -170,16 +170,26 @@ type MessageImage struct {
 	Base64   string `json:"base64"`    // base64-encoded image data
 }
 
+// ThinkingBlock preserves an extended-thinking or redacted-thinking content
+// block across tool-use steps within the active user turn so reasoning models
+// do not lose prior deductions after each tool call.
+type ThinkingBlock struct {
+	Thinking     string `json:"thinking,omitempty"`
+	Signature    string `json:"signature,omitempty"`
+	RedactedData string `json:"redacted_data,omitempty"`
+}
+
 type Message struct {
-	ID         string            `json:"id"`
-	SessionID  string            `json:"session_id"`
-	Role       Role              `json:"role"`
-	Content    string            `json:"content,omitempty"`
-	Images     []MessageImage    `json:"images,omitempty"`
-	ToolCalls  []ToolCall        `json:"tool_calls,omitempty"`
-	ToolResult *ToolResult       `json:"tool_result,omitempty"`
-	Metadata   map[string]string `json:"metadata,omitempty"`
-	CreatedAt  time.Time         `json:"created_at,omitempty"`
+	ID             string            `json:"id"`
+	SessionID      string            `json:"session_id"`
+	Role           Role              `json:"role"`
+	Content        string            `json:"content,omitempty"`
+	ThinkingBlocks []ThinkingBlock   `json:"thinking_blocks,omitempty"`
+	Images         []MessageImage    `json:"images,omitempty"`
+	ToolCalls      []ToolCall        `json:"tool_calls,omitempty"`
+	ToolResult     *ToolResult       `json:"tool_result,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
+	CreatedAt      time.Time         `json:"created_at,omitempty"`
 }
 
 // Validate checks whether the message is structurally valid.

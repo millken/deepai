@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/millken/deepai/pkg/llm"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/tools"
 )
@@ -494,5 +495,150 @@ func TestCompactAssistantMessage_ThoughtSignaturePreserved(t *testing.T) {
 	}
 	if string(out.ToolCalls[0].ThoughtSignature) != "sig-must-survive" {
 		t.Fatalf("compaction dropped the thought signature: %+v", out.ToolCalls[0])
+	}
+}
+
+type thinkingEchoProbeProvider struct {
+	turn          int
+	seenTurn2Msgs []models.Message
+}
+
+func (p *thinkingEchoProbeProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+	return llm.ChatResponse{}, nil
+}
+
+func (p *thinkingEchoProbeProvider) Stream(_ context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	p.turn++
+	ch := make(chan llm.StreamChunk, 4)
+	if p.turn == 1 {
+		tc := models.ToolCall{ID: "c1", Name: "noop", Arguments: map[string]any{}}
+		msg := models.Message{
+			Role:           models.RoleAI,
+			ThinkingBlocks: []models.ThinkingBlock{{Thinking: "verified invariant A", Signature: "sig-A"}},
+			ToolCalls:      []models.ToolCall{tc},
+		}
+		ch <- llm.StreamChunk{ToolCalls: []models.ToolCall{tc}}
+		ch <- llm.StreamChunk{Message: &msg, ToolCalls: []models.ToolCall{tc}, Stop: "tool_use", Done: true}
+	} else {
+		p.seenTurn2Msgs = append([]models.Message(nil), req.Messages...)
+		msg := models.Message{Role: models.RoleAI, Content: "done"}
+		ch <- llm.StreamChunk{Delta: "done"}
+		ch <- llm.StreamChunk{Message: &msg, Stop: "end_turn", Done: true}
+	}
+	close(ch)
+	return ch, nil
+}
+
+func TestAgentRun_ThinkingBlocksPreservedAcrossToolTurnsAndStrippedOnCompaction(t *testing.T) {
+	reg := tools.NewRegistry()
+	if err := reg.Register(models.Tool{
+		Name:        "noop",
+		Description: "noop",
+		InputSchema: map[string]any{"type": "object"},
+		Handler: func(_ context.Context, call models.ToolCall) (models.ToolResult, error) {
+			return models.ToolResult{CallID: call.ID, ToolName: call.Name, Status: models.CallStatusCompleted, Content: "ok"}, nil
+		},
+	}); err != nil {
+		t.Fatalf("register tool: %v", err)
+	}
+
+	prov := &thinkingEchoProbeProvider{}
+	ag := New(AgentConfig{LLMProvider: prov, Tools: reg, Model: "glm-5.4"})
+	if _, err := ag.Run(context.Background(), "s1", []models.Message{{ID: "u1", SessionID: "s1", Role: models.RoleHuman, Content: "review"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	var foundThinking bool
+	for _, m := range prov.seenTurn2Msgs {
+		if m.Role == models.RoleAI && len(m.ThinkingBlocks) == 1 &&
+			m.ThinkingBlocks[0].Thinking == "verified invariant A" &&
+			m.ThinkingBlocks[0].Signature == "sig-A" {
+			foundThinking = true
+		}
+	}
+	if !foundThinking {
+		t.Fatalf("Turn 2 request did not carry Turn 1 ThinkingBlocks: %+v", prov.seenTurn2Msgs)
+	}
+
+	// Compaction must strip ThinkingBlocks on compacted middle messages while keeping tail intact.
+	history := []models.Message{
+		{ID: "u0", SessionID: "s1", Role: models.RoleHuman, Content: "start"},
+		{ID: "u1", SessionID: "s1", Role: models.RoleHuman, Content: "step"},
+		{
+			ID: "a1", SessionID: "s1", Role: models.RoleAI,
+			ThinkingBlocks: []models.ThinkingBlock{{Thinking: strings.Repeat("reasoning step ", 50), Signature: "sig-old"}},
+			ToolCalls:      []models.ToolCall{{ID: "c1", Name: "noop", Status: models.CallStatusCompleted}},
+		},
+		{ID: "t1", SessionID: "s1", Role: models.RoleTool, Content: "ok", ToolResult: &models.ToolResult{CallID: "c1", ToolName: "noop", Status: models.CallStatusCompleted}},
+		{
+			ID: "a2", SessionID: "s1", Role: models.RoleAI,
+			ThinkingBlocks: []models.ThinkingBlock{{Thinking: "active tail reasoning", Signature: "sig-tail"}},
+			ToolCalls:      []models.ToolCall{{ID: "c2", Name: "noop", Status: models.CallStatusCompleted}},
+		},
+		{ID: "t2", SessionID: "s1", Role: models.RoleTool, Content: "ok", ToolResult: &models.ToolResult{CallID: "c2", ToolName: "noop", Status: models.CallStatusCompleted}},
+	}
+	beforeEst := estimateTokens(history, "sys", 0)
+	compacted, didCompact := compactMessages(history, 2)
+	if !didCompact {
+		t.Fatal("expected didCompact=true when middle ThinkingBlocks are stripped")
+	}
+	afterEst := estimateTokens(compacted, "sys", 0)
+	if afterEst >= beforeEst {
+		t.Fatalf("estimateTokens did not shrink after stripping ThinkingBlocks: before=%d, after=%d", beforeEst, afterEst)
+	}
+	if len(compacted[2].ThinkingBlocks) != 0 {
+		t.Errorf("compacted middle message retained ThinkingBlocks: %+v", compacted[2].ThinkingBlocks)
+	}
+	if len(compacted[4].ThinkingBlocks) != 1 || compacted[4].ThinkingBlocks[0].Signature != "sig-tail" {
+		t.Errorf("active tail message lost ThinkingBlocks: %+v", compacted[4].ThinkingBlocks)
+	}
+}
+
+func TestEstimateTokens_IgnoresPriorTurnThinkingBlocksInWindowMode(t *testing.T) {
+	priorToolBody := strings.Repeat("important tool context ", 120)
+	baseMsgs := []models.Message{
+		{ID: "u1", Role: models.RoleHuman, Content: "turn 1"},
+		{ID: "a1", Role: models.RoleAI, ToolCalls: []models.ToolCall{{ID: "c1", Name: "read_file"}}},
+		{ID: "t1", Role: models.RoleTool, Content: priorToolBody, ToolResult: &models.ToolResult{CallID: "c1", ToolName: "read_file"}},
+		{ID: "a2", Role: models.RoleAI, Content: "turn 1 done"},
+		{ID: "u2", Role: models.RoleHuman, Content: "turn 2"},
+		{ID: "a3", Role: models.RoleAI, ToolCalls: []models.ToolCall{{ID: "c2", Name: "grep"}}},
+		{ID: "t2", Role: models.RoleTool, Content: "match", ToolResult: &models.ToolResult{CallID: "c2", ToolName: "grep"}},
+		{ID: "h_inj", Role: models.RoleHuman, Content: "breaker", Metadata: map[string]string{"agent_injected": "true"}},
+	}
+	inj := models.Message{Role: models.RoleHuman, Content: "Today is 2026-12-07."}
+
+	withPriorThinking := append([]models.Message(nil), baseMsgs...)
+	withPriorThinking[1].ThinkingBlocks = []models.ThinkingBlock{{Thinking: strings.Repeat("phantom historical thought ", 1000), Signature: "sig-old-1"}}
+	withPriorThinking[3].ThinkingBlocks = []models.ThinkingBlock{{Thinking: strings.Repeat("phantom historical thought ", 1000), Signature: "sig-old-2"}}
+
+	estBase := estimateTokens(appendTurnInjection(baseMsgs, inj), "sys", 0)
+	estWithPrior := estimateTokens(appendTurnInjection(withPriorThinking, inj), "sys", 0)
+	if estWithPrior != estBase {
+		t.Fatalf("historical ThinkingBlocks inflated estimateTokens: got %d, want %d", estWithPrior, estBase)
+	}
+
+	// Active-turn ThinkingBlocks MUST still be counted even after agent_injected + trailing turnInjection,
+	// and also in estimateContextTokens anchor-delta slices starting with RoleAI.
+	withActiveThinking := append([]models.Message(nil), withPriorThinking...)
+	withActiveThinking[5].ThinkingBlocks = []models.ThinkingBlock{{Thinking: strings.Repeat("active turn thought ", 400), Signature: "sig-active"}}
+	estWithActive := estimateTokens(appendTurnInjection(withActiveThinking, inj), "sys", 0)
+	if estWithActive <= estBase {
+		t.Fatalf("active-turn ThinkingBlocks were ignored behind trailing turnInjection: got %d <= base %d", estWithActive, estBase)
+	}
+
+	// Window pressure guard must not clip historical tool bodies solely due to prior-turn ThinkingBlocks.
+	ag := New(AgentConfig{ContextWindow: estBase + 1500, KeepFullTurns: 10})
+	ag.turnInjection = inj
+	sent := ag.sentTranscript(withPriorThinking, "sys")
+	if sent[2].Content != priorToolBody {
+		t.Fatalf("guardWindowPressure prematurely clipped historical tool body due to phantom ThinkingBlocks: got len %d, want %d", len(sent[2].Content), len(priorToolBody))
+	}
+
+	// Anchor-delta slice starting with RoleAI mid-turn must also count new active ThinkingBlocks.
+	ag.setTokenAnchor(estBase, 5)
+	anchoredEst := ag.estimateContextTokens(appendTurnInjection(withActiveThinking, inj), "sys")
+	if anchoredEst <= estBase {
+		t.Fatalf("estimateContextTokens anchor-delta ignored active ThinkingBlocks on RoleAI-led slice: got %d <= %d", anchoredEst, estBase)
 	}
 }

@@ -293,3 +293,237 @@ func TestBuildParams_TemperatureSuppressedForNoSamplingModels(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildParams_ThinkingBudgetsAndMaxTokensClamping(t *testing.T) {
+	p := &AnthropicProvider{}
+
+	// Unpinned MaxTokens (nil): each enabled tier gets its full budget plus
+	// defaultAnthropicMaxTokens (8192) headroom so budget_tokens < max_tokens.
+	unpinned := []struct {
+		effort     string
+		wantBudget int64
+		wantMax    int64
+		wantOff    bool
+		wantOmit   bool
+	}{
+		{effort: "", wantMax: 8192, wantOmit: true},
+		{effort: "default", wantMax: 8192, wantOmit: true},
+		{effort: "auto", wantMax: 8192, wantOmit: true},
+		{effort: "disabled", wantMax: 8192, wantOff: true},
+		{effort: "off", wantMax: 8192, wantOff: true},
+		{effort: "minimal", wantBudget: 1024, wantMax: 1024 + 8192},
+		{effort: "low", wantBudget: 2048, wantMax: 2048 + 8192},
+		{effort: "medium", wantBudget: 8192, wantMax: 8192 + 8192},
+		{effort: "high", wantBudget: 24576, wantMax: 24576 + 8192},
+	}
+	for _, tt := range unpinned {
+		params := p.buildParams(ChatRequest{Model: "glm-5.4", ReasoningEffort: tt.effort})
+		if params.MaxTokens != tt.wantMax {
+			t.Errorf("unpinned effort=%q: MaxTokens=%d, want %d", tt.effort, params.MaxTokens, tt.wantMax)
+		}
+		switch {
+		case tt.wantOmit:
+			if params.Thinking.OfEnabled != nil || params.Thinking.OfDisabled != nil || params.Thinking.OfAdaptive != nil {
+				t.Errorf("unpinned effort=%q: expected Thinking omitted, got %+v", tt.effort, params.Thinking)
+			}
+		case tt.wantOff:
+			if params.Thinking.OfDisabled == nil {
+				t.Errorf("unpinned effort=%q: expected OfDisabled, got %+v", tt.effort, params.Thinking)
+			}
+		default:
+			if params.Thinking.OfEnabled == nil || params.Thinking.OfEnabled.BudgetTokens != tt.wantBudget {
+				t.Errorf("unpinned effort=%q: budget=%+v, want %d", tt.effort, params.Thinking.OfEnabled, tt.wantBudget)
+			}
+			if params.Thinking.OfEnabled != nil && params.Thinking.OfEnabled.BudgetTokens >= params.MaxTokens {
+				t.Errorf("unpinned effort=%q: budget %d must be < MaxTokens %d", tt.effort, params.Thinking.OfEnabled.BudgetTokens, params.MaxTokens)
+			}
+		}
+	}
+
+	adaptiveParams := p.buildParams(ChatRequest{Model: "claude-opus-4-7", ReasoningEffort: "adaptive"})
+	if adaptiveParams.Thinking.OfAdaptive == nil {
+		t.Errorf("effort=adaptive: expected OfAdaptive, got %+v", adaptiveParams.Thinking)
+	}
+
+	// Pinned MaxTokens: honored as ceiling, clamping budget to maxTokens/2 so
+	// visible output/tool-call JSON keeps >=50% headroom; drops Thinking if <1024.
+	pinned := []struct {
+		effort     string
+		maxTok     int
+		wantBudget int64
+		wantOmit   bool
+	}{
+		{effort: "low", maxTok: 16384, wantBudget: 2048},
+		{effort: "medium", maxTok: 16384, wantBudget: 8192},
+		{effort: "high", maxTok: 16384, wantBudget: 8192},
+		{effort: "high", maxTok: 65536, wantBudget: 24576},
+		{effort: "medium", maxTok: 4096, wantBudget: 2048},
+		{effort: "high", maxTok: 2048, wantBudget: 1024},
+		{effort: "high", maxTok: 2047, wantOmit: true},
+		{effort: "low", maxTok: 512, wantOmit: true},
+	}
+	for _, tt := range pinned {
+		maxCopy := tt.maxTok
+		params := p.buildParams(ChatRequest{Model: "claude-sonnet-4-6", ReasoningEffort: tt.effort, MaxTokens: &maxCopy})
+		if params.MaxTokens != int64(tt.maxTok) {
+			t.Errorf("pinned effort=%q max=%d: MaxTokens=%d, want %d", tt.effort, tt.maxTok, params.MaxTokens, tt.maxTok)
+		}
+		if tt.wantOmit {
+			if params.Thinking.OfEnabled != nil {
+				t.Errorf("pinned effort=%q max=%d: expected Thinking omitted below 1024 floor, got %+v", tt.effort, tt.maxTok, params.Thinking.OfEnabled)
+			}
+			continue
+		}
+		if params.Thinking.OfEnabled == nil || params.Thinking.OfEnabled.BudgetTokens != tt.wantBudget {
+			t.Errorf("pinned effort=%q max=%d: budget=%+v, want %d", tt.effort, tt.maxTok, params.Thinking.OfEnabled, tt.wantBudget)
+		}
+	}
+}
+
+func TestBuildParams_TemperatureSuppressedWhenThinkingActive(t *testing.T) {
+	p := &AnthropicProvider{}
+	temp := 0.2
+
+	for _, effort := range []string{"low", "medium", "high", "adaptive"} {
+		params := p.buildParams(ChatRequest{Model: "claude-sonnet-4-6", ReasoningEffort: effort, Temperature: &temp})
+		if params.Temperature.Valid() {
+			t.Errorf("effort=%q: temperature must be suppressed when thinking is enabled", effort)
+		}
+	}
+	for _, effort := range []string{"", "disabled"} {
+		params := p.buildParams(ChatRequest{Model: "claude-sonnet-4-6", ReasoningEffort: effort, Temperature: &temp})
+		if !params.Temperature.Valid() {
+			t.Errorf("effort=%q: temperature should remain enabled when thinking is inactive", effort)
+		}
+	}
+}
+
+func TestMapMessagesToAnthropic_ThinkingPreservedInActiveTurnAndClearedAcrossTurns(t *testing.T) {
+	p := &AnthropicProvider{}
+	msgs := []models.Message{
+		{Role: models.RoleHuman, Content: "turn 1 prompt"},
+		{
+			Role:    models.RoleAI,
+			Content: "turn 1 answer",
+			ThinkingBlocks: []models.ThinkingBlock{
+				{Thinking: "old turn 1 reasoning", Signature: "sig-old"},
+			},
+		},
+		{Role: models.RoleHuman, Content: "turn 2 review #492"},
+		{
+			Role:    models.RoleAI,
+			Content: "",
+			ThinkingBlocks: []models.ThinkingBlock{
+				{Thinking: "step 1 audit", Signature: "sig-1"},
+				{RedactedData: "redacted-payload"},
+			},
+			ToolCalls: []models.ToolCall{{ID: "c1", Name: "read_file", Arguments: map[string]any{"path": "a.zig"}}},
+		},
+		{
+			Role:       models.RoleTool,
+			Content:    "file body",
+			ToolResult: &models.ToolResult{CallID: "c1", ToolName: "read_file"},
+		},
+		// Mid-loop breaker hint + trailing turnInjection (unflagged RoleHuman) must NOT reset activeTurnStart.
+		{Role: models.RoleHuman, Content: "breaker hint", Metadata: map[string]string{"agent_injected": "true"}},
+		{Role: models.RoleHuman, Content: "Today is 2026-12-07."},
+	}
+
+	params := p.buildParams(ChatRequest{Model: "claude-sonnet-4-6", ReasoningEffort: "medium", Messages: msgs})
+	if len(params.Messages) != 5 {
+		t.Fatalf("expected 5 mapped messages, got %d", len(params.Messages))
+	}
+
+	// Historical Turn 1 assistant message (index 1) must have ThinkingBlocks stripped.
+	turn1AI := params.Messages[1].Content
+	if len(turn1AI) != 1 || turn1AI[0].OfText == nil || turn1AI[0].OfText.Text != "turn 1 answer" {
+		t.Fatalf("turn 1 assistant should contain only text block, got %+v", turn1AI)
+	}
+
+	// Active Turn 2 assistant tool-call message (index 3) must place thinking blocks first, then tool_use, with no placeholder text.
+	turn2AI := params.Messages[3].Content
+	if len(turn2AI) != 3 {
+		t.Fatalf("turn 2 assistant: want 3 blocks [thinking, redacted_thinking, tool_use], got %d: %+v", len(turn2AI), turn2AI)
+	}
+	if turn2AI[0].OfThinking == nil || turn2AI[0].OfThinking.Thinking != "step 1 audit" || turn2AI[0].OfThinking.Signature != "sig-1" {
+		t.Errorf("block[0]: want thinking block with sig-1, got %+v", turn2AI[0])
+	}
+	if turn2AI[1].OfRedactedThinking == nil || turn2AI[1].OfRedactedThinking.Data != "redacted-payload" {
+		t.Errorf("block[1]: want redacted_thinking block, got %+v", turn2AI[1])
+	}
+	if turn2AI[2].OfToolUse == nil || turn2AI[2].OfToolUse.ID != "c1" {
+		t.Errorf("block[2]: want tool_use c1, got %+v", turn2AI[2])
+	}
+
+	// When ReasoningEffort is "disabled", all thinking blocks must be omitted even in the active turn.
+	disabledParams := p.buildParams(ChatRequest{Model: "claude-sonnet-4-6", ReasoningEffort: "disabled", Messages: msgs})
+	for mi, m := range disabledParams.Messages {
+		for bi, b := range m.Content {
+			if b.OfThinking != nil || b.OfRedactedThinking != nil {
+				t.Errorf("disabled thinking: msg[%d].block[%d] still carries thinking block", mi, bi)
+			}
+		}
+	}
+}
+
+func TestMapMessagesToAnthropic_UnsignedThinkingGuardByModelFamily(t *testing.T) {
+	p := &AnthropicProvider{}
+	msgs := []models.Message{
+		{Role: models.RoleHuman, Content: "check"},
+		{
+			Role:           models.RoleAI,
+			ThinkingBlocks: []models.ThinkingBlock{{Thinking: "unsigned glm thought"}},
+			ToolCalls:      []models.ToolCall{{ID: "c1", Name: "bash"}},
+		},
+		{Role: models.RoleTool, Content: "ok", ToolResult: &models.ToolResult{CallID: "c1", ToolName: "bash"}},
+	}
+
+	// Anthropic-compat models (e.g. glm-5.4) may omit signature_delta; keep thinking block.
+	glmParams := p.buildParams(ChatRequest{Model: "glm-5.4", Messages: msgs})
+	if len(glmParams.Messages[1].Content) != 2 || glmParams.Messages[1].Content[0].OfThinking == nil {
+		t.Fatalf("glm-5.4 should preserve unsigned thinking block, got %+v", glmParams.Messages[1].Content)
+	}
+
+	// Official Claude models reject empty signatures with HTTP 400; drop unsigned block cleanly.
+	claudeParams := p.buildParams(ChatRequest{Model: "claude-sonnet-4-6", Messages: msgs})
+	if len(claudeParams.Messages[1].Content) != 1 || claudeParams.Messages[1].Content[0].OfToolUse == nil {
+		t.Fatalf("claude-sonnet-4-6 must drop unsigned thinking block and keep tool_use, got %+v", claudeParams.Messages[1].Content)
+	}
+}
+
+func TestAnthropicMapResponse_CapturesThinkingAndRedactedBlocks(t *testing.T) {
+	p := &AnthropicProvider{provider: "anthropic"}
+	rawJSON := `{
+		"id": "msg_1",
+		"type": "message",
+		"role": "assistant",
+		"model": "claude-sonnet-4-6",
+		"stop_reason": "tool_use",
+		"usage": {"input_tokens": 20, "output_tokens": 45},
+		"content": [
+			{"type": "thinking", "thinking": "deduction A", "signature": "sig-a"},
+			{"type": "redacted_thinking", "data": "enc-blob"},
+			{"type": "tool_use", "id": "call_1", "name": "grep", "input": {"pattern": "foo"}}
+		]
+	}`
+	var apiMsg anthropic.Message
+	if err := apiMsg.UnmarshalJSON([]byte(rawJSON)); err != nil {
+		t.Fatalf("unmarshal anthropic.Message: %v", err)
+	}
+	resp := p.mapResponse(&apiMsg, "claude-sonnet-4-6")
+	if resp.Message.Content != "" {
+		t.Errorf("Content = %q, want empty", resp.Message.Content)
+	}
+	if len(resp.Message.ThinkingBlocks) != 2 {
+		t.Fatalf("ThinkingBlocks len = %d, want 2: %+v", len(resp.Message.ThinkingBlocks), resp.Message.ThinkingBlocks)
+	}
+	if resp.Message.ThinkingBlocks[0].Thinking != "deduction A" || resp.Message.ThinkingBlocks[0].Signature != "sig-a" {
+		t.Errorf("ThinkingBlocks[0] = %+v", resp.Message.ThinkingBlocks[0])
+	}
+	if resp.Message.ThinkingBlocks[1].RedactedData != "enc-blob" {
+		t.Errorf("ThinkingBlocks[1] = %+v", resp.Message.ThinkingBlocks[1])
+	}
+	if len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].Name != "grep" {
+		t.Errorf("ToolCalls = %+v", resp.Message.ToolCalls)
+	}
+}

@@ -1076,13 +1076,14 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 			}
 		}
 		assistantMessage := models.Message{
-			ID:        aiMessageID,
-			SessionID: sessionID,
-			Role:      models.RoleAI,
-			Content:   text,
-			ToolCalls: toolCalls,
-			Metadata:  assistantMetadata,
-			CreatedAt: time.Now().UTC(),
+			ID:             aiMessageID,
+			SessionID:      sessionID,
+			Role:           models.RoleAI,
+			Content:        text,
+			ThinkingBlocks: streamRes.thinkingBlocks,
+			ToolCalls:      toolCalls,
+			Metadata:       assistantMetadata,
+			CreatedAt:      time.Now().UTC(),
 		}
 		if assistantMessage.Content != "" || len(assistantMessage.ToolCalls) > 0 {
 			runMessages = append(runMessages, assistantMessage)

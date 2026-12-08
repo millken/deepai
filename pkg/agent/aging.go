@@ -257,7 +257,8 @@ func buildPromptView(messages []models.Message, cfg *AgingConfig, contextWindow 
 			if budget > 0 && len(msg.Content) > budget {
 				msg.Content = truncateRuneSafe(msg.Content, budget) + agedToolHint(toolName, age)
 			}
-		case models.RoleAI: // T4 (only Content; ToolCalls untouched)
+		case models.RoleAI: // T4 (only Content/ThinkingBlocks; ToolCalls untouched)
+			msg.ThinkingBlocks = nil
 			budget := cfg.conversationBudget(age)
 			if budget > 0 && len(msg.Content) > budget {
 				msg.Content = truncateRuneSafe(msg.Content, budget) + "\n[...earlier response truncated]"
