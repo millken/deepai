@@ -45,3 +45,41 @@ func entryBytes(e map[string]any) int {
 	}
 	return 0
 }
+
+// isMultiReadOnlyRunCode reports whether a run_code result executed at least
+// two nested parallel-safe (read-only) tool calls and zero non-parallel-safe
+// (write/bash) calls, qualifying it for the 128 KiB (maxToolContentBytes)
+// in-context quota before offloading.
+func isMultiReadOnlyRunCode(data map[string]any) bool {
+	if data == nil {
+		return false
+	}
+	reads := 0
+	check := func(e map[string]any) bool {
+		w, ok := e["write"].(bool)
+		if !ok || w {
+			return false
+		}
+		reads++
+		return true
+	}
+	switch journal := data["journal"].(type) {
+	case []map[string]any:
+		for _, e := range journal {
+			if !check(e) {
+				return false
+			}
+		}
+	case []any:
+		for _, raw := range journal {
+			e, ok := raw.(map[string]any)
+			if !ok {
+				return false
+			}
+			if !check(e) {
+				return false
+			}
+		}
+	}
+	return reads >= 2
+}

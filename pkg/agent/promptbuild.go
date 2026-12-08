@@ -241,9 +241,10 @@ const todoUsagePrompt = "Task planning: before starting a multi-step task (anyth
 
 const skillRoutingPrompt = "Skill routing: before reading, editing, reviewing, or generating files — or running workflows — check Available skills and call the `skill` tool first for EVERY matching skill that is not already loaded in this system prompt (emit parallel `skill` calls when multiple apply, e.g. a workflow skill plus a language or guidelines skill, passing any target in `arguments`). Even when a programming language or file format feels familiar, load its listed skill first so version-specific APIs and tool rules apply instead of improvising; skip reloading any skill already loaded in this system prompt, or when no listed skill applies."
 
-const runCodePrompt = "Programmatic tool batching (run_code): when exploring, reviewing, or editing across multiple files or symbols — " +
+const runCodePrompt = "Programmatic tool batching (run_code): for multi-hop workflows where a follow-up step depends on filtering an earlier step — " +
 	"such as grepping symbols then reading matching line ranges (`start_line`/`end_line`), tracing callers across packages, filtering noisy search results, or applying repetitive edits — " +
-	"prefer ONE `run_code` script (`Promise.all` over `tools.grep` / `tools.read_file` / `tools.code_map`) instead of chaining many sequential `grep` and `read_file` turns. " +
+	"prefer ONE `run_code` script (`Promise.all` over `tools.grep` / `tools.read_file` / `tools.code_map`) and filter or slice inside JS so the returned payload stays concise (≤ 64 KiB; pure multi-call read-only scripts stay in-context up to 128 KiB before offloading). " +
+	"When target file paths are already known and you need full-file reads, issue parallel `read_file` / `code_map` calls directly instead of concatenating whole files in `run_code` (each direct call gets its own independent 64 KiB budget). " +
 	"Call tools directly for single lookups or when each step depends on your own reasoning."
 
 // toolSearchPrompt is the on-demand counterpart to the core tool set (docs/
