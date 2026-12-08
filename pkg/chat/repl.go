@@ -1496,10 +1496,10 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		Content:   userInput,
 		Images:    images,
 	}
-	if !continuation {
-		if err := r.appendMessage(userMsg); err != nil {
-			slog.Warn("append user message", "err", err)
-		}
+	if continuation {
+		userMsg.Metadata = map[string]string{metaEphemeral: "true"}
+	} else if err := r.appendMessage(userMsg); err != nil {
+		slog.Warn("append user message", "err", err)
 	}
 	r.sess.Messages = append(r.sess.Messages, userMsg)
 
@@ -1822,7 +1822,7 @@ const lockLostRejectMsg = "  操作已取消：会话锁已丢失，继续写入
 // notification for this is the persistent lock-lost banner (onLockLost),
 // not a per-message rejection.
 func (r *ChatRepl) appendMessage(msg models.Message) error {
-	if r.lockState.isSuspended() {
+	if r.lockState.isSuspended() || msg.Metadata[metaEphemeral] == "true" {
 		return nil
 	}
 	return r.sessMgr.AppendMessage(r.sess.ID, msg)
@@ -2246,10 +2246,26 @@ func messagesPrefixChanged(prev, cur []models.Message) bool {
 	return false
 }
 
+const metaEphemeral = "ephemeral"
+
+func filterPersistableMessages(msgs []models.Message) []models.Message {
+	if !slices.ContainsFunc(msgs, func(m models.Message) bool { return m.Metadata[metaEphemeral] == "true" }) {
+		return msgs
+	}
+	out := make([]models.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Metadata[metaEphemeral] != "true" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (r *ChatRepl) replacePersistedMessages(sessionID string, msgs []models.Message) error {
 	if r.sessMgr == nil || r.lockState.isSuspended() {
 		return nil
 	}
+	msgs = filterPersistableMessages(msgs)
 	if rep, ok := r.sessMgr.(sessionMessageReplacer); ok {
 		return rep.ReplaceMessages(sessionID, msgs)
 	}
