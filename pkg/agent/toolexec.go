@@ -472,9 +472,18 @@ func (b *toolBatchState) handleResult(call models.ToolCall, result models.ToolRe
 		filePath := extractPathFromArgs(result.ToolName, call.Arguments)
 		durationMs := result.Duration.Milliseconds()
 
+		status := ""
+		if result.Status == models.CallStatusFailed {
+			status = string(models.CallStatusFailed)
+		}
 		metric := ToolResultMetric{
+			Timestamp:   time.Now().UTC().Format(time.RFC3339),
+			SessionID:   b.sessionID,
+			Model:       b.a.model,
+			AgentType:   string(b.a.agentType),
 			Turn:        b.turn,
 			ToolName:    result.ToolName,
+			Status:      status,
 			ResultBytes: len(result.Content),
 			ArgsHash:    argsHash,
 			Path:        filePath,

@@ -171,3 +171,52 @@ func TestFromEnv_Empty(t *testing.T) {
 		t.Errorf("expected LevelDebug, got %v", cfg.Level)
 	}
 }
+
+func TestSetup_CreatesParentDirAndRotatesOversizedErrorFile(t *testing.T) {
+	errorPath := filepath.Join(t.TempDir(), "nested", "logs", "error.log")
+	if err := os.MkdirAll(filepath.Dir(errorPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(errorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxErrorLogBytes + 1); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+
+	freshNested := filepath.Join(t.TempDir(), "auto-created", "error.log")
+	cleanup1, err := Setup(Config{Level: slog.LevelInfo, ErrorFile: freshNested})
+	if err != nil {
+		t.Fatalf("Setup auto-created dir failed: %v", err)
+	}
+	slog.Warn("fresh-warn")
+	cleanup1()
+	if _, err := os.Stat(freshNested); err != nil {
+		t.Fatalf("expected freshNested to exist: %v", err)
+	}
+
+	cleanup2, err := Setup(Config{Level: slog.LevelInfo, ErrorFile: errorPath})
+	if err != nil {
+		t.Fatalf("Setup rotation failed: %v", err)
+	}
+	slog.Error("post-rotate-err")
+	cleanup2()
+
+	rotInfo, err := os.Stat(errorPath + ".1")
+	if err != nil {
+		t.Fatalf("expected rotated error.log.1: %v", err)
+	}
+	if rotInfo.Size() != maxErrorLogBytes+1 {
+		t.Errorf("rotated size = %d, want %d", rotInfo.Size(), maxErrorLogBytes+1)
+	}
+	newData, err := os.ReadFile(errorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(newData), "post-rotate-err") {
+		t.Errorf("expected post-rotate-err in new error.log, got %q", string(newData))
+	}
+}

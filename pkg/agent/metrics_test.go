@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/millken/deepai/pkg/llm"
 	"github.com/millken/deepai/pkg/models"
@@ -162,6 +164,46 @@ func TestMetrics_EndToEnd(t *testing.T) {
 	}
 	if sink.tools[0].Turn != 0 {
 		t.Errorf("tool record turn = %d, want 0", sink.tools[0].Turn)
+	}
+	for i, tm := range sink.turns {
+		if tm.SessionID != "sess-metrics" || tm.Model != "m" {
+			t.Errorf("turn %d correlation fields wrong: %+v", i, tm)
+		}
+		if _, err := time.Parse(time.RFC3339, tm.Timestamp); err != nil {
+			t.Errorf("turn %d timestamp %q not RFC3339: %v", i, tm.Timestamp, err)
+		}
+	}
+	if sink.tools[0].SessionID != "sess-metrics" || sink.tools[0].Model != "m" || sink.tools[0].Status != "" {
+		t.Errorf("tool 0 correlation/status fields wrong: %+v", sink.tools[0])
+	}
+	if _, err := time.Parse(time.RFC3339, sink.tools[0].Timestamp); err != nil {
+		t.Errorf("tool 0 timestamp %q not RFC3339: %v", sink.tools[0].Timestamp, err)
+	}
+}
+
+func TestMetrics_RecordsFailedToolStatus(t *testing.T) {
+	reg := tools.NewRegistry()
+	if err := reg.Register(models.Tool{
+		Name: "echo",
+		Handler: func(ctx context.Context, c models.ToolCall) (models.ToolResult, error) {
+			return models.ToolResult{CallID: c.ID, ToolName: c.Name, Status: models.CallStatusFailed, Error: "boom"}, errors.New("boom")
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sink := &sliceMetricsSink{}
+	a := New(AgentConfig{
+		LLMProvider: &metricsProvider{},
+		Tools:       reg,
+		Model:       "glm-5.4",
+		Metrics:     sink,
+	})
+	if _, err := a.Run(context.Background(), "sess-fail", []models.Message{{Role: models.RoleHuman, Content: "try"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(sink.tools) != 1 || sink.tools[0].Status != "failed" {
+		t.Fatalf("expected failed status on tool metric, got %+v", sink.tools)
 	}
 }
 

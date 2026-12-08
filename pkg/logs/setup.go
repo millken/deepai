@@ -4,8 +4,11 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 )
+
+const maxErrorLogBytes = 10 << 20
 
 var (
 	setupMu sync.Mutex
@@ -33,6 +36,9 @@ func Setup(cfg Config) (func(), error) {
 	var routes []route
 
 	if cfg.DebugFile != "" {
+		if dir := filepath.Dir(cfg.DebugFile); dir != "" {
+			_ = os.MkdirAll(dir, 0o700)
+		}
 		f, err := os.OpenFile(cfg.DebugFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 		if err != nil {
 			return nil, err
@@ -44,6 +50,12 @@ func Setup(cfg Config) (func(), error) {
 	}
 
 	if cfg.ErrorFile != "" {
+		if dir := filepath.Dir(cfg.ErrorFile); dir != "" {
+			_ = os.MkdirAll(dir, 0o700)
+		}
+		if info, statErr := os.Stat(cfg.ErrorFile); statErr == nil && info.Size() > maxErrorLogBytes {
+			_ = os.Rename(cfg.ErrorFile, cfg.ErrorFile+".1")
+		}
 		f, err := os.OpenFile(cfg.ErrorFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 		if err != nil {
 			closeClosers()

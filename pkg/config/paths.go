@@ -58,6 +58,24 @@ func InputHistoryFile() string {
 	return filepath.Join(Home(), "input_history")
 }
 
+// LogsDir returns the path to ~/.deepai/logs.
+func LogsDir() string {
+	h := Home()
+	if h == "" {
+		return ""
+	}
+	return filepath.Join(h, "logs")
+}
+
+// DefaultErrorLogFile returns the default Warn/Error log path (~/.deepai/logs/error.log).
+func DefaultErrorLogFile() string {
+	d := LogsDir()
+	if d == "" {
+		return ""
+	}
+	return filepath.Join(d, "error.log")
+}
+
 // GlobalInstructions returns the path to the global AGENTS.md.
 func GlobalInstructions() string {
 	return filepath.Join(Home(), "AGENTS.md")

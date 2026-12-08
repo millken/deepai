@@ -996,6 +996,7 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 			errNormalizeCtx = reqCtx
 		}
 		llmTurns++
+		llmStart := time.Now()
 		stream, err := a.llm.Stream(reqCtx, req)
 		if err != nil {
 			cancel()
@@ -1007,11 +1008,15 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 				}
 			}
 			err = normalizeRunError(errNormalizeCtx, err, a.requestTimeout)
+			if !errors.Is(err, context.Canceled) {
+				a.logger.Warn("llm stream failed", "session_id", sessionID, "model", a.model, "turn", turn, "err", err)
+			}
 			emit(AgentEvent{Type: AgentEventError, Err: err.Error(), Error: newAgentError(err)})
 			return newRunResult(runMessages, ""), err
 		}
 
 		streamRes := a.consumeStream(stream, cancel, emit, aiMessageID)
+		llmDurationMs := time.Since(llmStart).Milliseconds()
 		text := streamRes.text
 		toolCalls := streamRes.toolCalls
 		streamUsage := streamRes.usage
@@ -1031,6 +1036,9 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 				}
 			}
 			err := normalizeRunError(errNormalizeCtx, streamRes.err, a.requestTimeout)
+			if !errors.Is(err, context.Canceled) {
+				a.logger.Warn("llm stream failed", "session_id", sessionID, "model", a.model, "turn", turn, "err", err)
+			}
 			emit(AgentEvent{Type: AgentEventError, Err: err.Error(), Error: newAgentError(err)})
 			return newRunResult(runMessages, ""), err
 		}
@@ -1059,10 +1067,19 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 		// with the pre-request byte breakdown. Emitted even when the provider
 		// omits usage (tokens = 0) so the byte buckets are still captured.
 		if a.metrics != nil {
-			m := TurnMetrics{Turn: turn, Context: pendingContext}
+			m := TurnMetrics{
+				Timestamp:  time.Now().UTC().Format(time.RFC3339),
+				SessionID:  sessionID,
+				Model:      a.model,
+				AgentType:  string(a.agentType),
+				Turn:       turn,
+				DurationMs: llmDurationMs,
+				Context:    pendingContext,
+			}
 			if streamUsage != nil {
 				m.InputTokens = streamUsage.InputTokens
 				m.OutputTokens = streamUsage.OutputTokens
+				m.CacheReadTokens = streamUsage.CacheReadTokens
 			}
 			// If provider doesn't return input_tokens, estimate from bytes
 			if m.InputTokens == 0 && pendingContext.TotalBytes > 0 {

@@ -47,17 +47,28 @@ func (c ContextBytes) ToolFraction() float64 {
 // TurnMetrics is the per-turn record: provider truth (primary) plus the byte
 // breakdown of the prompt that produced it (auxiliary).
 type TurnMetrics struct {
-	Turn         int          `json:"turn"`
-	InputTokens  int          `json:"input_tokens"`  // provider truth; 0 if unreported
-	OutputTokens int          `json:"output_tokens"` // provider truth; 0 if unreported
-	Context      ContextBytes `json:"context"`
+	Timestamp       string       `json:"ts,omitempty"`
+	SessionID       string       `json:"session_id,omitempty"`
+	Model           string       `json:"model,omitempty"`
+	AgentType       string       `json:"agent_type,omitempty"`
+	Turn            int          `json:"turn"`
+	InputTokens     int          `json:"input_tokens"`  // provider truth; 0 if unreported
+	OutputTokens    int          `json:"output_tokens"` // provider truth; 0 if unreported
+	CacheReadTokens int          `json:"cache_read_tokens,omitempty"`
+	DurationMs      int64        `json:"duration_ms,omitempty"`
+	Context         ContextBytes `json:"context"`
 }
 
 // ToolResultMetric records one tool result's raw size, to identify which tools
 // produce large outputs (guides T2 shaping priority).
 type ToolResultMetric struct {
+	Timestamp   string `json:"ts,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	Model       string `json:"model,omitempty"`
+	AgentType   string `json:"agent_type,omitempty"`
 	Turn        int    `json:"turn"`
 	ToolName    string `json:"tool_name"`
+	Status      string `json:"status,omitempty"`
 	ResultBytes int    `json:"result_bytes"`
 	// M1.2: Enhanced metrics for compression evaluation
 	ArgsHash   string `json:"args_hash,omitempty"`   // tool arguments hash for deduplication detection

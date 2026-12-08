@@ -42,6 +42,9 @@ func New() *cobra.Command {
 			cfg := logs.FromEnv()
 			cfg.Level = level
 			cfg.StderrLevel = stderrLevel
+			if cfg.ErrorFile == "" {
+				cfg.ErrorFile = DefaultErrorLogFile()
+			}
 			if verbose && cfg.DebugFile == "" {
 				cfg.DebugFile = os.TempDir() + "/deepai-debug.log"
 			}
