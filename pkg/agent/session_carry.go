@@ -67,8 +67,10 @@ type SessionCarry struct {
 
 	// lastInputTokens/lastTokenCountMsgs mirror Agent's own token-count
 	// anchor (see estimateContextTokens's doc comment) across Runs.
-	lastInputTokens    int
-	lastTokenCountMsgs int
+	lastInputTokens     int
+	lastTokenCountMsgs  int
+	lastHeuristicTokens int
+	canonicalAnchorMsgs int
 
 	// compactionStalled/compactionStalledAt mirror Agent's compaction-stall
 	// bookkeeping (see maybeCompact's doc comment) across Runs.
@@ -196,11 +198,18 @@ func NewSessionCarry() *SessionCarry {
 // lastInputTokens/lastTokenCountMsgs, so the Agent's copy and the carried
 // session's copy can never drift out of sync with each other.
 func (a *Agent) setTokenAnchor(inputTokens, msgs int) {
+	a.setMeasuredTokenAnchor(inputTokens, msgs, 0, msgs)
+}
+
+func (a *Agent) setMeasuredTokenAnchor(inputTokens, viewMsgs, heuristicTokens, canonicalMsgs int) {
 	a.lastInputTokens = inputTokens
-	a.lastTokenCountMsgs = msgs
+	a.lastTokenCountMsgs = viewMsgs
+	a.lastHeuristicTokens = heuristicTokens
 	if a.session != nil {
 		a.session.lastInputTokens = inputTokens
-		a.session.lastTokenCountMsgs = msgs
+		a.session.lastTokenCountMsgs = viewMsgs
+		a.session.lastHeuristicTokens = heuristicTokens
+		a.session.canonicalAnchorMsgs = canonicalMsgs
 	}
 }
 
@@ -372,6 +381,8 @@ func (s *SessionCarry) ResetAfterCompact() {
 	}
 	s.lastInputTokens = 0
 	s.lastTokenCountMsgs = 0
+	s.lastHeuristicTokens = 0
+	s.canonicalAnchorMsgs = 0
 	s.compactionStalled = false
 	s.compactionStalledAt = 0
 	s.summary = nil
