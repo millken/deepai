@@ -593,3 +593,52 @@ func TestAgentRun_ThinkingBlocksPreservedAcrossToolTurnsAndStrippedOnCompaction(
 		t.Errorf("active tail message lost ThinkingBlocks: %+v", compacted[4].ThinkingBlocks)
 	}
 }
+
+func TestEstimateTokens_IgnoresPriorTurnThinkingBlocksInWindowMode(t *testing.T) {
+	priorToolBody := strings.Repeat("important tool context ", 120)
+	baseMsgs := []models.Message{
+		{ID: "u1", Role: models.RoleHuman, Content: "turn 1"},
+		{ID: "a1", Role: models.RoleAI, ToolCalls: []models.ToolCall{{ID: "c1", Name: "read_file"}}},
+		{ID: "t1", Role: models.RoleTool, Content: priorToolBody, ToolResult: &models.ToolResult{CallID: "c1", ToolName: "read_file"}},
+		{ID: "a2", Role: models.RoleAI, Content: "turn 1 done"},
+		{ID: "u2", Role: models.RoleHuman, Content: "turn 2"},
+		{ID: "a3", Role: models.RoleAI, ToolCalls: []models.ToolCall{{ID: "c2", Name: "grep"}}},
+		{ID: "t2", Role: models.RoleTool, Content: "match", ToolResult: &models.ToolResult{CallID: "c2", ToolName: "grep"}},
+		{ID: "h_inj", Role: models.RoleHuman, Content: "breaker", Metadata: map[string]string{"agent_injected": "true"}},
+	}
+	inj := models.Message{Role: models.RoleHuman, Content: "Today is 2026-12-07."}
+
+	withPriorThinking := append([]models.Message(nil), baseMsgs...)
+	withPriorThinking[1].ThinkingBlocks = []models.ThinkingBlock{{Thinking: strings.Repeat("phantom historical thought ", 1000), Signature: "sig-old-1"}}
+	withPriorThinking[3].ThinkingBlocks = []models.ThinkingBlock{{Thinking: strings.Repeat("phantom historical thought ", 1000), Signature: "sig-old-2"}}
+
+	estBase := estimateTokens(appendTurnInjection(baseMsgs, inj), "sys", 0)
+	estWithPrior := estimateTokens(appendTurnInjection(withPriorThinking, inj), "sys", 0)
+	if estWithPrior != estBase {
+		t.Fatalf("historical ThinkingBlocks inflated estimateTokens: got %d, want %d", estWithPrior, estBase)
+	}
+
+	// Active-turn ThinkingBlocks MUST still be counted even after agent_injected + trailing turnInjection,
+	// and also in estimateContextTokens anchor-delta slices starting with RoleAI.
+	withActiveThinking := append([]models.Message(nil), withPriorThinking...)
+	withActiveThinking[5].ThinkingBlocks = []models.ThinkingBlock{{Thinking: strings.Repeat("active turn thought ", 400), Signature: "sig-active"}}
+	estWithActive := estimateTokens(appendTurnInjection(withActiveThinking, inj), "sys", 0)
+	if estWithActive <= estBase {
+		t.Fatalf("active-turn ThinkingBlocks were ignored behind trailing turnInjection: got %d <= base %d", estWithActive, estBase)
+	}
+
+	// Window pressure guard must not clip historical tool bodies solely due to prior-turn ThinkingBlocks.
+	ag := New(AgentConfig{ContextWindow: estBase + 1500, KeepFullTurns: 10})
+	ag.turnInjection = inj
+	sent := ag.sentTranscript(withPriorThinking, "sys")
+	if sent[2].Content != priorToolBody {
+		t.Fatalf("guardWindowPressure prematurely clipped historical tool body due to phantom ThinkingBlocks: got len %d, want %d", len(sent[2].Content), len(priorToolBody))
+	}
+
+	// Anchor-delta slice starting with RoleAI mid-turn must also count new active ThinkingBlocks.
+	ag.setTokenAnchor(estBase, 5)
+	anchoredEst := ag.estimateContextTokens(appendTurnInjection(withActiveThinking, inj), "sys")
+	if anchoredEst <= estBase {
+		t.Fatalf("estimateContextTokens anchor-delta ignored active ThinkingBlocks on RoleAI-led slice: got %d <= %d", anchoredEst, estBase)
+	}
+}

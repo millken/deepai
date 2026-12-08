@@ -441,13 +441,34 @@ func resolveCompactionKeepTail(v int) int {
 // Always computes from actual message bytes to catch context growth
 // that lastInputTokens (a lagging indicator) would miss.
 func estimateTokens(messages []models.Message, systemPrompt string, _ int) int {
+	// Only count ThinkingBlocks inside the active user turn to match Anthropic's
+	// mapper. Track inUserTurn rather than currentTurnStart so neither a trailing
+	// unflagged turnInjection nor a mid-turn RoleAI-first delta slice drops active blocks.
+	activeTurnStart := 0
+	inUserTurn := false
+	for i, m := range messages {
+		switch m.Role {
+		case models.RoleAI:
+			inUserTurn = false
+		case models.RoleTool:
+			inUserTurn = true
+		case models.RoleHuman:
+			if !inUserTurn && opensUserTurn(m) {
+				activeTurnStart = i
+			}
+			inUserTurn = true
+		}
+	}
+
 	totalBytes := len(systemPrompt)
-	for _, msg := range messages {
+	for i, msg := range messages {
 		// msg.Content already contains the tool result text (same bytes as
 		// ToolResult.Content), so only count it once via msg.Content.
 		size := len(msg.Content)
-		for _, tb := range msg.ThinkingBlocks {
-			size += len(tb.Thinking) + len(tb.Signature) + len(tb.RedactedData)
+		if i >= activeTurnStart {
+			for _, tb := range msg.ThinkingBlocks {
+				size += len(tb.Thinking) + len(tb.Signature) + len(tb.RedactedData)
+			}
 		}
 		for _, tc := range msg.ToolCalls {
 			argsJSON, _ := json.Marshal(tc.Arguments)
