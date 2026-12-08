@@ -1,5 +1,5 @@
 // Package runcode implements the run_code scripted tool orchestration tool
-// (docs/RUN_CODE_DESIGN.md): a QuickJS-ng/WASM sandbox whose only capability is
+// (docs/RUN_CODE_DESIGN.md): a pure-Go QuickJS sandbox whose only capability is
 // calling the caller's CURRENT tool registry via tools.<name>(args), with
 // batch scheduling that mirrors the top-level ReAct loop's concurrency rules.
 package runcode
@@ -93,9 +93,9 @@ type RunOutput struct {
 }
 
 // Engine executes one wrapped script per Run; instances are stateless. Run
-// never blocks past ctx's own deadline plus small ε: the VM is driven on an
-// inner goroutine and the caller is served by a watchdog when the VM cannot
-// be preempted (a pure-JS infinite loop — see engine_test.go S3).
+// never blocks past ctx's own deadline plus small ε: JS loops are preempted via
+// context deadline, and the outer select also guards against non-cooperative
+// host calls blocking past the script budget.
 type Engine interface {
 	Run(ctx context.Context, script string, host Host, lim Limits) RunOutput
 }

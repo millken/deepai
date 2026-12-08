@@ -9,7 +9,7 @@
 
 ## 0. 结论（一句话）
 
-注册一个 `run_code` 工具：脚本运行在 **QuickJS-ng（编译为 WASM，经 wazero 执行，零 CGO）** 里，全局对象 `tools` 是**调用方 agent 当前生效的工具集的镜像**——`await tools.grep({...})` 的参数就是 `grep` 自己的 schema，执行路径就是 `Registry.Execute`。脚本**没有任何额外能力**（无 fs / net / env / 子进程），能做的事与模型逐个调用工具完全相同，只是省掉了中间的模型往返和中间结果进上下文。
+注册一个 `run_code` 工具：脚本运行在 **纯 Go QuickJS 引擎（`github.com/go-quickjs/go-quickjs`，零 CGO、零 WASM）** 里，全局对象 `tools` 是**调用方 agent 当前生效的工具集的镜像**——`await tools.grep({...})` 的参数就是 `grep` 自己的 schema，执行路径就是 `Registry.Execute`。脚本**没有任何额外能力**（无 fs / net / env / 子进程），能做的事与模型逐个调用工具完全相同，只是省掉了中间的模型往返和中间结果进上下文。
 
 三条不变量：
 
@@ -141,6 +141,18 @@ S2 不通过时的降级：宿主函数改为同步，额外提供 `tools.all([[
 1. **抢占缺失**：qjs 的 C shim 把 interrupt handler 编译掉了（`qjswasm/helpers.c` 中被注释），`Option.MaxExecutionTime` 为 no-op；`CloseOnContextDone` 只在 wasm↔host 调用边界生效。纯 JS 死循环在单次 wasm 调用内**不可抢占**（实测 VM 卡死 >3s、goroutine 泄漏）。
 2. **处置**：`Run` 采用 watchdog——VM 驱动在内层 goroutine，外层 select 预算定时器，超时立即返回（实测预算 1s 后 ≈10ms 内返回，满足「100ms 内返回」）。代价：被弃的驱动 goroutine 仅在纯 JS 自旋场景泄漏（每次此类超时泄一个），且该 goroutine 不可抢占会阻塞宿主下一次 GC 的 stop-the-world。测试中以子进程隔离（`GOGC=off`）承纳（`engine_test.go` `runInWedgeChild`）。
 3. **use-after-free**：wasm 侧 `QJS_JSONStringify` 在 pack 指针后立即 `JS_FreeCString`，Go 侧任何跨内存 `Value.JSONStringify()` 读到的都是已释放内存（实测同一坏字节重试 8 次不变，非竞态）。处置：脚本返回值与宿主函数参数都在 **VM 内部** `JSON.stringify`，宿主经 `String()`（`QJS_ToCString` 不 free）读纯字符串。
+
+#### 引擎迁移复评（2026-12-08，Apple Silicon / Go 1.26.1 / `go-quickjs` v0.46.0）
+
+由 `github.com/fastschema/qjs v0.0.6`（WASM + `wazero v1.9.0`）迁移至纯 Go 实现 `github.com/go-quickjs/go-quickjs v0.46.0`（解释器模式，无 `-tags quickjs_jit`，仅启用 `stdlib.Console`），彻底消除上述 S3 死循环 goroutine 泄漏/GC STW 阻塞、`wazero` 版本锁死及 WASM `QJS_JSONStringify` use-after-free：
+
+| # | 结果 | 数值 |
+|---|---|---|
+| S1 | **通过** | 无预热开销，新建 runtime ×100：p50=335µs、p90=671µs、max=2.09ms（`-race` 下 p50=6.11ms，远低于 30ms） |
+| S2 | **通过** | `__rcHost` 仅登记请求即返回 id，微任务由 `EvalFileContext` / `RunJobsContext` 排空后批量并发执行（`TestSpikeS2_DrainThenBatch`） |
+| S3 | **原生通过（零泄漏）** | `EvalFileContext` / `RunJobsContext` 按回边与调用计数轮询 `ctx`，`while(true){}` 到期即在进程内抢占退出，零 goroutine 泄漏、不阻塞 GC STW（移除 `runInWedgeChild` / `GOGC=off` 子进程隔离）；保留外层 `select` 兜底不响应 `ctx` 的慢宿主工具调用 |
+| S4 | **通过** | `WithMemoryLimit(256 MiB)` 下 `512 MiB ArrayBuffer` 返回不可被脚本吞掉的 `quickjs.ErrMemoryLimit`，`1 GiB` 字符串抛 `RangeError: Invalid string length`，均分类为 `outcome=memory` |
+| S5 | **接受** | 移除 `fastschema/qjs` + `wazero`，引入 `go-quickjs`（含完整 ES2025 + `Intl`/`Temporal` 数据表），strip 后二进制 `93,701,522 B → 116,875,746 B`（`CGO_ENABLED=0` 全平台交叉编译通过） |
 
 ---
 
@@ -504,3 +516,4 @@ writes: edit_file pkg/tools/builtin/grep.go [completed]; bash "go test ./pkg/too
 - v4（2026-11-16）：Phase 0 spike 实测写回（§3.3：S1/S2/S4 通过、S3 按 watchdog 模式通过并记录 goroutine 泄漏与 GC 阻塞偏差、S5 +5.5 MiB；另记 qjs 库 use-after-free 与抢占缺失两个发现）；Phase 1 MVP 落地：`pkg/runcode`（engine/qjs/schedule/journal/convert/output/tool）、`pkg/tools/dispatch.go`、`runOneTool` 调用时注入、`recordEditedFile` 的 `edited_paths` 转发（位于 completed 检查之前）、`DEEPAI_RUN_CODE`/config `run_code:` 开关（仅 CLI 注册）、TUI 脚本预览与 `writes:` 行。
 - v5（2026-11-16）：Phase 2 落地：`pkg/tools/nested_event.go`（NestedToolEvent/NestedEventSink ctx 注入，与 WithDispatch 同模式）；journal 于 begin/finish/中断三点发射事件（中断由 Run 快照侧发射）；`ToolCallEvent.ParentID` + agent 适配器（runOneTool 内仅对 run_code 挂 sink，两条调度路径天然共用；interrupted → failed end + 说明）；TUI ParentID 分流缩进渲染、隔离 activeTools；§7.3 指标四字段入 ToolResultMetric；session `tool_result` 落库脚本原文（roundtrip 钉住）。
 - v6（2026-11-16）：Phase 3 harness 落地：`agent_eval_runcode.go`（arm 门控/选择器/指纹工具名分量/compare 三判据）；`runRecord.InputTokens`、`roleSummary` 四新字段与聚合；`dispatchEvalTask` 穿 task 级工具选择器；corpus +3 coder case（filter-then-edit / recover-midway / cite-file-line，覆盖设计要求的检索过滤、失败恢复、file:line 引用三类）。默认开启判据的最终判定待 A/B 基线数据。同轮评审修复：完成率分母含 agent 失败（attempted）、输入均值剔除零 usage 样本、臂标记显式化（三判据不再依赖指纹差分）、cite-file-line fixture 语义对齐、armToolSelectors fail-loud；跨轮 journal 恢复定为跟进项（两段式 harness）。
+- v7（2026-12-08）：引擎由 `fastschema/qjs`（WASM + `wazero`）迁移至纯 Go `github.com/go-quickjs/go-quickjs v0.46.0`；复跑并记录 §3.3 S1–S5（进程内原生 `ctx` 抢占零 goroutine 泄漏，`WithMemoryLimit` 硬上限，移除 `wazero` 依赖与 `runInWedgeChild` 子进程隔离）。

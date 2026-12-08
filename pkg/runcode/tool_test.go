@@ -152,17 +152,6 @@ func TestExcludedToolsReject(t *testing.T) {
 
 // Criterion 20: three parallel-safe calls in one Promise.all batch overlap.
 func TestEngineParallelBatchOverlaps(t *testing.T) {
-	// Warm the shared wazero compilation cache first: the first in-process
-	// qjs.New pays a one-time ~300ms compile that has nothing to do with
-	// batch concurrency — without this warmup the elapsed assertion below
-	// depends on test ordering (a full-suite run passes only because earlier
-	// tests already warmed the cache).
-	warm := newEchoHost()
-	warm.declare("a", true, true)
-	if w := runScript(t, warm, Limits{}, `return 1;`); w.Outcome != OutcomeOK {
-		t.Fatalf("warmup run: %s %s", w.Outcome, w.Err)
-	}
-
 	h := newEchoHost()
 	for _, n := range []string{"a", "b", "c"} {
 		h.declare(n, true, true)
@@ -448,9 +437,6 @@ func TestRunCodeHandlerEditedPaths(t *testing.T) {
 // budget — Run returns within ~1s, Status failed, outcome timeout, err==nil,
 // Error==Content, and the text ends with a writes: line.
 func TestRunCodeHandlerInfiniteLoop(t *testing.T) {
-	// The wedged VM goroutine is non-preemptible and would block the next
-	// GC's stop-the-world in THIS process (see runInWedgeChild) — isolate.
-	runInWedgeChild(t)
 	reg := tools.NewRegistry()
 	ctx := tools.WithDispatch(context.Background(), &tools.Dispatch{Registry: reg})
 	start := time.Now()

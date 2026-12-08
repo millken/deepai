@@ -3,6 +3,7 @@ package runcode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -10,32 +11,29 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fastschema/qjs"
+	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/stdlib"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/tools"
 )
 
-// jsMemoryLimit is the WASM linear-memory cap (§6.1): 256 MiB.
+// jsMemoryLimit is the per-runtime JS heap cap (§6.1): 256 MiB.
 const jsMemoryLimit = 256 << 20
 
 // maxReturnBytes is the 1 MiB hard cap on the script's return value (§6.1).
 const maxReturnBytes = 1 << 20
 
 // defaultMaxLogBytes is the 1 MiB default cap on captured console.log output
-// (§6.1). Aligned with maxReturnBytes so logs up to the agent's 24 KiB offload
+// (§6.1). Aligned with maxReturnBytes so logs up to the agent's offload
 // threshold stay intact in-context and larger logs offload cleanly to disk for
-// recall_output instead of being irrecoverably truncated at 8 KiB.
+// recall_output.
 const defaultMaxLogBytes = 1 << 20
 
-// enginePrelude sets up the request/settle machinery WITHOUT any user code:
-// evaluating it is bounded machine setup, so the script budget clock can start
-// only after it completes — otherwise first-run wazero compilation (~360ms)
-// would eat into a short script's budget and a pending write would never even
-// begin (review #2).
 const enginePrelude = `
 globalThis.__rcWaiters = {};
-globalThis.__rcSettle = (id, value, ok) => {
+globalThis.__rcSettle = (id, valueJSON, ok) => {
   const w = __rcWaiters[id]; if (!w) return; delete __rcWaiters[id];
+  const value = valueJSON ? JSON.parse(valueJSON) : null;
   if (ok) { w.resolve(value); return; }
   const e = new Error(value && value.message || String(value));
   if (value) { e.tool = value.tool; e.text = value.text; e.data = value.data; }
@@ -49,24 +47,20 @@ globalThis.__rcDone = null;
 0
 `
 
-// engineInvoke wraps the user script (§4.2) so top-level await/return work.
-// The user code runs inside this eval; a pure-JS infinite loop here hangs the
-// eval, which the driver-side deadline + Run-side watchdog timer cover.
-// __rcDone is JSON.stringify'd INSIDE the VM: reading a plain string crosses
-// the wasm boundary via a buffer the shim does NOT free, unlike
-// Value.JSONStringify (whose backing buffer QJS_JSONStringify frees before
-// returning — a structural use-after-free; verified: the same corrupt byte on
-// every retry, review #1).
 const engineInvoke = `
 globalThis.__rcRun = async (fn) => {
   try {
     globalThis.__rcDone = JSON.stringify({ ok: true, value: await fn() });
   } catch (e) {
-    // QuickJS-ng's e.stack carries frames only — fold the message in or
-    // memory-cap errors ("RangeError: invalid string length") lose the text
-    // the host classifies OutcomeMemory on.
     try {
-      const msg = e && e.name ? e.name + ": " + (e.message || "") + "\n" + (e.stack || "") : String(e);
+      let msg;
+      if (e && e.name) {
+        const head = e.name + ": " + (e.message || "");
+        const stack = typeof e.stack === "string" ? e.stack : "";
+        msg = stack.startsWith(head) ? stack : (stack ? head + "\n" + stack : head);
+      } else {
+        msg = String(e);
+      }
       globalThis.__rcDone = JSON.stringify({ ok: false, error: msg });
     } catch (_) {
       globalThis.__rcDone = '{"ok":false,"error":"unserializable script error"}';
@@ -81,8 +75,6 @@ __RC_SCRIPT__
 
 const scriptMark = "__RC_SCRIPT__"
 
-// scriptLineOffset: lines preceding the user's first line inside engineInvoke,
-// so VM stack lines can be reported as user-script lines (§4.2).
 var scriptLineOffset = strings.Count(strings.SplitN(engineInvoke, scriptMark, 2)[0], "\n")
 
 var vmLineRe = regexp.MustCompile(`run_code\.js:(\d+)`)
@@ -97,16 +89,11 @@ func adjustStackLines(msg string) string {
 	})
 }
 
-// qjsEngine is the single engine (§3.2): QuickJS-ng compiled to WASM once per
-// process, a fresh runtime/context per Run.
 type qjsEngine struct{}
 
 // NewEngine returns the run_code script engine.
 func NewEngine() Engine { return qjsEngine{} }
 
-// cappedWriter collects console output up to limit bytes (default
-// defaultMaxLogBytes, configurable via Limits.MaxLogBytes) so a runaway loop
-// cannot exhaust host memory while normal logs still reach the offload path.
 type cappedWriter struct {
 	mu    sync.Mutex
 	buf   strings.Builder
@@ -143,7 +130,7 @@ type vmRequest struct {
 	name     string
 	argsJSON string
 	parallel bool
-	started  bool // journaled + executing (vs poison: never runs)
+	started  bool
 	poison   string
 }
 
@@ -153,22 +140,15 @@ type vmResult struct {
 	errText string
 }
 
-// Run drives the VM on an inner goroutine and serves the caller via a
-// watchdog: a pure-JS infinite loop cannot be preempted inside one wasm call
-// (spike S3 finding — the qjs shim's interrupt handler is compiled out), so
-// on budget expiry Run returns immediately and abandons the driver.
-//
-// Two-phase bootstrap: the prelude (no user code) runs under the parent ctx
-// only; the budget timer is armed once the prelude is done, so engine setup
-// never eats the script's budget. On an abort, journal entries already begun
-// snapshot as interrupted — a write that started is always visible (§6.2).
+// Run drives the VM on an inner goroutine under a shared deadline context: pure
+// JS execution preempts cleanly on callCtx expiry without leaking goroutines,
+// while the outer select still returns on time if a nested host tool call
+// blocks ignoring ctx cancellation.
 func (e qjsEngine) Run(ctx context.Context, script string, host Host, lim Limits) RunOutput {
 	start := time.Now()
 	if lim.Timeout <= 0 {
 		lim.Timeout = 120 * time.Second
 	}
-	// Nested events (§7.2 Phase 2) flow through the ctx-injected sink — the
-	// same injection pattern as WithDispatch; the Engine interface stays put.
 	jrn := newJournal(tools.NestedEventSinkFromContext(ctx))
 	maxLogBytes := lim.MaxLogBytes
 	if maxLogBytes <= 0 {
@@ -177,20 +157,30 @@ func (e qjsEngine) Run(ctx context.Context, script string, host Host, lim Limits
 	logs := &cappedWriter{limit: maxLogBytes}
 	resCh := make(chan vmResult, 1)
 	preludeDone := make(chan error, 1)
+	budgetCh := make(chan context.Context, 1)
 
-	go driveVM(ctx, script, host, lim, jrn, logs, resCh, preludeDone)
+	go driveVM(ctx, script, host, lim, jrn, logs, resCh, preludeDone, budgetCh)
 
 	select {
 	case err := <-preludeDone:
 		if err != nil {
-			return e.build(RunOutput{Outcome: errOutcome(err), Err: adjustStackLines(err.Error()), Logs: logs.String(), Calls: jrn.snapshot(false)}, start, ctx)
+			out := classifyVMError(ctx, err)
+			return e.build(RunOutput{
+				Outcome: out.outcome,
+				Err:     adjustStackLines(out.errText),
+				Logs:    logs.String(),
+				Calls:   jrn.snapshot(false),
+			}, start)
 		}
 	case <-ctx.Done():
+		close(budgetCh)
 		return e.aborted(ctx, jrn, logs, start)
 	}
 
-	timer := time.NewTimer(lim.Timeout)
-	defer timer.Stop()
+	callCtx, cancel := context.WithTimeout(ctx, lim.Timeout)
+	defer cancel()
+	budgetCh <- callCtx
+
 	select {
 	case out := <-resCh:
 		res := RunOutput{
@@ -201,19 +191,14 @@ func (e qjsEngine) Run(ctx context.Context, script string, host Host, lim Limits
 			Calls:   jrn.snapshot(false),
 			Elapsed: time.Since(start),
 		}
-		// Parent cancellation outranks a cooperative timeout report (§6.2).
 		if ctx.Err() != nil && res.Outcome == OutcomeTimeout {
 			res.Outcome = OutcomeCancelled
 		}
-		// A memory-cap throw surfaces as a caught script error (bootstrap's
-		// catch) — reclassify so S4's outcome reads memory, not error.
 		if res.Outcome == OutcomeError && isMemoryError(res.Err) {
 			res.Outcome = OutcomeMemory
 		}
 		return res
-	case <-ctx.Done():
-		return e.aborted(ctx, jrn, logs, start)
-	case <-timer.C:
+	case <-callCtx.Done():
 		return e.aborted(ctx, jrn, logs, start)
 	}
 }
@@ -228,10 +213,10 @@ func (e qjsEngine) aborted(ctx context.Context, jrn *journal, logs *cappedWriter
 		Logs:    logs.String(),
 		Calls:   jrn.snapshot(true),
 		Elapsed: time.Since(start),
-	}, start, ctx)
+	}, start)
 }
 
-func (e qjsEngine) build(res RunOutput, start time.Time, _ context.Context) RunOutput {
+func (e qjsEngine) build(res RunOutput, start time.Time) RunOutput {
 	if res.Elapsed == 0 {
 		res.Elapsed = time.Since(start)
 	}
@@ -241,7 +226,7 @@ func (e qjsEngine) build(res RunOutput, start time.Time, _ context.Context) RunO
 	return res
 }
 
-var memoryErrorMarkers = []string{"out of memory", "invalid string length", "memory allocation of"}
+var memoryErrorMarkers = []string{"out of memory", "invalid string length", "memory limit", "memory allocation of"}
 
 func isMemoryError(msg string) bool {
 	if msg == "" {
@@ -256,37 +241,50 @@ func isMemoryError(msg string) bool {
 	return false
 }
 
-func errOutcome(err error) Outcome {
-	if isMemoryError(err.Error()) {
-		return OutcomeMemory
+func classifyVMError(parentCtx context.Context, err error) vmResult {
+	if errors.Is(err, quickjs.ErrMemoryLimit) {
+		return vmResult{outcome: OutcomeMemory, errText: err.Error()}
 	}
-	return OutcomeError
+	if _, isJSErr := errors.AsType[*quickjs.Error](err); !isJSErr {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if parentCtx.Err() != nil {
+				return vmResult{outcome: OutcomeCancelled}
+			}
+			return vmResult{outcome: OutcomeTimeout}
+		}
+	}
+	msg := formatVMError(err)
+	if isMemoryError(msg) {
+		return vmResult{outcome: OutcomeMemory, errText: msg}
+	}
+	return vmResult{outcome: OutcomeError, errText: msg}
 }
 
-// driveVM owns the VM end to end on ONE goroutine: every qjs call (host fn
-// entry, settle Invoke, pump Eval, done poll) happens here, so no VM locking
-// is needed; only journal state crosses goroutines (mutex-guarded).
-func driveVM(ctx context.Context, script string, host Host, lim Limits, jrn *journal, logs *cappedWriter, resCh chan<- vmResult, preludeDone chan<- error) {
-	rt, err := qjs.New(qjs.Option{MemoryLimit: jsMemoryLimit, Stdout: logs, Stderr: logs})
-	if err != nil {
-		preludeDone <- fmt.Errorf("engine init: %w", err)
+func formatVMError(err error) string {
+	if jsErr, ok := errors.AsType[*quickjs.Error](err); ok {
+		return jsErr.Stack()
+	}
+	return err.Error()
+}
+
+func driveVM(ctx context.Context, script string, host Host, lim Limits, jrn *journal, logs *cappedWriter, resCh chan<- vmResult, preludeDone chan<- error, budgetCh <-chan context.Context) {
+	rt := quickjs.New(quickjs.WithMemoryLimit(jsMemoryLimit))
+	defer rt.Close()
+
+	if err := stdlib.Console(rt, logs, logs); err != nil {
+		preludeDone <- fmt.Errorf("engine console init: %w", err)
 		return
 	}
-	defer rt.Close()
-	c := rt.Context()
 
 	var reqs []vmRequest
 	nextID := 0
 	executed := 0
 	limitHit := false
 
-	c.SetFunc("__rcHost", func(this *qjs.This) (*qjs.Value, error) {
-		name := this.Args()[0].String()
-		// Args arrive pre-stringified inside the VM (prelude): JSONStringify
-		// on this side reads a buffer the wasm shim frees before returning.
+	if err := rt.Set("__rcHost", func(name string, rest ...quickjs.Value) int {
 		argsJSON := "{}"
-		if len(this.Args()) > 1 {
-			if s := this.Args()[1].String(); json.Valid([]byte(s)) {
+		if len(rest) > 0 && rest[0].IsString() {
+			if s := rest[0].String(); json.Valid([]byte(s)) {
 				argsJSON = s
 			}
 		}
@@ -295,46 +293,50 @@ func driveVM(ctx context.Context, script string, host Host, lim Limits, jrn *jou
 		visible, parallel := host.ToolInfo(name)
 		if !visible {
 			reqs = append(reqs, vmRequest{id: id, poison: fmt.Sprintf("tool not available in run_code: %s", name)})
-			return this.Context().NewInt32(int32(id)), nil
+			return id
 		}
 		if lim.MaxToolCalls > 0 && executed >= lim.MaxToolCalls {
 			limitHit = true
 			reqs = append(reqs, vmRequest{id: id, poison: fmt.Sprintf("tool call limit exceeded (max_tool_calls=%d)", lim.MaxToolCalls)})
-			return this.Context().NewInt32(int32(id)), nil
+			return id
 		}
 		executed++
 		reqs = append(reqs, vmRequest{id: id, name: name, argsJSON: argsJSON, parallel: parallel, started: true})
-		return this.Context().NewInt32(int32(id)), nil
-	})
+		return id
+	}); err != nil {
+		preludeDone <- fmt.Errorf("engine host bind: %w", err)
+		return
+	}
 
-	if _, err := c.Eval("run_code_prelude.js", qjs.Code(enginePrelude)); err != nil {
+	if _, err := rt.EvalFileContext(ctx, "run_code_prelude.js", enginePrelude); err != nil {
 		preludeDone <- err
 		return
 	}
 	preludeDone <- nil
 
-	// Budget clock starts here — engine setup is off the clock (review #2).
-	deadline := time.Now().Add(lim.Timeout)
-	callCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-
-	invoke := strings.Replace(engineInvoke, scriptMark, script, 1)
-	if _, err := c.Eval("run_code.js", qjs.Code(invoke)); err != nil {
-		resCh <- vmResult{outcome: errOutcome(err), errText: err.Error()}
+	callCtx, ok := <-budgetCh
+	if !ok {
 		return
 	}
 
-	settle := c.Global().GetPropertyStr("__rcSettle")
-	for step := 0; ; step++ {
-		if ctx.Err() != nil {
-			resCh <- vmResult{outcome: OutcomeCancelled}
+	invoke := strings.Replace(engineInvoke, scriptMark, script, 1)
+	if _, err := rt.EvalFileContext(callCtx, "run_code.js", invoke); err != nil {
+		resCh <- classifyVMError(ctx, err)
+		return
+	}
+
+	settle, err := rt.Get("__rcSettle")
+	if err != nil {
+		resCh <- classifyVMError(ctx, err)
+		return
+	}
+
+	for {
+		if callCtx.Err() != nil {
+			resCh <- classifyVMError(ctx, callCtx.Err())
 			return
 		}
-		if time.Now().After(deadline) {
-			resCh <- vmResult{outcome: OutcomeTimeout}
-			return
-		}
-		if ok, s := readDone(c); ok {
+		if ok, s := readDone(rt); ok {
 			out := parseDone(s)
 			if limitHit && out.outcome == OutcomeOK {
 				out.outcome = OutcomeCallLimit
@@ -344,42 +346,30 @@ func driveVM(ctx context.Context, script string, host Host, lim Limits, jrn *jou
 			return
 		}
 		if len(reqs) == 0 {
-			if err := pump(c); err != nil {
-				resCh <- vmResult{outcome: OutcomeError, errText: err.Error()}
-				return
+			if rt.HasPendingJobs() {
+				if err := rt.RunJobsContext(callCtx); err != nil {
+					resCh <- classifyVMError(ctx, err)
+					return
+				}
+				continue
 			}
-			// Bounded idle tick: a script parked on an unresolved promise
-			// waits here until the wall clock ends the run.
-			if step%64 == 63 {
-				time.Sleep(time.Millisecond)
-			}
-			continue
+			<-callCtx.Done()
+			resCh <- classifyVMError(ctx, callCtx.Err())
+			return
 		}
 		batch := reqs
 		reqs = nil
 		for _, it := range executeBatch(callCtx, host, jrn, batch, lim.MaxConcurrency) {
-			if serr := settleOne(c, settle, it); serr != nil {
-				resCh <- vmResult{outcome: OutcomeError, errText: serr.Error()}
+			if serr := settleOne(callCtx, settle, it); serr != nil {
+				resCh <- classifyVMError(ctx, serr)
 				return
 			}
 		}
-		if err := pump(c); err != nil {
-			resCh <- vmResult{outcome: OutcomeError, errText: err.Error()}
+		if err := rt.RunJobsContext(callCtx); err != nil {
+			resCh <- classifyVMError(ctx, err)
 			return
 		}
 	}
-}
-
-// pump drains the VM's pending-job queue: Eval executes quickjs's std loop,
-// which runs promise continuations until no runnable job is left — the script
-// then sits at its awaits and control is back with the driver (spike S2).
-func pump(c *qjs.Context) error {
-	res, err := c.Eval("pump.js", qjs.Code("0"))
-	if err != nil {
-		return err
-	}
-	res.Free()
-	return nil
 }
 
 type doneEnvelope struct {
@@ -388,10 +378,9 @@ type doneEnvelope struct {
 	Error string          `json:"error"`
 }
 
-func readDone(c *qjs.Context) (bool, string) {
-	v := c.Global().GetPropertyStr("__rcDone")
-	defer v.Free()
-	if v.IsNull() || v.IsUndefined() {
+func readDone(rt *quickjs.Runtime) (bool, string) {
+	v, err := rt.Get("__rcDone")
+	if err != nil || v.IsNullish() {
 		return false, ""
 	}
 	s := v.String()
@@ -423,15 +412,9 @@ func parseDone(s string) vmResult {
 	return vmResult{outcome: OutcomeError, errText: env.Error}
 }
 
-func settleOne(c *qjs.Context, settle *qjs.Value, it settleItem) error {
-	pv := c.ParseJSON(it.valueJSON)
-	defer pv.Free()
-	idv := c.NewInt32(int32(it.id))
-	okv := c.NewBool(it.ok)
-	res, err := c.Invoke(settle, c.Global(), idv, pv, okv)
-	if err != nil {
+func settleOne(ctx context.Context, settle quickjs.Value, it settleItem) error {
+	if _, err := settle.CallContext(ctx, it.id, it.valueJSON, it.ok); err != nil {
 		return fmt.Errorf("settle call %d: %w", it.id, err)
 	}
-	res.Free()
 	return nil
 }
