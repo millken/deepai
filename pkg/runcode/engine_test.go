@@ -3,69 +3,32 @@ package runcode
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"os/exec"
-	"sort"
+	"errors"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/fastschema/qjs"
+	quickjs "github.com/go-quickjs/go-quickjs"
 )
 
-// runInWedgeChild isolates tests that intentionally wedge a VM goroutine in a
-// pure-JS infinite loop. Such a goroutine is NOT preemptible (wazero
-// compiler-mode code has no scheduler checkpoints), so once leaked it blocks
-// Go's stop-the-world on the next GC — poisoning the WHOLE test process (the
-// -count=3 suite hang and the missing timeout panic dump are exactly this).
-// The child runs with GOGC=off so no GC ever stops the world: it completes,
-// reports, and exits cleanly; the parent asserts a zero exit code.
-func runInWedgeChild(t *testing.T) {
-	t.Helper()
-	if os.Getenv("RC_WEDGE_CHILD") != "" {
-		return // we are the child: run the real test below
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.timeout=30s")
-	cmd.Env = append(os.Environ(), "RC_WEDGE_CHILD=1", "GOGC=off")
-	out, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		t.Fatalf("wedge child %s timed out (wedge escaped isolation?):\n%s", t.Name(), out)
-	}
-	if err != nil {
-		t.Fatalf("wedge child %s failed: %v\n%s", t.Name(), err, out)
-	}
-	// The child already ran the real body. The parent must NOT fall through
-	// to it — a wedged VM goroutine here would poison this process's next GC
-	// stop-the-world (verified: exactly this made the suite hang).
-	t.SkipNow()
-}
-
-// Spike S1 (§3.3): with the shared wazero compilation cache, creating a
-// runtime+context must be far below one model round trip. p50 < 30ms.
+// Spike S1 (§3.3): creating a runtime must be far below one model round trip
+// (p50 < 30ms).
 func TestSpikeS1_ColdRuntimeCreation(t *testing.T) {
-	// First creation compiles/warms the shared module cache.
-	warm, err := qjs.New(qjs.Option{MemoryLimit: jsMemoryLimit})
-	if err != nil {
-		t.Fatalf("warmup runtime: %v", err)
-	}
+	warm := quickjs.New(quickjs.WithMemoryLimit(jsMemoryLimit))
 	warm.Close()
 
-	var durs []time.Duration
-	for i := 0; i < 100; i++ {
+	durs := make([]time.Duration, 0, 100)
+	for range 100 {
 		t0 := time.Now()
-		rt, err := qjs.New(qjs.Option{MemoryLimit: jsMemoryLimit})
-		if err != nil {
-			t.Fatalf("iteration %d: %v", i, err)
-		}
-		_ = rt.Context()
+		rt := quickjs.New(quickjs.WithMemoryLimit(jsMemoryLimit))
 		durs = append(durs, time.Since(t0))
 		rt.Close()
 	}
-	sort.Slice(durs, func(i, j int) bool { return durs[i] < durs[j] })
+	slices.Sort(durs)
 	p50 := durs[50]
-	t.Logf("S1: runtime+ctx x100 p50=%v p90=%v max=%v", p50, durs[90], durs[99])
+	t.Logf("S1: runtime x100 p50=%v p90=%v max=%v", p50, durs[90], durs[99])
 	if p50 >= 30*time.Millisecond {
 		t.Fatalf("S1 FAIL: p50 %v >= 30ms", p50)
 	}
@@ -81,23 +44,16 @@ func TestSpikeS2_DrainThenBatch(t *testing.T) {
 	}
 	h.delay = 150 * time.Millisecond
 
-	// Track ordering at the engine seam: registration happens inside the VM
-	// entry (__rcHost); execution happens in executeBatch after eval returns.
 	var registeredAt []time.Time
-	rt, err := qjs.New(qjs.Option{MemoryLimit: jsMemoryLimit})
-	if err != nil {
-		t.Fatalf("runtime: %v", err)
-	}
+	rt := quickjs.New(quickjs.WithMemoryLimit(jsMemoryLimit))
 	defer rt.Close()
-	c := rt.Context()
 
 	var reqs []vmRequest
 	nextID := 0
-	c.SetFunc("__rcHost", func(this *qjs.This) (*qjs.Value, error) {
-		name := this.Args()[0].String()
+	if err := rt.Set("__rcHost", func(name string, rest ...quickjs.Value) int {
 		argsJSON := "{}"
-		if len(this.Args()) > 1 {
-			if s := this.Args()[1].String(); json.Valid([]byte(s)) {
+		if len(rest) > 0 && rest[0].IsString() {
+			if s := rest[0].String(); json.Valid([]byte(s)) {
 				argsJSON = s
 			}
 		}
@@ -106,34 +62,39 @@ func TestSpikeS2_DrainThenBatch(t *testing.T) {
 		visible, parallel := h.ToolInfo(name)
 		reqs = append(reqs, vmRequest{id: id, name: name, argsJSON: argsJSON, parallel: parallel && visible, started: visible})
 		registeredAt = append(registeredAt, time.Now())
-		return this.Context().NewInt32(int32(id)), nil
-	})
+		return id
+	}); err != nil {
+		t.Fatalf("bind __rcHost: %v", err)
+	}
 
-	if _, err := c.Eval("s2_prelude.js", qjs.Code(enginePrelude)); err != nil {
+	if _, err := rt.EvalFile("s2_prelude.js", enginePrelude); err != nil {
 		t.Fatalf("prelude: %v", err)
 	}
 	invoke := strings.Replace(engineInvoke, scriptMark, `
 		const r = await Promise.all([tools.a({}), tools.b({}), tools.c({})]);
 		return r.length;
 	`, 1)
-	if _, err := c.Eval("run_code.js", qjs.Code(invoke)); err != nil {
+	if _, err := rt.EvalFile("run_code.js", invoke); err != nil {
 		t.Fatalf("invoke: %v", err)
 	}
 	evalReturned := time.Now()
 
 	jrn := newJournal(nil)
-	settle := c.Global().GetPropertyStr("__rcSettle")
+	settle, err := rt.Get("__rcSettle")
+	if err != nil {
+		t.Fatalf("get __rcSettle: %v", err)
+	}
 	items := executeBatch(context.Background(), h, jrn, reqs, 10)
 	for _, it := range items {
-		if err := settleOne(c, settle, it); err != nil {
+		if err := settleOne(context.Background(), settle, it); err != nil {
 			t.Fatalf("settle: %v", err)
 		}
 	}
-	if err := pump(c); err != nil {
-		t.Fatalf("pump: %v", err)
+	if err := rt.RunJobsContext(context.Background()); err != nil {
+		t.Fatalf("run jobs: %v", err)
 	}
 
-	ok, doneJSON := readDone(c)
+	ok, doneJSON := readDone(rt)
 	if !ok {
 		t.Fatal("script never finished")
 	}
@@ -142,7 +103,6 @@ func TestSpikeS2_DrainThenBatch(t *testing.T) {
 		t.Fatalf("done envelope: %v %s", err, doneJSON)
 	}
 
-	// Registration strictly before eval returned; execution strictly after.
 	for _, ts := range registeredAt {
 		if !ts.Before(evalReturned) {
 			t.Fatal("host function ran a tool or blocked past eval return")
@@ -171,47 +131,89 @@ func TestSpikeS2_DrainThenBatch(t *testing.T) {
 	}
 }
 
-// Spike S3 (§3.3): a pure-JS infinite loop cannot be preempted inside one
-// wasm call, so Run serves the caller via the watchdog — it must return
-// promptly (well under one extra second) after the budget expires.
+// Spike S3 (§3.3): a pure-JS infinite loop is preempted by the context
+// deadline in-process without leaking a wedged VM goroutine or blocking GC.
 func TestSpikeS3_InfiniteLoopInterruptedByDeadline(t *testing.T) {
-	runInWedgeChild(t)
 	h := newEchoHost()
 	h.declare("grep", true, true)
+	base := runtime.NumGoroutine()
+
 	out := NewEngine().Run(context.Background(), `while (true) {}`, h,
-		Limits{Timeout: 1 * time.Second, MaxToolCalls: 10})
+		Limits{Timeout: 200 * time.Millisecond, MaxToolCalls: 10})
 	if out.Outcome != OutcomeTimeout {
 		t.Fatalf("outcome=%s, want timeout", out.Outcome)
 	}
-	if out.Elapsed > 2*time.Second {
-		t.Fatalf("watchdog returned %v after start, want ≈1s (budget) — S3 requires prompt return", out.Elapsed)
+	if out.Elapsed > time.Second {
+		t.Fatalf("Run returned %v after start, want ≈200ms", out.Elapsed)
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for runtime.NumGoroutine() > base && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	runtime.GC()
+	if leaked := runtime.NumGoroutine() - base; leaked > 0 {
+		t.Fatalf("leaked %d goroutine(s) after infinite-loop preemption", leaked)
 	}
 }
 
-// Spike S4 (§3.3): a 1GiB string allocation under a 256MiB memory cap is a
-// catchable script error — never a host panic or OOM.
+// Spike S4 (§3.3): allocations exceeding the 256MiB cap fail cleanly as
+// memory errors — never a host panic or OOM.
 func TestSpikeS4_MemoryLimitIsACatchableError(t *testing.T) {
-	rt, err := qjs.New(qjs.Option{MemoryLimit: jsMemoryLimit})
-	if err != nil {
-		t.Fatalf("runtime: %v", err)
-	}
-	defer rt.Close()
-	_, err = rt.Context().Eval("s4.js", qjs.Code(`"x".repeat(1024*1024*1024).length`))
-	if err == nil {
-		t.Fatal("1GiB alloc under a 256MiB cap must fail")
-	}
-	if !isMemoryError(err.Error()) {
-		t.Fatalf("error not classified as memory: %v", err)
+	for name, src := range map[string]string{
+		"1GiB_string":     `"x".repeat(1024*1024*1024).length`,
+		"512MiB_arraybuf": `new ArrayBuffer(512*1024*1024).byteLength`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := quickjs.New(quickjs.WithMemoryLimit(jsMemoryLimit))
+			defer rt.Close()
+			_, err := rt.EvalFile("s4.js", src)
+			if err == nil {
+				t.Fatalf("%s under a 256MiB cap must fail", name)
+			}
+			if !errors.Is(err, quickjs.ErrMemoryLimit) && !isMemoryError(err.Error()) {
+				t.Fatalf("error not classified as memory: %v", err)
+			}
+		})
 	}
 }
 
-// Full-path variant: through Run, the memory outcome is reported as
-// OutcomeMemory with err == nil from the handler's perspective.
+// Full-path variant: through Run, both string-length overflow and heap-cap
+// exhaustion report OutcomeMemory.
 func TestSpikeS4_MemoryOutcomeThroughRun(t *testing.T) {
 	h := newEchoHost()
-	out := NewEngine().Run(context.Background(), `"x".repeat(1024*1024*1024).length`, h,
-		Limits{Timeout: 30 * time.Second, MaxToolCalls: 10})
-	if out.Outcome != OutcomeMemory {
-		t.Fatalf("outcome=%s, want memory", out.Outcome)
+	for name, src := range map[string]string{
+		"1GiB_string":     `"x".repeat(1024*1024*1024).length`,
+		"512MiB_arraybuf": `try { return new ArrayBuffer(512*1024*1024).byteLength; } catch (e) { return "caught"; }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := NewEngine().Run(context.Background(), src, h,
+				Limits{Timeout: 30 * time.Second, MaxToolCalls: 10})
+			if out.Outcome != OutcomeMemory {
+				t.Fatalf("outcome=%s err=%q, want memory", out.Outcome, out.Err)
+			}
+		})
+	}
+}
+
+func TestEngineErrorLineNumbersAndNoDuplicateHeader(t *testing.T) {
+	h := newEchoHost()
+	rtOut := runScript(t, h, Limits{}, "const ok = 1;\nthrow new TypeError(\"badline\");")
+	if rtOut.Outcome != OutcomeError {
+		t.Fatalf("runtime throw outcome=%s", rtOut.Outcome)
+	}
+	if strings.Count(rtOut.Err, "TypeError: badline") != 1 {
+		t.Fatalf("expected single error header, got:\n%s", rtOut.Err)
+	}
+	if !strings.Contains(rtOut.Err, "run_code.js:2:") {
+		t.Fatalf("expected user line 2 in stack, got:\n%s", rtOut.Err)
+	}
+
+	synOut := runScript(t, h, Limits{}, "const ok = 1;\nconst broken = ;")
+	if synOut.Outcome != OutcomeError {
+		t.Fatalf("syntax error outcome=%s", synOut.Outcome)
+	}
+	if !strings.Contains(synOut.Err, "run_code.js:2:") {
+		t.Fatalf("expected user line 2 in syntax error, got:\n%s", synOut.Err)
 	}
 }
