@@ -116,8 +116,9 @@ type Agent struct {
 	// the byte heuristic underestimates for CJK/multi-byte text. lastTokenCount-
 	// Msgs records how many messages that count covered, so growth since then can
 	// be added without re-counting from scratch.
-	lastInputTokens    int
-	lastTokenCountMsgs int
+	lastInputTokens     int
+	lastTokenCountMsgs  int
+	lastHeuristicTokens int
 	// compactionStalled is set when a compaction pass fails to bring the
 	// ratio back under compactionThreshold. This is NOT necessarily a
 	// permanent floor: the escalating retry loop inside the compaction
@@ -369,6 +370,7 @@ func New(cfg AgentConfig) *Agent {
 	if cfg.Session != nil {
 		a.lastInputTokens = cfg.Session.lastInputTokens
 		a.lastTokenCountMsgs = cfg.Session.lastTokenCountMsgs
+		a.lastHeuristicTokens = cfg.Session.lastHeuristicTokens
 		a.compactionStalled = cfg.Session.compactionStalled
 		a.compactionStalledAt = cfg.Session.compactionStalledAt
 		// Unlike activeSkill/skillPrompt (primed in Run(), below), todos
@@ -998,8 +1000,9 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 		if err != nil {
 			cancel()
 			if isContextOverflowError(err) {
-				if compacted, ok := a.compactOnOverflow(runMessages, systemPrompt, turn, "stream"); ok {
+				if compacted, stats, ok := a.compactOnOverflowWithStats(runMessages, systemPrompt, turn, "stream"); ok {
 					runMessages = compacted
+					emit(AgentEvent{Type: AgentEventCompact, CompactStats: stats})
 					continue
 				}
 			}
@@ -1021,8 +1024,9 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 			// error branch always has: check for context overflow first
 			// (compact-and-retry), otherwise normalize and fail the turn.
 			if isContextOverflowError(streamRes.err) {
-				if compacted, ok := a.compactOnOverflow(runMessages, systemPrompt, turn, "chunk"); ok {
+				if compacted, stats, ok := a.compactOnOverflowWithStats(runMessages, systemPrompt, turn, "chunk"); ok {
 					runMessages = compacted
+					emit(AgentEvent{Type: AgentEventCompact, CompactStats: stats})
 					continue
 				}
 			}
@@ -1040,17 +1044,11 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 			accumulateUsage(usage, streamUsage)
 			if streamUsage.InputTokens > 0 {
 				usage.ContextTokens = streamUsage.InputTokens
-				// The assistant message for this turn isn't appended yet, so
-				// len(runMessages) is exactly the CANONICAL message set the
-				// provider just counted. lastInputTokens, however, is the
-				// provider's count for the VIEW actually sent — which (via
-				// maybeCompact) had a.turnInjection appended at its tail, one
-				// message beyond len(runMessages). estimateContextTokens's
-				// anchor path accounts for that offset explicitly (see its
-				// doc comment): it must not re-add the injection's bytes via
-				// the delta, since lastInputTokens already priced in that
-				// exact (Run-constant) content once.
-				a.setTokenAnchor(streamUsage.InputTokens, len(runMessages))
+				if !wrapUp {
+					sentHeuristic := estimateTokens(promptView, reqSystemPrompt, 0) + a.toolSchemaTokens()
+					sentMsgs := max(len(promptView)-1, 0)
+					a.setMeasuredTokenAnchor(streamUsage.InputTokens, sentMsgs, sentHeuristic, len(runMessages))
+				}
 			}
 		}
 		if streamUsage == nil || streamUsage.InputTokens <= 0 {
@@ -1106,8 +1104,9 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 			// and provider-anchor invalidation) and retry on success,
 			// mirroring the chunk.Err overflow path above.
 			if isInputContextOverflow(stopReason) {
-				if compacted, ok := a.compactOnOverflow(runMessages, systemPrompt, turn, "no-tool-calls"); ok {
+				if compacted, stats, ok := a.compactOnOverflowWithStats(runMessages, systemPrompt, turn, "no-tool-calls"); ok {
 					runMessages = compacted
+					emit(AgentEvent{Type: AgentEventCompact, CompactStats: stats})
 					continue
 				}
 			} else if isOutputTruncation(stopReason) {

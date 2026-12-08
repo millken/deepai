@@ -23,6 +23,10 @@ func TestIsContextOverflowError(t *testing.T) {
 		// Negative: the substring "too long" alone must NOT trigger to avoid
 		// false positives on unrelated complaints (e.g. tool descriptions).
 		{"vague too long", errors.New("description is too long"), false},
+		{"output token limit negative", errors.New("max_output_tokens limit reached"), false},
+		{"gemini input token count", errors.New("Error 400, Message: The input token count (1050123) exceeds the maximum number of tokens allowed (1048576)."), true},
+		{"gemini payload size", errors.New("Request payload size exceeds the limit: 20971520 bytes"), true},
+		{"vllm maximum model length", errors.New("decoder prompt is longer than the maximum model length"), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

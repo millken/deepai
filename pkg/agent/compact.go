@@ -234,14 +234,11 @@ func (a *Agent) maybeCompact(ctx context.Context, sessionID string, turn int, ru
 // Returns the compacted slice and whether any compaction occurred.
 func compactMessages(messages []models.Message, keepTail int) ([]models.Message, bool) {
 	n := len(messages)
-	if n <= keepTail+2 {
+	if n <= keepTail+1 {
 		return messages, false
 	}
 
-	tailStart := n - keepTail
-	if tailStart < 2 {
-		tailStart = 2
-	}
+	tailStart := max(n-keepTail, 1)
 
 	// Find protected head: system messages + first human message.
 	headEnd := 0
@@ -257,15 +254,15 @@ func compactMessages(messages []models.Message, keepTail int) ([]models.Message,
 		break
 	}
 
-	if headEnd >= tailStart {
-		return messages, false
-	}
-
 	// Don't cut in the middle of a tool_call/tool_result chain.
 	// If the tail would start with a tool result, move back to include
 	// the preceding assistant message that issued the tool calls.
 	for tailStart > headEnd && messages[tailStart].Role == models.RoleTool {
 		tailStart--
+	}
+
+	if headEnd >= tailStart {
+		return messages, false
 	}
 
 	var result []models.Message
@@ -286,9 +283,9 @@ func compactMessages(messages []models.Message, keepTail int) ([]models.Message,
 			}
 
 		case models.RoleAI:
-			compactedMsg := compactAssistantMessage(msg)
+			compactedMsg, argsChanged := compactAssistantMessageWithFlag(msg)
 			result = append(result, compactedMsg)
-			if compactedMsg.Content != msg.Content || len(compactedMsg.ToolCalls) != len(msg.ToolCalls) || len(compactedMsg.ThinkingBlocks) != len(msg.ThinkingBlocks) {
+			if argsChanged || compactedMsg.Content != msg.Content || len(compactedMsg.ToolCalls) != len(msg.ToolCalls) || len(compactedMsg.ThinkingBlocks) != len(msg.ThinkingBlocks) {
 				compacted = true
 			}
 
@@ -328,12 +325,34 @@ func compactToolMessage(msg models.Message) models.Message {
 // preserves Arguments (some providers reject tool_calls with nil Arguments),
 // truncating large Arguments to a placeholder to save space.
 // For text-only messages: truncates content.
+func isCompactedArgs(args map[string]any) bool {
+	v, ok := args["_compacted"].(bool)
+	return ok && v
+}
+
+func compactArgPlaceholder(args map[string]any) map[string]any {
+	out := map[string]any{"_compacted": true}
+	for _, key := range []string{"path", "file_path"} {
+		if p, ok := args[key].(string); ok && p != "" && len(p) <= 256 {
+			out[key] = p
+			break
+		}
+	}
+	return out
+}
+
 func compactAssistantMessage(msg models.Message) models.Message {
+	out, _ := compactAssistantMessageWithFlag(msg)
+	return out
+}
+
+func compactAssistantMessageWithFlag(msg models.Message) (models.Message, bool) {
 	out := models.Message{
 		ID:        msg.ID,
 		SessionID: msg.SessionID,
 		Role:      models.RoleAI,
 	}
+	argsChanged := false
 
 	if len(msg.ToolCalls) > 0 {
 		out.ToolCalls = make([]models.ToolCall, len(msg.ToolCalls))
@@ -347,8 +366,9 @@ func compactAssistantMessage(msg models.Message) models.Message {
 				ThoughtSignature: tc.ThoughtSignature,
 			}
 			argsJSON, err := json.Marshal(tc.Arguments)
-			if err != nil || len(argsJSON) > compactToolCallArgsKeep {
-				out.ToolCalls[i].Arguments = map[string]any{"_compacted": true}
+			if !isCompactedArgs(tc.Arguments) && (err != nil || len(argsJSON) > compactToolCallArgsKeep) {
+				out.ToolCalls[i].Arguments = compactArgPlaceholder(tc.Arguments)
+				argsChanged = true
 			} else {
 				out.ToolCalls[i].Arguments = cloneArguments(tc.Arguments)
 			}
@@ -366,7 +386,7 @@ func compactAssistantMessage(msg models.Message) models.Message {
 		out.Content = compactAssistantText(msg.Content)
 	}
 
-	return out
+	return out, argsChanged
 }
 
 // compactAssistantText truncates historical assistant text, and — like
@@ -485,7 +505,8 @@ func estimateTokens(messages []models.Message, systemPrompt string, _ int) int {
 	for i, msg := range messages {
 		// msg.Content already contains the tool result text (same bytes as
 		// ToolResult.Content), so only count it once via msg.Content.
-		size := len(msg.Content)
+		// ~1000 vision tokens per attached image at 3.3 bytes/token.
+		size := len(msg.Content) + len(msg.Images)*3300
 		if i >= activeTurnStart {
 			for _, tb := range msg.ThinkingBlocks {
 				size += len(tb.Thinking) + len(tb.Signature) + len(tb.RedactedData)

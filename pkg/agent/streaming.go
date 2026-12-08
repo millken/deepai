@@ -365,24 +365,21 @@ func (a *Agent) toolSchemaBytes() int {
 // compaction reset, or when nothing was ever carried.
 func (a *Agent) estimateContextTokens(view []models.Message, systemPrompt string) int {
 	heuristic := estimateTokens(view, systemPrompt, 0) + a.toolSchemaTokens()
-	if a.lastInputTokens <= 0 || a.lastTokenCountMsgs <= 0 || len(view) == 0 || a.lastTokenCountMsgs > len(view)-1 {
+	if a.lastInputTokens <= 0 {
 		return heuristic
 	}
-	// Anchor path: lastInputTokens covers the system prompt, tool schemas,
-	// the first lastTokenCountMsgs canonical messages, AND the trailing turn
-	// injection. The delta spans only view[lastTokenCountMsgs:len(view)-1]
-	// (new canonical growth, excluding the injection at the tail to avoid
-	// double-counting).
-	//
-	// Reliability boundary: after a compaction the anchor is cleared
-	// (setTokenAnchor(0,0)), then rebuilt on the next successful request.
-	// The rebuilt anchor corresponds to the compacted+aged view at that
-	// point. Subsequent delta estimates are reliable as long as the aged
-	// content of messages below lastTokenCountMsgs doesn't change — which
-	// holds because compacted messages are already minimal summaries that
-	// aging won't compress further. The one residual uncertainty is aging
-	// drift on the newly-added messages between the anchor and the current
-	// turn, which is inherent to the heuristic and not compaction-specific.
+	if a.keepFullTurns > 0 && a.lastHeuristicTokens > 0 {
+		if heuristic < a.lastHeuristicTokens {
+			scaled := int(float64(heuristic) * float64(a.lastInputTokens) / float64(a.lastHeuristicTokens))
+			return max(scaled, heuristic)
+		}
+		ratio := min(max(float64(a.lastInputTokens)/float64(a.lastHeuristicTokens), 1.0), 3.0)
+		est := a.lastInputTokens + int(float64(heuristic-a.lastHeuristicTokens)*ratio)
+		return max(est, heuristic)
+	}
+	if a.lastTokenCountMsgs <= 0 || len(view) == 0 || a.lastTokenCountMsgs > len(view)-1 {
+		return heuristic
+	}
 	delta := estimateTokens(view[a.lastTokenCountMsgs:len(view)-1], "", 0)
 	if provider := a.lastInputTokens + delta; provider > heuristic {
 		return provider
@@ -427,15 +424,19 @@ func isContextOverflowError(err error) bool {
 	}
 	s := strings.ToLower(err.Error())
 	needles := []string{
-		"context_length_exceeded",       // openai
-		"context length",                // openai variants
-		"maximum context length",        // openai
-		"context window",                // generic
-		"model_context_window_exceeded", // anthropic stop reason surfaced as error
-		"prompt is too long",            // anthropic
-		"input is too long",             // anthropic / qwen
-		"request too large",             // openai
-		"reduce the length",             // openai "please reduce the length..."
+		"context_length_exceeded",              // openai
+		"context length",                       // openai variants
+		"maximum context length",               // openai
+		"context window",                       // generic
+		"model_context_window_exceeded",        // anthropic stop reason surfaced as error
+		"prompt is too long",                   // anthropic
+		"input is too long",                    // anthropic / qwen
+		"request too large",                    // openai
+		"reduce the length",                    // openai "please reduce the length..."
+		"input token count",                    // gemini "The input token count (...) exceeds..."
+		"exceeds the maximum number of tokens", // gemini
+		"payload size exceeds",                 // gemini
+		"maximum model length",                 // vllm / openai-compat
 	}
 	for _, n := range needles {
 		if strings.Contains(s, n) {
@@ -477,23 +478,16 @@ func isContextOverflowError(err error) bool {
 // common case for any provider that reports input_tokens (DeepSeek, Qwen,
 // GLM), not a rare edge case.
 func (a *Agent) compactOnOverflow(runMessages []models.Message, systemPrompt string, turn int, where string) ([]models.Message, bool) {
-	// M4 final-phase review F-M4-1: use setTokenAnchor (not a direct field
-	// assignment) so the reset also reaches the carried session, if any —
-	// otherwise the next REPL turn's New() would revive this stale
-	// pre-overflow anchor from the session even though this Agent's own
-	// copy was correctly invalidated.
+	compacted, _, ok := a.compactOnOverflowWithStats(runMessages, systemPrompt, turn, where)
+	return compacted, ok
+}
+
+func (a *Agent) compactOnOverflowWithStats(runMessages []models.Message, systemPrompt string, turn int, where string) ([]models.Message, *CompactStats, bool) {
 	a.setTokenAnchor(0, 0)
 
-	// Measure the view the request actually sent (sentTranscript) plus
-	// the turn injection maybeCompact appends. When the verbatim window is
-	// on, that view is the summary plus the kept turns, not the canonical
-	// transcript and not an aged copy of it. Compacting history the provider
-	// did not see can shrink a canonical estimate while leaving the request
-	// unchanged; accepting that result would rewrite runMessages for a retry
-	// that sends the same bytes. The injection is on both sides so it does
-	// not change which tail wins, and the logged numbers match the request.
-	before := a.estimateContextTokens(appendTurnInjection(a.sentTranscript(runMessages, systemPrompt), a.turnInjection), systemPrompt)
-	for _, tail := range []int{a.compactionKeepTail, 4, 2} {
+	beforeView := a.sentTranscript(runMessages, systemPrompt)
+	before := a.estimateContextTokens(appendTurnInjection(beforeView, a.turnInjection), systemPrompt)
+	for _, tail := range []int{a.compactionKeepTail, 4, 2, 1} {
 		if tail <= 0 {
 			continue
 		}
@@ -501,14 +495,26 @@ func (a *Agent) compactOnOverflow(runMessages []models.Message, systemPrompt str
 		if !didCompact {
 			continue
 		}
-		after := a.estimateContextTokens(appendTurnInjection(a.sentTranscript(compacted, systemPrompt), a.turnInjection), systemPrompt)
+		afterView := a.sentTranscript(compacted, systemPrompt)
+		after := a.estimateContextTokens(appendTurnInjection(afterView, a.turnInjection), systemPrompt)
 		if after < before {
 			a.logger.Warn("compacting after "+where+" context overflow", "turn", turn, "tail", tail, "before_tokens", before, "after_tokens", after)
-			return compacted, true
+			stats := &CompactStats{
+				MessagesBefore: len(beforeView),
+				MessagesAfter:  len(afterView),
+				InputTokens:    before,
+				AfterTokens:    after,
+				ContextWindow:  a.contextWindow,
+			}
+			if a.contextWindow > 0 {
+				stats.Ratio = float64(before) / float64(a.contextWindow)
+				stats.AfterRatio = float64(after) / float64(a.contextWindow)
+			}
+			return compacted, stats, true
 		}
 	}
 	a.logger.Warn("context overflow and compaction cannot reduce further", "where", where, "turn", turn, "messages", len(runMessages))
-	return runMessages, false
+	return runMessages, nil, false
 }
 
 func newAgentError(err error) *AgentError {

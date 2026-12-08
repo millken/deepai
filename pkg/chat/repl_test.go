@@ -1282,3 +1282,132 @@ func TestRunTurn_ShowsUsingSkillsForCarriedAndPluginCommands(t *testing.T) {
 		t.Fatalf("expected plugin command notice, got:\n%s", strings.Join(ui.infoMsgs, "\n"))
 	}
 }
+
+type overflowOnceTurnProvider struct {
+	calls int
+}
+
+func (p *overflowOnceTurnProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+	return llm.ChatResponse{Message: models.Message{Role: models.RoleAI, Content: "summary"}}, nil
+}
+
+func (p *overflowOnceTurnProvider) Stream(context.Context, llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	p.calls++
+	if p.calls == 1 {
+		return nil, errors.New("Error 400: The input token count (210000) exceeds the maximum number of tokens allowed (200000).")
+	}
+	ch := make(chan llm.StreamChunk, 1)
+	ch <- llm.StreamChunk{
+		Message: &models.Message{Role: models.RoleAI, Content: "recovered"},
+		Usage:   &llm.Usage{InputTokens: 12000, OutputTokens: 20, TotalTokens: 12020},
+		Done:    true,
+		Stop:    "stop",
+	}
+	close(ch)
+	return ch, nil
+}
+
+func TestRepl_PersistsOverflowCompactedPrefixAndReportsWindowedStatus(t *testing.T) {
+	prov := &overflowOnceTurnProvider{}
+	r, _ := newSessionCarryTestRepl(t, prov)
+	r.setLockedSession(r.sess.ID)
+	r.cfg.KeepFullTurns = 2
+	r.cfg.ContextWindow = 100000
+
+	for _, tag := range []string{"1", "2", "3"} {
+		body := strings.Repeat("archived ", 4000)
+		if tag == "3" {
+			body = strings.Repeat("inwindow ", 3000)
+		}
+		for _, m := range []models.Message{
+			{ID: "u" + tag, SessionID: r.sess.ID, Role: models.RoleHuman, Content: "turn " + tag},
+			{ID: "a" + tag, SessionID: r.sess.ID, Role: models.RoleAI, Content: body},
+		} {
+			if err := r.sessMgr.AppendMessage(r.sess.ID, m); err != nil {
+				t.Fatalf("AppendMessage: %v", err)
+			}
+			r.sess.Messages = append(r.sess.Messages, m)
+		}
+	}
+
+	fullRawTokens := agent.EstimateMessagesTokens(r.sess.Messages)
+	activeBeforeTurn := agent.EstimateActiveContextTokens(r.sess.Messages, r.cfg.KeepFullTurns, r.carry)
+	if activeBeforeTurn >= fullRawTokens {
+		t.Fatalf("active windowed tokens (%d) should be smaller than raw archived transcript (%d)", activeBeforeTurn, fullRawTokens)
+	}
+
+	if err := r.runTurn(context.Background(), "turn 4 trigger overflow", nil, false); err != nil {
+		t.Fatalf("runTurn: %v", err)
+	}
+
+	persisted, err := r.sessMgr.LoadMessages(r.sess.ID)
+	if err != nil {
+		t.Fatalf("LoadMessages: %v", err)
+	}
+	if len(persisted) != len(r.sess.Messages) {
+		t.Fatalf("persisted count = %d, want %d", len(persisted), len(r.sess.Messages))
+	}
+	if !strings.HasSuffix(persisted[5].Content, " [...]") {
+		t.Fatalf("expected compacted prefix message a3 to be persisted to SQLite, got len=%d", len(persisted[5].Content))
+	}
+
+	status := r.statusText()
+	if !strings.Contains(status, "~12.0k / 100k tokens (12%)") {
+		t.Fatalf("expected /status to reflect provider-anchored active context (~12.0k), got:\n%s", status)
+	}
+}
+
+func TestRepl_ContinuationCompactionDoesNotPersistSyntheticNudge(t *testing.T) {
+	prov := &overflowOnceTurnProvider{}
+	r, _ := newSessionCarryTestRepl(t, prov)
+	r.setLockedSession(r.sess.ID)
+	r.cfg.KeepFullTurns = 4
+	r.cfg.ContextWindow = 100000
+
+	seed := []models.Message{
+		{ID: "u1", SessionID: r.sess.ID, Role: models.RoleHuman, Content: "turn 1"},
+		{ID: "a1", SessionID: r.sess.ID, Role: models.RoleAI, Content: strings.Repeat("inwindow ", 3000)},
+	}
+	for _, m := range seed {
+		if err := r.sessMgr.AppendMessage(r.sess.ID, m); err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+		r.sess.Messages = append(r.sess.Messages, m)
+	}
+
+	if err := r.continueTurn(context.Background()); err != nil {
+		t.Fatalf("continueTurn: %v", err)
+	}
+
+	persisted, err := r.sessMgr.LoadMessages(r.sess.ID)
+	if err != nil {
+		t.Fatalf("LoadMessages: %v", err)
+	}
+	for _, m := range persisted {
+		if strings.Contains(m.Content, "Continue from where you left off.") {
+			t.Fatalf("synthetic continuation nudge leaked into persisted SQLite history: %+v", m)
+		}
+	}
+	if len(persisted) != 3 {
+		t.Fatalf("persisted len = %d, want 3 (u1, compacted a1, recovered reply)", len(persisted))
+	}
+	if !strings.HasSuffix(persisted[1].Content, " [...]") {
+		t.Fatalf("expected compacted prefix a1 in SQLite, got len=%d", len(persisted[1].Content))
+	}
+
+	// A later normal turn that triggers another in-place compaction must also keep the earlier ephemeral nudge out of SQLite.
+	r.sess.Messages[len(r.sess.Messages)-1].Content = strings.Repeat("later ", 3000)
+	prov.calls = 0
+	if err := r.runTurn(context.Background(), "follow-up turn", nil, false); err != nil {
+		t.Fatalf("follow-up runTurn: %v", err)
+	}
+	persistedAfter, err := r.sessMgr.LoadMessages(r.sess.ID)
+	if err != nil {
+		t.Fatalf("LoadMessages after follow-up: %v", err)
+	}
+	for _, m := range persistedAfter {
+		if strings.Contains(m.Content, "Continue from where you left off.") {
+			t.Fatalf("earlier synthetic continuation nudge leaked on subsequent compaction: %+v", m)
+		}
+	}
+}

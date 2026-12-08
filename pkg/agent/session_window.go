@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -307,8 +309,7 @@ func (a *Agent) windowExceeds(view []models.Message, systemPrompt string) bool {
 		return false
 	}
 	sent := appendTurnInjection(view, a.turnInjection)
-	est := estimateTokens(sent, systemPrompt, 0) + a.toolSchemaTokens()
-	return est >= a.windowBudget()
+	return a.estimateContextTokens(sent, systemPrompt) >= a.windowBudget()
 }
 
 func currentTurnStart(msgs []models.Message) int {
@@ -317,6 +318,30 @@ func currentTurnStart(msgs []models.Message) int {
 		return len(msgs)
 	}
 	return starts[len(starts)-1]
+}
+
+func compactMessageToolArgs(msg *models.Message) bool {
+	if msg == nil || len(msg.ToolCalls) == 0 {
+		return false
+	}
+	var cloned []models.ToolCall
+	for i, tc := range msg.ToolCalls {
+		if isCompactedArgs(tc.Arguments) {
+			continue
+		}
+		argsJSON, err := json.Marshal(tc.Arguments)
+		if err != nil || len(argsJSON) > compactToolCallArgsKeep {
+			if cloned == nil {
+				cloned = slices.Clone(msg.ToolCalls)
+			}
+			cloned[i].Arguments = compactArgPlaceholder(tc.Arguments)
+		}
+	}
+	if cloned == nil {
+		return false
+	}
+	msg.ToolCalls = cloned
+	return true
 }
 
 func (a *Agent) clipKeptToolBodies(view []models.Message) {
@@ -328,6 +353,12 @@ func (a *Agent) clipKeptToolBodies(view []models.Message) {
 	starts := turnStarts(view)
 	for i := 0; i < current && i < len(view); i++ {
 		msg := &view[i]
+		if len(msg.Images) > 0 {
+			msg.Images = nil
+			if msg.Content == "" {
+				msg.Content = "[image attachments removed for context compression]"
+			}
+		}
 		if msg.Role != models.RoleTool && msg.Role != models.RoleAI {
 			continue
 		}
@@ -369,6 +400,14 @@ func (a *Agent) shrinkKeptBodies(view []models.Message, systemPrompt string) {
 		}
 	}
 	a.shrinkBodies(view, idxs, systemPrompt)
+	for _, i := range idxs {
+		if !a.windowExceeds(view, systemPrompt) {
+			return
+		}
+		if view[i].Role == models.RoleAI {
+			compactMessageToolArgs(&view[i])
+		}
+	}
 }
 
 // trimCurrentTurnBodies trims tool and assistant bodies inside the current
@@ -381,10 +420,7 @@ func (a *Agent) trimCurrentTurnBodies(view []models.Message, systemPrompt string
 	if len(groups) == 0 {
 		return view
 	}
-	protect := currentTurnVerbatimPairs
-	if protect > len(groups) {
-		protect = len(groups)
-	}
+	protect := min(currentTurnVerbatimPairs, len(groups))
 	for {
 		var clip []int
 		for g := 0; g < len(groups)-protect; g++ {
@@ -395,6 +431,21 @@ func (a *Agent) trimCurrentTurnBodies(view []models.Message, systemPrompt string
 			return view
 		}
 		a.shrinkBodies(view, clip, systemPrompt)
+		if !a.windowExceeds(view, systemPrompt) {
+			return view
+		}
+		for g := 0; g < len(groups)-protect && a.windowExceeds(view, systemPrompt); g++ {
+			for _, idx := range groups[g] {
+				if view[idx].Role != models.RoleAI {
+					continue
+				}
+				compactMessageToolArgs(&view[idx])
+				// Keep the latest assistant group's thinking blocks intact so Claude extended-thinking tool turns stay valid.
+				if g < len(groups)-1 && len(view[idx].ThinkingBlocks) > 0 {
+					view[idx].ThinkingBlocks = nil
+				}
+			}
+		}
 		if !a.windowExceeds(view, systemPrompt) || protect == 0 {
 			return view
 		}
@@ -616,14 +667,89 @@ const (
 	summaryOtherTail     = 1500
 )
 
+// EstimateActiveContextTokens returns the best estimate of the active request
+// context for REPL status and post-undo gauges, accounting for the verbatim
+// turn window and any carried provider token anchor.
+func EstimateActiveContextTokens(messages []models.Message, keepFullTurns int, carry *SessionCarry) int {
+	if carry != nil && carry.lastInputTokens > 0 && carry.canonicalAnchorMsgs > 0 && carry.canonicalAnchorMsgs <= len(messages) {
+		delta := EstimateMessagesTokens(messages[carry.canonicalAnchorMsgs:])
+		return carry.lastInputTokens + delta
+	}
+	view := messages
+	if keepFullTurns > 0 {
+		var sum *sessionSummary
+		if carry != nil {
+			sum = carry.summary
+		}
+		probe := &Agent{keepFullTurns: keepFullTurns, summary: sum}
+		view = probe.windowPromptView(messages)
+	}
+	return EstimateMessagesTokens(view)
+}
+
+func formatSummaryCallArg(args map[string]any) string {
+	for _, key := range []string{"path", "file_path", "command", "pattern", "query", "url"} {
+		v, ok := args[key].(string)
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(strings.ReplaceAll(v, "\n", " "))
+		if v == "" {
+			continue
+		}
+		return key + "=" + clipPrefix(v, 120)
+	}
+	return ""
+}
+
+func formatSummaryMessageText(m models.Message) string {
+	content := strings.TrimSpace(m.Content)
+	switch m.Role {
+	case models.RoleAI:
+		if len(m.ToolCalls) == 0 {
+			return content
+		}
+		calls := make([]string, 0, len(m.ToolCalls))
+		for _, tc := range m.ToolCalls {
+			if arg := formatSummaryCallArg(tc.Arguments); arg != "" {
+				calls = append(calls, fmt.Sprintf("%s(%s)", tc.Name, arg))
+			} else {
+				calls = append(calls, tc.Name)
+			}
+		}
+		header := "[calls: " + strings.Join(calls, ", ") + "]"
+		if content == "" {
+			return header
+		}
+		return header + "\n" + content
+	case models.RoleTool:
+		if m.ToolResult == nil {
+			return content
+		}
+		if content == "" && m.ToolResult.Error != "" {
+			content = strings.TrimSpace(m.ToolResult.Error)
+		}
+		if content == "" || m.ToolResult.ToolName == "" {
+			return content
+		}
+		tag := "[" + m.ToolResult.ToolName + "] "
+		if m.ToolResult.Status == models.CallStatusFailed {
+			tag = "[" + m.ToolResult.ToolName + " failed] "
+		}
+		return tag + content
+	default:
+		return content
+	}
+}
+
 func renderSummaryTranscript(msgs []models.Message) string {
 	items := make([]summaryItem, 0, len(msgs))
 	for _, m := range msgs {
-		content := strings.TrimSpace(m.Content)
-		if content == "" {
+		text := formatSummaryMessageText(m)
+		if text == "" {
 			continue
 		}
-		items = append(items, summaryItem{role: m.Role, text: content})
+		items = append(items, summaryItem{role: m.Role, text: text})
 	}
 	return fitSummaryItems(items, summaryTranscriptCap)
 }

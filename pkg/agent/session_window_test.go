@@ -1056,3 +1056,249 @@ func TestWindowPromptView_PreservesCompactedLeadingSummary(t *testing.T) {
 		t.Fatalf("windowPromptView duplicated raw pre-compact summary after merge: %q", viewAfter[0].Content)
 	}
 }
+
+type usageAnchorCaptureProvider struct {
+	mu          sync.Mutex
+	inputTokens int
+	seen        [][]models.Message
+	errOnce     error
+}
+
+func (p *usageAnchorCaptureProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+	return llm.ChatResponse{}, nil
+}
+
+func (p *usageAnchorCaptureProvider) Stream(_ context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	p.mu.Lock()
+	if p.errOnce != nil {
+		err := p.errOnce
+		p.errOnce = nil
+		p.mu.Unlock()
+		return nil, err
+	}
+	cp := make([]models.Message, len(req.Messages))
+	copy(cp, req.Messages)
+	p.seen = append(p.seen, cp)
+	inTok := p.inputTokens
+	p.mu.Unlock()
+
+	ch := make(chan llm.StreamChunk, 1)
+	var u *llm.Usage
+	if inTok > 0 {
+		u = &llm.Usage{InputTokens: inTok, OutputTokens: 10, TotalTokens: inTok + 10}
+	}
+	ch <- llm.StreamChunk{
+		Message: &models.Message{Role: models.RoleAI, Content: "ok"},
+		Usage:   u,
+		Stop:    "end_turn",
+		Done:    true,
+	}
+	close(ch)
+	return ch, nil
+}
+
+func TestWindowPressure_HonorsProviderTokenAnchorAcrossWindowRollover(t *testing.T) {
+	carry := NewSessionCarry()
+	var msgs []models.Message
+	bigBody := strings.Repeat("中文日志内容", 600) + "\nTAIL_MARKER"
+	for i := 1; i <= 11; i++ {
+		msgs = append(msgs,
+			models.Message{Role: models.RoleHuman, Content: fmt.Sprintf("第%d轮排查", i)},
+			models.Message{
+				Role:       models.RoleTool,
+				Content:    bigBody,
+				ToolResult: &models.ToolResult{CallID: fmt.Sprintf("c%d", i), ToolName: "bash", Content: bigBody},
+			},
+		)
+	}
+
+	// Byte heuristic is ~12k tokens (< 75% of 30k = 22.5k), while provider reports 25k (83%).
+	p1 := &usageAnchorCaptureProvider{inputTokens: 25000}
+	a1 := New(AgentConfig{
+		LLMProvider:    p1,
+		Tools:          tools.NewRegistry(),
+		KeepFullTurns:  10,
+		ContextWindow:  30000,
+		Session:        carry,
+		NonInteractive: true,
+	})
+	res1, err := a1.Run(context.Background(), "s1", msgs)
+	if err != nil {
+		t.Fatalf("Run 1: %v", err)
+	}
+
+	// Turn 12 rolls the 10-turn window forward (len(runMessages) > len(windowed)).
+	msgs2 := append(res1.Messages, models.Message{Role: models.RoleHuman, Content: "第12轮继续分析"})
+	p2 := &usageAnchorCaptureProvider{inputTokens: 15000}
+	a2 := New(AgentConfig{
+		LLMProvider:    p2,
+		Tools:          tools.NewRegistry(),
+		KeepFullTurns:  10,
+		ContextWindow:  30000,
+		Session:        carry,
+		NonInteractive: true,
+	})
+	var compactEvts []*CompactStats
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for evt := range a2.Events() {
+			if evt.Type == AgentEventCompact && evt.CompactStats != nil {
+				compactEvts = append(compactEvts, evt.CompactStats)
+			}
+		}
+	}()
+	if _, err := a2.Run(context.Background(), "s1", msgs2); err != nil {
+		t.Fatalf("Run 2: %v", err)
+	}
+	<-done
+
+	if len(compactEvts) == 0 {
+		t.Fatal("expected guardWindowPressure to fire using carried provider token anchor across >10-turn window rollover")
+	}
+	sentBlob := joinContents(p2.seen[0])
+	if !strings.Contains(sentBlob, "[…trimmed to fit the context window…]") {
+		t.Fatalf("expected older kept tool bodies to be trimmed under provider-anchored window pressure")
+	}
+}
+
+func TestWindowPressure_TrimsLargeToolArgsAndOlderThinkingWithoutMutatingCanonical(t *testing.T) {
+	bigCode := strings.Repeat("func example() {}\n", 800)
+	bigThought := strings.Repeat("analyzing edge case ", 600)
+	msgs := []models.Message{
+		{Role: models.RoleHuman, Content: "implement feature"},
+		{
+			Role:           models.RoleAI,
+			ThinkingBlocks: []models.ThinkingBlock{{Thinking: bigThought, Signature: "sig-step-1"}},
+			ToolCalls: []models.ToolCall{{
+				ID:        "call-1",
+				Name:      "write_file",
+				Arguments: map[string]any{"path": "pkg/a.go", "content": bigCode},
+			}},
+		},
+		{
+			Role:       models.RoleTool,
+			Content:    "wrote pkg/a.go",
+			ToolResult: &models.ToolResult{CallID: "call-1", ToolName: "write_file", Status: models.CallStatusCompleted},
+		},
+		{
+			Role:           models.RoleAI,
+			ThinkingBlocks: []models.ThinkingBlock{{Thinking: "final step check", Signature: "sig-latest"}},
+			ToolCalls: []models.ToolCall{{
+				ID:        "call-2",
+				Name:      "read_file",
+				Arguments: map[string]any{"path": "pkg/b.go"},
+			}},
+		},
+		{
+			Role:       models.RoleTool,
+			Content:    "package b",
+			ToolResult: &models.ToolResult{CallID: "call-2", ToolName: "read_file", Status: models.CallStatusCompleted},
+		},
+	}
+
+	p := &usageAnchorCaptureProvider{}
+	a := New(AgentConfig{
+		LLMProvider:    p,
+		Tools:          tools.NewRegistry(),
+		KeepFullTurns:  10,
+		ContextWindow:  2500,
+		SystemPrompt:   "sys",
+		NonInteractive: true,
+	})
+	res, err := a.Run(context.Background(), "s1", msgs)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	sent := p.seen[0]
+	if _, ok := sent[1].ToolCalls[0].Arguments["_compacted"].(bool); !ok {
+		t.Fatalf("expected oversized write_file Arguments in sent view to be compacted, got %v", sent[1].ToolCalls[0].Arguments)
+	}
+	if sent[1].ToolCalls[0].Arguments["path"] != "pkg/a.go" {
+		t.Fatalf("expected compacted Arguments to retain file path, got %v", sent[1].ToolCalls[0].Arguments)
+	}
+	if len(sent[1].ThinkingBlocks) != 0 {
+		t.Fatalf("expected older active-turn ThinkingBlocks to be stripped under pressure, got %d", len(sent[1].ThinkingBlocks))
+	}
+	if len(sent[3].ThinkingBlocks) != 1 || sent[3].ThinkingBlocks[0].Signature != "sig-latest" {
+		t.Fatalf("latest assistant group ThinkingBlocks must remain intact, got %+v", sent[3].ThinkingBlocks)
+	}
+	if res.Messages[1].ToolCalls[0].Arguments["content"] != bigCode {
+		t.Fatal("canonical history ToolCalls.Arguments was mutated in place")
+	}
+	if len(res.Messages[1].ThinkingBlocks) != 1 {
+		t.Fatal("canonical history ThinkingBlocks was mutated in place")
+	}
+}
+
+func TestRenderSummaryTranscript_IncludesToolCallPathsAndFailedToolNames(t *testing.T) {
+	msgs := []models.Message{
+		{Role: models.RoleHuman, Content: "fix compaction metering"},
+		{
+			Role: models.RoleAI,
+			ToolCalls: []models.ToolCall{
+				{ID: "c1", Name: "read_file", Arguments: map[string]any{"path": "pkg/agent/compact.go"}},
+				{ID: "c2", Name: "edit_file", Arguments: map[string]any{"path": "pkg/agent/session_window.go", "old_string": "a", "new_string": "b"}},
+			},
+		},
+		{
+			Role:       models.RoleTool,
+			Content:    "exit status 1: TestFoo failed",
+			ToolResult: &models.ToolResult{CallID: "c3", ToolName: "bash", Status: models.CallStatusFailed},
+		},
+	}
+	got := renderSummaryTranscript(msgs)
+	for _, want := range []string{"pkg/agent/compact.go", "pkg/agent/session_window.go", "[bash failed]"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("renderSummaryTranscript missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestGeminiOverflow_EmitsCompactEventAndCompactsShortTextLargeToolArgs(t *testing.T) {
+	bigArgs := map[string]any{"path": "pkg/big.go", "content": strings.Repeat("x", 12000)}
+	msgs := []models.Message{
+		{ID: "h1", SessionID: "s1", Role: models.RoleHuman, Content: "write big file"},
+		{
+			ID: "a1", SessionID: "s1", Role: models.RoleAI, Content: "Writing file:",
+			ToolCalls: []models.ToolCall{{ID: "c1", Name: "write_file", Arguments: bigArgs}},
+		},
+		{
+			ID: "t1", SessionID: "s1", Role: models.RoleTool, Content: "ok",
+			ToolResult: &models.ToolResult{CallID: "c1", ToolName: "write_file", Status: models.CallStatusCompleted},
+		},
+		{ID: "h2", SessionID: "s1", Role: models.RoleHuman, Content: "verify"},
+	}
+	p := &usageAnchorCaptureProvider{
+		errOnce: fmt.Errorf("Error 400: The input token count (1050000) exceeds the maximum number of tokens allowed (1048576)."),
+	}
+	a := New(AgentConfig{
+		LLMProvider:    p,
+		Tools:          tools.NewRegistry(),
+		KeepFullTurns:  10,
+		ContextWindow:  1048576,
+		NonInteractive: true,
+	})
+	var compactEvents int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for evt := range a.Events() {
+			if evt.Type == AgentEventCompact {
+				compactEvents++
+			}
+		}
+	}()
+	res, err := a.Run(context.Background(), "s1", msgs)
+	if err != nil {
+		t.Fatalf("Run failed on Gemini overflow instead of compacting and retrying: %v", err)
+	}
+	<-done
+	if compactEvents != 1 {
+		t.Fatalf("compactEvents = %d, want 1", compactEvents)
+	}
+	if _, ok := res.Messages[1].ToolCalls[0].Arguments["_compacted"].(bool); !ok {
+		t.Fatalf("expected large write_file args with short assistant text to compact on overflow, got %v", res.Messages[1].ToolCalls[0].Arguments)
+	}
+}

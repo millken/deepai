@@ -1496,10 +1496,10 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 		Content:   userInput,
 		Images:    images,
 	}
-	if !continuation {
-		if err := r.appendMessage(userMsg); err != nil {
-			slog.Warn("append user message", "err", err)
-		}
+	if continuation {
+		userMsg.Metadata = map[string]string{metaEphemeral: "true"}
+	} else if err := r.appendMessage(userMsg); err != nil {
+		slog.Warn("append user message", "err", err)
 	}
 	r.sess.Messages = append(r.sess.Messages, userMsg)
 
@@ -1573,8 +1573,9 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 	}
 	r.fireHooks(hook.EventTurnStart, userInput)
 
-	// Remember message count before agent run to only persist new messages.
+	// Remember prior history so we only rewrite existing rows when in-place compaction mutated them.
 	prevMsgCount := len(r.sess.Messages)
+	prevPrefix := slices.Clone(r.sess.Messages)
 
 	// Start event draining goroutine BEFORE Run().
 	events := make(chan agent.AgentEvent, 128)
@@ -1738,8 +1739,12 @@ EventLoop:
 	// never gated this loop at all — a turn that noticed the loss and
 	// unwound still reached here and wrote its whole batch to whoever now
 	// owns the session).
-	for _, msg := range r.sess.Messages[prevMsgCount:] {
-		_ = r.appendMessage(msg)
+	if messagesPrefixChanged(prevPrefix, r.sess.Messages) {
+		_ = r.replacePersistedMessages(r.sess.ID, r.sess.Messages)
+	} else {
+		for _, msg := range r.sess.Messages[prevMsgCount:] {
+			_ = r.appendMessage(msg)
+		}
 	}
 
 	// Sync plan mode both directions (M4-3): the agent may have exited plan
@@ -1817,7 +1822,7 @@ const lockLostRejectMsg = "  操作已取消：会话锁已丢失，继续写入
 // notification for this is the persistent lock-lost banner (onLockLost),
 // not a per-message rejection.
 func (r *ChatRepl) appendMessage(msg models.Message) error {
-	if r.lockState.isSuspended() {
+	if r.lockState.isSuspended() || msg.Metadata[metaEphemeral] == "true" {
 		return nil
 	}
 	return r.sessMgr.AppendMessage(r.sess.ID, msg)
@@ -2222,10 +2227,45 @@ func (r *ChatRepl) syncContextTokens(tokens int) {
 	}
 }
 
+func messagesPrefixChanged(prev, cur []models.Message) bool {
+	if len(cur) < len(prev) {
+		return true
+	}
+	for i := range prev {
+		if prev[i].ID != cur[i].ID || prev[i].Role != cur[i].Role || prev[i].Content != cur[i].Content || len(prev[i].ToolCalls) != len(cur[i].ToolCalls) {
+			return true
+		}
+		for j := range prev[i].ToolCalls {
+			_, prevComp := prev[i].ToolCalls[j].Arguments["_compacted"]
+			_, curComp := cur[i].ToolCalls[j].Arguments["_compacted"]
+			if prevComp != curComp {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const metaEphemeral = "ephemeral"
+
+func filterPersistableMessages(msgs []models.Message) []models.Message {
+	if !slices.ContainsFunc(msgs, func(m models.Message) bool { return m.Metadata[metaEphemeral] == "true" }) {
+		return msgs
+	}
+	out := make([]models.Message, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Metadata[metaEphemeral] != "true" {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func (r *ChatRepl) replacePersistedMessages(sessionID string, msgs []models.Message) error {
-	if r.sessMgr == nil {
+	if r.sessMgr == nil || r.lockState.isSuspended() {
 		return nil
 	}
+	msgs = filterPersistableMessages(msgs)
 	if rep, ok := r.sessMgr.(sessionMessageReplacer); ok {
 		return rep.ReplaceMessages(sessionID, msgs)
 	}
@@ -2882,7 +2922,7 @@ func (r *ChatRepl) undoLastTurn() {
 	// carry rather than only its anchors, matching /clear and /new.
 	r.carry = agent.NewSessionCarry()
 	r.lastPlanFile = ""
-	r.syncContextTokens(agent.EstimateMessagesTokens(r.sess.Messages))
+	r.syncContextTokens(agent.EstimateActiveContextTokens(r.sess.Messages, r.cfg.KeepFullTurns, r.carry))
 	r.ui.Info(fmt.Sprintf("  Undone %d messages.", removed))
 }
 
@@ -3010,7 +3050,7 @@ func (r *ChatRepl) statusText() string {
 	fmt.Fprintf(&sb, "  Reasoning effort: %s\n", r.effectiveEffortDetail())
 	estTok := 0
 	if r.sess != nil {
-		estTok = agent.EstimateMessagesTokens(r.sess.Messages)
+		estTok = agent.EstimateActiveContextTokens(r.sess.Messages, r.cfg.KeepFullTurns, r.carry)
 	}
 	ctxWin := r.currentContextWindow()
 	ctxLine := fmt.Sprintf("  Context: ~%s tokens", formatTokensPrecise(estTok))
