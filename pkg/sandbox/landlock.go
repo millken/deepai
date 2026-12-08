@@ -116,7 +116,7 @@ func addLandlockRule(rulesetFD int, path string, access uint64) error {
 
 func createRuleset() (int, error) {
 	attr := unix.LandlockRulesetAttr{
-		Access_fs: landlockAccessFS,
+		Handled_access_fs: landlockAccessFS,
 	}
 	return landlockCreateRuleset(&attr, unsafe.Sizeof(attr), 0)
 }
