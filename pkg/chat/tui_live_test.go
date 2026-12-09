@@ -256,7 +256,7 @@ func TestFitDisplayCol_AlignsCJKAndASCII(t *testing.T) {
 			{ID: "20261208_150000_cccc", Title: "english session title", MsgCount: 108, CreatedAt: now},
 		}},
 	}
-	lines := strings.Split(strings.TrimRight(plain(r.sessionListText()), "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(plain(r.sessionListText(false)), "\n"), "\n")
 	if len(lines) < 4 {
 		t.Fatalf("unexpected sessionListText output:\n%s", strings.Join(lines, "\n"))
 	}

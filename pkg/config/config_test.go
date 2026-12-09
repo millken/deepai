@@ -99,3 +99,38 @@ func TestInstructionsPaths(t *testing.T) {
 		t.Errorf("ProjectInstructions(%q) = %q, want %q", workDir, got, wantProject)
 	}
 }
+
+func TestInputHistoryFileForDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	if got, want := InputHistoryFileForDir(""), InputHistoryFile(); got != want {
+		t.Errorf("InputHistoryFileForDir(\"\") = %q, want %q", got, want)
+	}
+
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	histA := InputHistoryFileForDir(dirA)
+	histB := InputHistoryFileForDir(dirB)
+
+	if histA == histB {
+		t.Fatalf("distinct dirs produced identical history path %q", histA)
+	}
+	wantPrefix := filepath.Join(home, ".deepai", "history") + string(filepath.Separator)
+	if filepath.Dir(histA)+string(filepath.Separator) != wantPrefix {
+		t.Errorf("histA = %q, want under %q", histA, wantPrefix)
+	}
+
+	// Trailing slash and symlink to the same directory must resolve to the same file.
+	if got := InputHistoryFileForDir(dirA + string(filepath.Separator)); got != histA {
+		t.Errorf("trailing slash path = %q, want %q", got, histA)
+	}
+	link := filepath.Join(t.TempDir(), "link-to-a")
+	if err := os.Symlink(dirA, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if got := InputHistoryFileForDir(link); got != histA {
+		t.Errorf("symlink path = %q, want %q", got, histA)
+	}
+}

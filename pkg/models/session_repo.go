@@ -46,6 +46,8 @@ type SessionRepository interface {
 	Delete(id string) error
 	Rename(id, title string) error
 	ListRecent(limit int) ([]SessionMeta, error)
+	// ListRecentInDir is ListRecent scoped to sessions created in cwd.
+	ListRecentInDir(cwd string, limit int) ([]SessionMeta, error)
 	Search(query string, limit int) ([]SessionMeta, error)
 	Stats() (SessionStats, error)
 	Prune(olderThanDays int, dryRun bool) (int, error)

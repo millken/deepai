@@ -594,6 +594,24 @@ func (s *SQLiteSessionStore) ListRecent(limit int) ([]models.SessionMeta, error)
 	return scanSessionMetas(rows)
 }
 
+func (s *SQLiteSessionStore) ListRecentInDir(cwd string, limit int) ([]models.SessionMeta, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	norm := normalizeCWD(cwd)
+	rows, err := s.db.Query(`
+		SELECT s.id, s.title, s.cwd, COUNT(m.id) AS msg_count, s.created_at, s.updated_at
+		FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
+		WHERE s.cwd = ? OR s.cwd = ?
+		GROUP BY s.id ORDER BY s.updated_at DESC, s.id DESC LIMIT ?
+	`, norm, cwd, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions in dir: %w", err)
+	}
+	defer rows.Close()
+	return scanSessionMetas(rows)
+}
+
 // ---------------------------------------------------------------------------
 // Search (FTS5)
 // ---------------------------------------------------------------------------

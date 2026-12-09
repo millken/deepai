@@ -54,7 +54,7 @@ func registerResumeFlag(cmd *cobra.Command) {
 // deepai process holds, and --continue-any widens -c from "latest session in
 // this directory" back to the old, unscoped "latest session anywhere".
 func registerSessionLockFlags(cmd *cobra.Command) {
-	cmd.Flags().BoolVar(&chatFlags.ContinueAny, "continue-any", false, "With --continue, resume the most recent session from any directory (pre-fix, unscoped behavior)")
+	cmd.Flags().BoolVar(&chatFlags.ContinueAny, "continue-any", false, "With --continue or --resume, include sessions from any directory (unscoped)")
 	cmd.Flags().BoolVar(&chatFlags.Fork, "fork", false, "If the resolved session is locked by another deepai process, copy its history into a new session instead of failing")
 	cmd.Flags().BoolVar(&chatFlags.Force, "force", false, "Take over a session lock held by another deepai process (unsafe if that process is still running)")
 }
@@ -313,9 +313,14 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 	// memory/preference extraction in the CLI.
 	mustRegisterTool(registry, builtin.MemoryFileTool(workDir))
 
-	// Handle -r with no argument: interactive picker.
+	// Handle -r with no argument: interactive picker (scoped to workDir by
+	// default; --continue-any widens it to all directories).
 	if resume == resumePickerSentinel {
-		sess, err := chat.PickSession(sessStore)
+		pickerCWD := workDir
+		if continueAny {
+			pickerCWD = ""
+		}
+		sess, err := chat.PickSession(sessStore, pickerCWD)
 		if err != nil {
 			return err
 		}
@@ -362,7 +367,7 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 		ToolOffloadBytes:       cfg.ToolOffloadBytes,
 		ToolSearch:             toolSearchEnabled(),
 		SessionRepo:            sessStore,
-		InputHistoryFile:       InputHistoryFile(),
+		InputHistoryFile:       InputHistoryFileForDir(workDir),
 		SandboxBaseDir:         SandboxDir(),
 		MCPReport:              startupReport,
 		Commands:               commands,

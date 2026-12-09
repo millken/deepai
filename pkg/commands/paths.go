@@ -19,8 +19,11 @@ func SandboxDir() string { return config.SandboxDir() }
 // DBFile returns the path to the unified SQLite database.
 func DBFile() string { return config.DBFile() }
 
-// InputHistoryFile returns the path to the CLI input history file.
+// InputHistoryFile returns the path to the global CLI input history file.
 func InputHistoryFile() string { return config.InputHistoryFile() }
+
+// InputHistoryFileForDir returns the project-scoped CLI input history file for workDir.
+func InputHistoryFileForDir(workDir string) string { return config.InputHistoryFileForDir(workDir) }
 
 // LogsDir returns the path to ~/.deepai/logs.
 func LogsDir() string { return config.LogsDir() }

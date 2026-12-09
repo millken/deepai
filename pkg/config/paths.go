@@ -1,6 +1,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,9 +55,25 @@ func DBFile() string {
 	return filepath.Join(Home(), "deepai.db")
 }
 
-// InputHistoryFile returns the path to the CLI input history file.
+// InputHistoryFile returns the path to the global CLI input history file.
 func InputHistoryFile() string {
 	return filepath.Join(Home(), "input_history")
+}
+
+// InputHistoryFileForDir returns the project-scoped CLI input history file
+// under ~/.deepai/history/<hash> for workDir (with symlinks resolved and cleaned).
+// Falls back to the global InputHistoryFile when workDir is empty.
+func InputHistoryFileForDir(workDir string) string {
+	if workDir == "" {
+		return InputHistoryFile()
+	}
+	canonical := workDir
+	if resolved, err := filepath.EvalSymlinks(workDir); err == nil {
+		canonical = resolved
+	}
+	canonical = filepath.Clean(canonical)
+	sum := sha256.Sum256([]byte(canonical))
+	return filepath.Join(Home(), "history", hex.EncodeToString(sum[:16]))
 }
 
 // LogsDir returns the path to ~/.deepai/logs.

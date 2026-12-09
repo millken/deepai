@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -59,6 +60,9 @@ func (h *historyStore) LoadHistoryFile(path string) {
 // Errors are silently ignored.
 func (h *historyStore) SaveHistoryFile() {
 	if h.historyPath == "" || len(h.history) == 0 {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(h.historyPath), 0700); err != nil {
 		return
 	}
 	f, err := os.OpenFile(h.historyPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)

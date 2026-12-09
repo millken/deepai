@@ -11,19 +11,36 @@ import (
 )
 
 // PickSession shows an interactive session picker and returns the selected session.
+// When cwd is non-empty, only sessions from that working directory are listed.
 // Falls back to the latest session in non-TTY environments.
-func PickSession(repo models.SessionRepository) (*models.Session, error) {
-	metas, err := repo.ListRecent(50)
+func PickSession(repo models.SessionRepository, cwd string) (*models.Session, error) {
+	var (
+		metas []models.SessionMeta
+		err   error
+	)
+	if cwd != "" {
+		metas, err = repo.ListRecentInDir(cwd, 50)
+	} else {
+		metas, err = repo.ListRecent(50)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
 	if len(metas) == 0 {
+		if cwd != "" {
+			return nil, fmt.Errorf("当前目录没有会话记录（可用 --continue-any 查看全部目录的会话）")
+		}
 		return nil, fmt.Errorf("没有会话记录")
 	}
 
 	// Non-TTY: return latest.
 	if !isTTY() {
-		sess, err := repo.Latest()
+		var sess *models.Session
+		if cwd != "" {
+			sess, err = repo.LatestInDir(cwd)
+		} else {
+			sess, err = repo.Latest()
+		}
 		if err != nil {
 			return nil, err
 		}

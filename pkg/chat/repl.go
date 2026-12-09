@@ -2024,7 +2024,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.saveSession()
 		r.ui.Info("  会话已保存。")
 	case "sessions":
-		r.ui.Info(r.sessionListText())
+		r.ui.Info(r.sessionListText(strings.EqualFold(cmd.Args, "all")))
 	case "undo":
 		r.undoLastTurn()
 	case "plan":
@@ -2927,15 +2927,27 @@ func (r *ChatRepl) undoLastTurn() {
 }
 
 // sessionListText renders the recent-session list as a string.
-func (r *ChatRepl) sessionListText() string {
+// Scoped to r.cfg.WorkDir by default unless allDirs is true.
+func (r *ChatRepl) sessionListText(allDirs bool) string {
 	if r.sessMgr == nil {
 		return "  未配置会话存储。"
 	}
-	metas, err := r.sessMgr.ListRecent(20)
+	var (
+		metas []models.SessionMeta
+		err   error
+	)
+	if !allDirs && r.cfg.WorkDir != "" {
+		metas, err = r.sessMgr.ListRecentInDir(r.cfg.WorkDir, 20)
+	} else {
+		metas, err = r.sessMgr.ListRecent(20)
+	}
 	if err != nil {
 		return fmt.Sprintf("  列出会话失败：%v", err)
 	}
 	if len(metas) == 0 {
+		if !allDirs && r.cfg.WorkDir != "" {
+			return "  当前目录没有会话记录（/sessions all 可查看全部目录）。"
+		}
 		return "  没有会话记录。"
 	}
 	styles := DefaultStyles()

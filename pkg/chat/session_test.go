@@ -511,6 +511,149 @@ func TestListRecent_IncludesCWD(t *testing.T) {
 	}
 }
 
+func TestListRecentInDir_ScopesByCWD(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+
+	realA := t.TempDir()
+	realB := t.TempDir()
+	linkA := filepath.Join(t.TempDir(), "link-a")
+	if err := os.Symlink(realA, linkA); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	sA1, err := store.Create(models.CreateOpts{CWD: realA, Title: "a1"})
+	if err != nil {
+		t.Fatalf("Create a1: %v", err)
+	}
+	if _, err := store.Create(models.CreateOpts{CWD: realB, Title: "b1"}); err != nil {
+		t.Fatalf("Create b1: %v", err)
+	}
+	sA2, err := store.Create(models.CreateOpts{CWD: linkA, Title: "a2"})
+	if err != nil {
+		t.Fatalf("Create a2: %v", err)
+	}
+
+	metas, err := store.ListRecentInDir(realA+string(filepath.Separator), 10)
+	if err != nil {
+		t.Fatalf("ListRecentInDir: %v", err)
+	}
+	if len(metas) != 2 {
+		t.Fatalf("ListRecentInDir(realA) returned %d metas, want 2: %+v", len(metas), metas)
+	}
+	if metas[0].ID != sA2.ID || metas[1].ID != sA1.ID {
+		t.Errorf("ListRecentInDir order = [%s, %s], want [%s, %s]", metas[0].ID, metas[1].ID, sA2.ID, sA1.ID)
+	}
+
+	none, err := store.ListRecentInDir(t.TempDir(), 10)
+	if err != nil {
+		t.Fatalf("ListRecentInDir empty: %v", err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("ListRecentInDir(empty) = %+v, want empty", none)
+	}
+}
+
+func TestPickSession_NonTTYScopesByCWD(t *testing.T) {
+	// go test connects stdin to /dev/null (a char device), so swap in a pipe to
+	// exercise the non-TTY path deterministically.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	origStdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = origStdin
+		_ = r.Close()
+		_ = w.Close()
+	})
+
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+
+	sA, err := store.Create(models.CreateOpts{CWD: dirA, Title: "proj-a"})
+	if err != nil {
+		t.Fatalf("Create A: %v", err)
+	}
+	sB, err := store.Create(models.CreateOpts{CWD: dirB, Title: "proj-b"})
+	if err != nil {
+		t.Fatalf("Create B: %v", err)
+	}
+
+	got, err := PickSession(store, dirA)
+	if err != nil {
+		t.Fatalf("PickSession(dirA): %v", err)
+	}
+	if got.ID != sA.ID {
+		t.Errorf("PickSession(dirA) = %q, want %q", got.ID, sA.ID)
+	}
+
+	// Empty dir fails with guidance to use --continue-any.
+	if _, err := PickSession(store, t.TempDir()); err == nil || !strings.Contains(err.Error(), "--continue-any") {
+		t.Errorf("PickSession(empty) err = %v, want error mentioning --continue-any", err)
+	}
+
+	// Unscoped (cwd == "") returns global latest (sB).
+	gotGlobal, err := PickSession(store, "")
+	if err != nil {
+		t.Fatalf("PickSession(\"\"): %v", err)
+	}
+	if gotGlobal.ID != sB.ID {
+		t.Errorf("PickSession(\"\") = %q, want %q", gotGlobal.ID, sB.ID)
+	}
+}
+
+func TestHistoryStore_SaveCreatesParentDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "history", "proj-hash")
+	hs := newHistoryStore()
+	hs.LoadHistoryFile(path)
+	hs.history = []string{"second", "first"}
+	hs.SaveHistoryFile()
+
+	reloaded := newHistoryStore()
+	reloaded.LoadHistoryFile(path)
+	if len(reloaded.history) != 2 || reloaded.history[0] != "second" || reloaded.history[1] != "first" {
+		t.Fatalf("reloaded history = %v, want [second first]", reloaded.history)
+	}
+}
+
+func TestSessionListText_ScopesByWorkDir(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+
+	sA, err := store.Create(models.CreateOpts{CWD: dirA, Title: "alpha-session"})
+	if err != nil {
+		t.Fatalf("Create A: %v", err)
+	}
+	sB, err := store.Create(models.CreateOpts{CWD: dirB, Title: "beta-session"})
+	if err != nil {
+		t.Fatalf("Create B: %v", err)
+	}
+
+	r := &ChatRepl{
+		cfg:     ReplConfig{WorkDir: dirA},
+		sess:    sA,
+		sessMgr: store,
+	}
+
+	scoped := r.sessionListText(false)
+	if !strings.Contains(scoped, sA.ID) || strings.Contains(scoped, sB.ID) {
+		t.Errorf("sessionListText(false) should contain only dirA session %q, got:\n%s", sA.ID, scoped)
+	}
+
+	all := r.sessionListText(true)
+	if !strings.Contains(all, sA.ID) || !strings.Contains(all, sB.ID) {
+		t.Errorf("sessionListText(true) should contain both %q and %q, got:\n%s", sA.ID, sB.ID, all)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Session locking — acceptance points 1-5
 // ---------------------------------------------------------------------------
