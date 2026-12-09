@@ -225,6 +225,7 @@ func (s *Sandbox) Exec(ctx context.Context, cmd string, timeout time.Duration) (
 		stderr:   stderr.String(),
 		exitCode: exitCode(command.ProcessState, waitErr),
 		duration: time.Since(started),
+		signal:   processSignal(command.ProcessState),
 	}
 
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
@@ -393,6 +394,15 @@ func exitCode(state *os.ProcessState, waitErr error) int {
 	return -1
 }
 
+// processSignal is os.ProcessState.String() for a process that did not exit
+// on its own; "" when it exited (or never started, which leaves no state).
+func processSignal(state *os.ProcessState) string {
+	if state == nil || state.ExitCode() >= 0 {
+		return ""
+	}
+	return state.String()
+}
+
 func normalizeConfig(cfg Config) Config {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultTimeout
@@ -532,5 +542,5 @@ func ExecDirect(ctx context.Context, cmd string, timeout time.Duration) (*Result
 	// yields context.Canceled and is deliberately not reported as a timeout.
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 
-	return NewResult(stdoutBuf.String(), stderrBuf.String(), exitCode, duration, nil).WithTimedOut(timedOut), nil
+	return NewResult(stdoutBuf.String(), stderrBuf.String(), exitCode, duration, nil).WithTimedOut(timedOut).WithSignal(processSignal(execCmd.ProcessState)), nil
 }

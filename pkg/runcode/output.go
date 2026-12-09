@@ -20,7 +20,8 @@ const (
 	failureTextMax     = 16 << 10
 )
 
-// Render builds the run_code ToolResult Content/Error from a RunOutput (§6.3):
+// Render builds the run_code ToolResult Content/Error from a RunOutput (§6.3),
+// with note completing the timeout text (see timeoutNote):
 //
 //	run_code ok — 9 tool calls in 2.4s (grep×3, read_file×4, …)
 //	result:
@@ -35,7 +36,7 @@ const (
 // Handler contract (§6.2): never return err — Error carries the same full
 // text as Content on failure (toolMessageContent shows Error INSTEAD OF
 // Content, and runOneTool discards Content on err).
-func Render(out RunOutput, script string) models.ToolResult {
+func Render(out RunOutput, script string, note string) models.ToolResult {
 	var b strings.Builder
 	outcomeWord := string(out.Outcome)
 	status := models.CallStatusCompleted
@@ -54,9 +55,9 @@ func Render(out RunOutput, script string) models.ToolResult {
 		b.WriteString("\nerror:\n")
 		errText := out.Err
 		if errText == "" {
-			errText = outcomeText(out.Outcome)
+			errText = outcomeText(out.Outcome, note)
 		} else {
-			errText = errText + "\n(" + outcomeText(out.Outcome) + ")"
+			errText = errText + "\n(" + outcomeText(out.Outcome, note) + ")"
 		}
 		b.WriteString(errText)
 	}
@@ -84,10 +85,10 @@ func Render(out RunOutput, script string) models.ToolResult {
 	return res
 }
 
-func outcomeText(o Outcome) string {
+func outcomeText(o Outcome, note string) string {
 	switch o {
 	case OutcomeTimeout:
-		return "script timed out"
+		return "script timed out" + note
 	case OutcomeCallLimit:
 		return "tool call limit exceeded"
 	case OutcomeMemory:

@@ -459,15 +459,30 @@ func TestRunCodeHandlerInfiniteLoop(t *testing.T) {
 	if res.Error != res.Content {
 		t.Fatal("Error must carry the same text as Content on failure")
 	}
+	if !strings.Contains(res.Error, "script timed out after the 1s budget") {
+		t.Fatalf("timeout text must name the budget that was in force: %q", res.Error)
+	}
 	lines := strings.Split(strings.TrimRight(res.Content, "\n"), "\n")
 	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "writes:") {
 		t.Fatalf("last line %q, want writes:…", last)
 	}
 }
 
+// TestScriptLimitsKeepRequestedTimeout: clampInt caps timeout_sec silently;
+// the requested value must survive so the timeout text can say so.
+func TestScriptLimitsKeepRequestedTimeout(t *testing.T) {
+	lim, requested := scriptLimits(map[string]any{"timeout_sec": 700.0})
+	if lim.Timeout != maxTimeoutSec*time.Second || requested != 700 {
+		t.Fatalf("scriptLimits = %v, %v; want the %ds cap and the requested 700", lim.Timeout, requested, maxTimeoutSec)
+	}
+	if note := timeoutNote(requested, lim.Timeout); !strings.Contains(note, "timeout_sec=700 clamped to the 600s max") {
+		t.Fatalf("timeoutNote = %q, want the clamp spelled out", note)
+	}
+}
+
 // Criterion 28: no writes renders a trailing "writes: none".
 func TestRenderWritesNone(t *testing.T) {
-	res := Render(RunOutput{Outcome: OutcomeOK, Value: "x"}, "s")
+	res := Render(RunOutput{Outcome: OutcomeOK, Value: "x"}, "s", "")
 	lines := strings.Split(strings.TrimRight(res.Content, "\n"), "\n")
 	if last := lines[len(lines)-1]; last != "writes: none" {
 		t.Fatalf("last line = %q", last)
@@ -546,7 +561,7 @@ func TestRenderPreservesStructuredReturnAbove2KiB(t *testing.T) {
 	if out.Outcome != OutcomeOK {
 		t.Fatalf("outcome=%s err=%s", out.Outcome, out.Err)
 	}
-	res := Render(out, "s")
+	res := Render(out, "s", "")
 	if strings.Contains(res.Content, "[truncated:") {
 		t.Fatalf("structured return (~5 KiB) was truncated inside Render:\n%s", res.Content)
 	}
@@ -562,7 +577,7 @@ func TestRenderStringReturnVerbatim(t *testing.T) {
 	if out.Outcome != OutcomeOK {
 		t.Fatalf("outcome=%s err=%s", out.Outcome, out.Err)
 	}
-	res := Render(out, "s")
+	res := Render(out, "s", "")
 	wantBlock := "result:\n===== a.go =====\n1\tif a < b && c > d {\n2\t\treturn \"ok\"\n3\t}\nwrites: none"
 	if !strings.Contains(res.Content, wantBlock) {
 		t.Fatalf("expected verbatim multi-line string without JSON escaping:\ngot:\n%s\nwant substring:\n%s", res.Content, wantBlock)
@@ -580,7 +595,7 @@ func TestRenderStructuredReturnNoHTMLEscape(t *testing.T) {
 	res := Render(RunOutput{
 		Outcome: OutcomeOK,
 		Value:   map[string]any{"expr": "a < b && c > d"},
-	}, "s")
+	}, "s", "")
 	if !strings.Contains(res.Content, `{"expr":"a < b && c > d"}`) {
 		t.Fatalf("expected unescaped HTML operators in JSON object:\n%s", res.Content)
 	}
@@ -636,7 +651,7 @@ func TestLargeLogsOnFailureStillCappedAndKeepWrites(t *testing.T) {
 			Seq: 1, Tool: "edit_file", Status: JournalCompleted, Write: true,
 			args: map[string]any{"path": "a.go"},
 		}},
-	}, "s")
+	}, "s", "")
 	if res.Status != models.CallStatusFailed {
 		t.Fatalf("status = %s, want failed", res.Status)
 	}
