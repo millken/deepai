@@ -576,7 +576,7 @@ func (r *ChatRepl) reviewGate(parentCtx context.Context, initialRequest string, 
 	}
 	if after.root == "" && !r.reviewNonGitWarned {
 		r.reviewNonGitWarned = true
-		r.ui.Info("  review: not a git worktree — bash-side edits are invisible to attribution, and reviewer writes cannot be detected")
+		r.ui.Info("  审查：不是 git 工作树——bash 侧的改动无法归因，也检测不到审查者的写入")
 	}
 
 	verdict, outcome := r.dispatchReview(parentCtx, initialRequest, scope, after, before, r.reviewPrev)
@@ -587,13 +587,13 @@ func (r *ChatRepl) reviewGate(parentCtx context.Context, initialRequest string, 
 	if isPassVerdict(verdict) {
 		r.carry.ClearEditedFiles()
 		r.reviewPrev = nil
-		r.ui.Info("  review: pass — " + verdictSummary(verdict))
+		r.ui.Info("  审查：通过 — " + verdictSummary(verdict))
 		return gateResult{passed: true}
 	}
 	if round >= maxReviewRounds {
 		r.reviewPrev = nil
 		r.presentIssues(fmt.Sprintf(
-			"  review: STILL FAILING after %d fix rounds — human judgment needed. Unresolved issues:", maxReviewRounds), verdict)
+			"  审查：经 %d 轮修复仍未通过——需要人工判断。未解决的问题：", maxReviewRounds), verdict)
 		return gateResult{}
 	}
 	// Carried into the next round's reviewer so it verifies these findings
@@ -601,7 +601,7 @@ func (r *ChatRepl) reviewGate(parentCtx context.Context, initialRequest string, 
 	// the implementer rebutted is judged on the rebuttal's merits rather than
 	// silently re-reported in different words.
 	r.reviewPrev = verdict
-	r.ui.Info(fmt.Sprintf("  review: %d issue(s) — entering fix round %d/%d", len(verdict.Issues), round+1, maxReviewRounds))
+	r.ui.Info(fmt.Sprintf("  审查：%d 个问题——进入第 %d/%d 轮修复", len(verdict.Issues), round+1, maxReviewRounds))
 	return gateResult{next: synthesizeFixMessage(round+1, verdict)}
 }
 
@@ -617,7 +617,7 @@ func (r *ChatRepl) reviewGate(parentCtx context.Context, initialRequest string, 
 func (r *ChatRepl) dispatchReview(parentCtx context.Context, initialRequest string, scope []string, snap, base worktreeSnapshot, prev *agent.ReviewResult) (*agent.ReviewResult, reviewOutcome) {
 	diff, oversized := buildReviewDiff(r.cfg.WorkDir, snap, base, scope)
 	if oversized {
-		r.ui.Info(fmt.Sprintf("  review: change set exceeds %dKB of diff — NOT reviewed; consider reviewing in smaller batches", reviewDiffByteCap>>10))
+		r.ui.Info(fmt.Sprintf("  审查：改动超过 %dKB diff——未审查；建议分批审查", reviewDiffByteCap>>10))
 		return nil, reviewFailedTerminal
 	}
 	// context_files may only ever contain readable regular files.
@@ -677,7 +677,7 @@ func verdictSummary(v *agent.ReviewResult) string {
 	if s := strings.TrimSpace(v.Summary); s != "" {
 		return s
 	}
-	return "no reproducible failure scenario found"
+	return "未发现可复现的失败场景"
 }
 
 // executeReviewerTask runs one reviewer task outside a user turn and commits
@@ -730,7 +730,7 @@ func (r *ChatRepl) runReview(parentCtx context.Context, in reviewPromptInput, co
 	}
 
 	args := map[string]any{
-		"description":      "Adversarial correctness review",
+		"description":      "对抗式正确性审查",
 		"agent_type":       string(agent.AgentTypeCorrectnessReviewer),
 		"prompt":           buildReviewPrompt(in),
 		"reasoning_effort": effort,
@@ -775,12 +775,12 @@ func (r *ChatRepl) runReview(parentCtx context.Context, in reviewPromptInput, co
 		// into the next diff as if the implementer had made them.
 		if tampered := takeWorktreeSnapshot(r.cfg.WorkDir).changesSince(preReview); len(tampered) > 0 {
 			r.ui.Info(fmt.Sprintf(
-				"  review: reviewer modified the working tree (%s) — verdict DISCARDED, changes are unreviewed; inspect these files",
+				"  审查：审查者修改了工作树（%s）——结论已丢弃，改动未经审查；请检查这些文件",
 				strings.Join(relToWorkDir(r.cfg.WorkDir, tampered), ", ")))
 			return nil, reviewFailedTerminal
 		}
 		if turnErr != nil && turnErr.cancelled {
-			r.ui.Info("  review: skipped (interrupted) — changes are unreviewed")
+			r.ui.Info("  审查：已跳过（被中断）——改动未经审查")
 			return nil, reviewInterrupted
 		}
 		if execErr != nil {
@@ -791,15 +791,15 @@ func (r *ChatRepl) runReview(parentCtx context.Context, in reviewPromptInput, co
 			// a retry just doubles the wait.
 			if isReviewDeadline(execErr) {
 				r.ui.Info(fmt.Sprintf(
-					"  review: reviewer hit its %s deadline — changes are unreviewed (raise review_timeout in config.yaml, or narrow the change)",
+					"  审查：审查者超出 %s 时限——改动未经审查（可在 config.yaml 调大 review_timeout，或缩小改动范围）",
 					timeout))
 				return nil, reviewFailedTerminal
 			}
 			if attempt == 0 {
-				r.ui.Info(fmt.Sprintf("  review: reviewer failed (%v) — retrying once", execErr))
+				r.ui.Info(fmt.Sprintf("  审查：审查者失败（%v）——重试一次", execErr))
 				continue
 			}
-			r.ui.Info(fmt.Sprintf("  review: reviewer failed (%v) — changes are unreviewed", execErr))
+			r.ui.Info(fmt.Sprintf("  审查：审查者失败（%v）——改动未经审查", execErr))
 			return nil, reviewFailedTransient
 		}
 
@@ -807,10 +807,10 @@ func (r *ChatRepl) runReview(parentCtx context.Context, in reviewPromptInput, co
 		verdict, err := agent.ParseOutput[agent.ReviewResult](schema, result.Content)
 		if err != nil {
 			if attempt == 0 {
-				r.ui.Info(fmt.Sprintf("  review: verdict unparseable (%v) — retrying once", err))
+				r.ui.Info(fmt.Sprintf("  审查：结论无法解析（%v）——重试一次", err))
 				continue
 			}
-			r.ui.Info(fmt.Sprintf("  review: verdict unparseable (%v) — changes are unreviewed", err))
+			r.ui.Info(fmt.Sprintf("  审查：结论无法解析（%v）——改动未经审查", err))
 			return nil, reviewFailedTransient
 		}
 		return verdict, reviewOK
@@ -863,7 +863,7 @@ func buildReviewPrompt(in reviewPromptInput) string {
 	if in.prev != nil && len(in.prev.Issues) > 0 {
 		// A re-review's job is narrower than a first review: check the fixes.
 		b.WriteString("\n## Previously reported on this change (round now being re-reviewed)\n\n")
-		writeIssueList(&b, in.prev.Issues)
+		writeIssueList(&b, in.prev.Issues, false)
 		b.WriteString("\nThe implementer has since either fixed each of these or argued it is not a real problem. " +
 			"For each one, decide independently whether it still holds: report it again ONLY if you can still construct " +
 			"the failure scenario against the current code. Then look for defects the fixes themselves introduced.\n")
@@ -1048,7 +1048,7 @@ func synthesizeFixMessage(round int, v *agent.ReviewResult) string {
 	fmt.Fprintf(&b,
 		"[adversarial-review round %d/%d] An independent correctness review of your changes found the following issues. For each one: either fix it, or state explicitly why it is not a real problem.\n",
 		round, maxReviewRounds)
-	writeFindings(&b, v.Issues, v.Summary)
+	writeFindings(&b, v.Issues, v.Summary, false)
 	return b.String()
 }
 
@@ -1062,7 +1062,7 @@ func (r *ChatRepl) presentIssues(header string, v *agent.ReviewResult) {
 	// A PR-loop convergence verdict can fail with the finding parked in the
 	// summary and no issues; the cap's "unresolved findings go to the human"
 	// exit must not print an empty list there.
-	writeFindings(&b, v.Issues, verdictSummary(v))
+	writeFindings(&b, v.Issues, verdictSummary(v), true)
 	r.ui.Info(b.String())
 }
 
@@ -1075,29 +1075,29 @@ func (r *ChatRepl) handleReviewCommand(parentCtx context.Context, args string) {
 	switch strings.ToLower(strings.TrimSpace(args)) {
 	case "on":
 		r.cfg.ReviewAfterEdit = true
-		r.ui.Info("  review: automatic post-edit review ON for this session")
+		r.ui.Info("  审查：本会话已开启编辑后自动审查")
 	case "off":
 		r.cfg.ReviewAfterEdit = false
-		r.ui.Info("  review: automatic post-edit review OFF for this session")
+		r.ui.Info("  审查：本会话已关闭编辑后自动审查")
 	case "status":
-		state := "off"
+		state := "关"
 		if r.cfg.ReviewAfterEdit {
-			state = "on"
+			state = "开"
 		}
-		budget := "unlimited"
+		budget := "无限制"
 		if r.cfg.ReviewTokenBudget > 0 {
-			budget = fmt.Sprintf("%d tokens", r.cfg.ReviewTokenBudget)
+			budget = fmt.Sprintf("%d token", r.cfg.ReviewTokenBudget)
 		}
 		timeout := r.cfg.ReviewTimeout
 		if timeout <= 0 {
 			timeout = DefaultReviewTimeout
 		}
-		r.ui.Info(fmt.Sprintf("  review: auto %s | budget %s | timeout %s | reviewer model %s | pending files %d",
+		r.ui.Info(fmt.Sprintf("  审查：自动 %s | 预算 %s | 超时 %s | 审查模型 %s | 待审文件 %d",
 			state, budget, timeout, r.reviewModelLabel(), len(r.carry.EditedFiles())))
 	case "":
 		r.runManualReview(parentCtx)
 	default:
-		r.ui.Info("  Usage: /review [on|off|status]")
+		r.ui.Info("  用法：/review [on|off|status]")
 	}
 }
 
@@ -1108,7 +1108,7 @@ func (r *ChatRepl) runManualReview(parentCtx context.Context) {
 		scope = snap.dirtyFiles()
 	}
 	if len(scope) == 0 {
-		r.ui.Info("  review: nothing to review — no recorded edits and a clean worktree")
+		r.ui.Info("  审查：没有可审查的内容——没有记录的改动，工作树也是干净的")
 		return
 	}
 	// No baseline commit: a manual /review judges the dirty tree as it
@@ -1120,10 +1120,10 @@ func (r *ChatRepl) runManualReview(parentCtx context.Context) {
 	}
 	if isPassVerdict(verdict) {
 		r.carry.ClearEditedFiles()
-		r.ui.Info("  review: pass — " + verdictSummary(verdict))
+		r.ui.Info("  审查：通过 — " + verdictSummary(verdict))
 		return
 	}
-	r.presentIssues(fmt.Sprintf("  review: %d issue(s) found:", len(verdict.Issues)), verdict)
+	r.presentIssues(fmt.Sprintf("  审查：发现 %d 个问题：", len(verdict.Issues)), verdict)
 }
 
 // lastUserRequest recovers the review anchor for a manual review: the most
@@ -1170,26 +1170,37 @@ func (s worktreeSnapshot) dirtyFiles() []string {
 // list too. writeIssueList alone rendered all of those as a message that
 // said "fix the following issues" and then listed none — a round spent on
 // an instruction with no content in it.
-func writeFindings(b *strings.Builder, issues []agent.Issue, summary string) {
+func writeFindings(b *strings.Builder, issues []agent.Issue, summary string, zh bool) {
 	if len(issues) > 0 {
-		writeIssueList(b, issues)
+		writeIssueList(b, issues, zh)
 		return
 	}
 	s := strings.TrimSpace(summary)
+	if zh {
+		if s == "" {
+			s = "审查者未报告任何问题，也没有摘要——以结论本身为唯一信号"
+		}
+		fmt.Fprintf(b, "\n1. [摘要] %s\n", s)
+		return
+	}
 	if s == "" {
 		s = "the reviewer reported no issue and no summary — treat the verdict itself as the only signal"
 	}
 	fmt.Fprintf(b, "\n1. [summary] %s\n", s)
 }
 
-func writeIssueList(b *strings.Builder, issues []agent.Issue) {
+func writeIssueList(b *strings.Builder, issues []agent.Issue, zh bool) {
+	scenLabel, suggLabel := "failure scenario: ", "suggestion: "
+	if zh {
+		scenLabel, suggLabel = "失败场景：", "建议："
+	}
 	for i, is := range issues {
 		fmt.Fprintf(b, "\n%d. [%s] %s:%d — %s\n", i+1, is.Severity, is.File, is.Line, is.Message)
 		if is.Scenario != "" {
-			fmt.Fprintf(b, "   failure scenario: %s\n", is.Scenario)
+			fmt.Fprintf(b, "   %s%s\n", scenLabel, is.Scenario)
 		}
 		if is.Suggestion != "" {
-			fmt.Fprintf(b, "   suggestion: %s\n", is.Suggestion)
+			fmt.Fprintf(b, "   %s%s\n", suggLabel, is.Suggestion)
 		}
 	}
 }
@@ -1252,7 +1263,7 @@ func (r *ChatRepl) validateReviewModel() {
 	}
 	r.cfg.ReviewModel = ""
 	r.ui.Info(fmt.Sprintf(
-		"  review: review_model %q is not a known model alias — ignoring it; reviews run on the main model (a reviewer on the implementer's own model shares its blind spots)",
+		"  审查：review_model %q 不是已知模型别名——已忽略；审查将在主模型上进行（审查者与实现者用同一模型会共享盲区）",
 		alias))
 }
 
@@ -1264,5 +1275,5 @@ func (r *ChatRepl) reviewModelLabel() string {
 	if m := strings.TrimSpace(r.cfg.ReviewModel); m != "" {
 		return m
 	}
-	return "same model as the main agent"
+	return "与主代理相同"
 }

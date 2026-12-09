@@ -157,7 +157,7 @@ func TestReviewGatePassClearsSlate(t *testing.T) {
 	if r.carry.EditedFiles() != nil {
 		t.Fatal("pass must clear the edited-file slate")
 	}
-	if !strings.Contains(ui.lastInfo(), "review: pass") {
+	if !strings.Contains(ui.lastInfo(), "审查：通过") {
 		t.Fatalf("lastInfo = %q, want pass confirmation", ui.lastInfo())
 	}
 }
@@ -189,7 +189,7 @@ func TestManualReviewFlushesSubagentBlock(t *testing.T) {
 
 	r.runManualReview(context.Background())
 
-	if !strings.Contains(ui.lastInfo(), "review: pass") {
+	if !strings.Contains(ui.lastInfo(), "审查：通过") {
 		t.Fatalf("lastInfo = %q, want pass confirmation", ui.lastInfo())
 	}
 	if ui.flushes != 1 {
@@ -236,7 +236,7 @@ func TestReviewGateRoundCapPresentsToHuman(t *testing.T) {
 	if got := r.reviewGate(context.Background(), "req", worktreeSnapshot{}, maxReviewRounds).next; got != "" {
 		t.Fatalf("at round cap the gate must end the episode, got fix message %q", got)
 	}
-	if !strings.Contains(ui.lastInfo(), "STILL FAILING") {
+	if !strings.Contains(ui.lastInfo(), "仍未通过") {
 		t.Fatalf("lastInfo = %q, want unresolved-issues presentation", ui.lastInfo())
 	}
 	if !strings.Contains(ui.lastInfo(), "nil deref") {
@@ -252,7 +252,7 @@ func TestReviewGateFailSoftOnToolError(t *testing.T) {
 	if got := r.reviewGate(context.Background(), "req", worktreeSnapshot{}, 0).next; got != "" {
 		t.Fatalf("tool error must fail soft, got %q", got)
 	}
-	if !strings.Contains(ui.lastInfo(), "changes are unreviewed") {
+	if !strings.Contains(ui.lastInfo(), "改动未经审查") {
 		t.Fatalf("lastInfo = %q, want explicit unreviewed warning", ui.lastInfo())
 	}
 }
@@ -269,7 +269,7 @@ func TestReviewGateDeadlineNamesTheWindowAndKnob(t *testing.T) {
 		t.Fatalf("a reviewer deadline must fail soft, got %q", got)
 	}
 	info := ui.lastInfo()
-	for _, want := range []string{"1m30s", "review_timeout", "changes are unreviewed"} {
+	for _, want := range []string{"1m30s", "review_timeout", "改动未经审查"} {
 		if !strings.Contains(info, want) {
 			t.Fatalf("lastInfo = %q, want it to mention %q", info, want)
 		}
@@ -284,7 +284,7 @@ func TestReviewGateFailSoftOnUnparseableVerdict(t *testing.T) {
 	if got := r.reviewGate(context.Background(), "req", worktreeSnapshot{}, 0).next; got != "" {
 		t.Fatalf("unparseable verdict must fail soft, got %q", got)
 	}
-	if !strings.Contains(ui.lastInfo(), "unparseable") {
+	if !strings.Contains(ui.lastInfo(), "结论无法解析") {
 		t.Fatalf("lastInfo = %q, want unparseable warning", ui.lastInfo())
 	}
 }
@@ -306,7 +306,7 @@ func TestReviewGateTamperDiscardsVerdict(t *testing.T) {
 	if got := r.reviewGate(context.Background(), "req", before, 0).next; got != "" {
 		t.Fatalf("tampered review must fail soft, got %q", got)
 	}
-	if !strings.Contains(ui.lastInfo(), "DISCARDED") {
+	if !strings.Contains(ui.lastInfo(), "结论已丢弃") {
 		t.Fatalf("lastInfo = %q, want discard warning", ui.lastInfo())
 	}
 	if !strings.Contains(ui.lastInfo(), "tampered.go") {
@@ -380,7 +380,7 @@ func TestReviewGateOversizedDiffSkips(t *testing.T) {
 	if fake.calls != 0 {
 		t.Fatalf("oversized diff dispatched %d reviews, want 0", fake.calls)
 	}
-	if !strings.Contains(ui.lastInfo(), "NOT reviewed") {
+	if !strings.Contains(ui.lastInfo(), "未审查") {
 		t.Fatalf("lastInfo = %q, want loud not-reviewed warning", ui.lastInfo())
 	}
 }
@@ -498,7 +498,7 @@ func TestReviewCommandToggleAndStatus(t *testing.T) {
 		t.Fatal("/review on did not enable the gate")
 	}
 	r.handleReviewCommand(context.Background(), "status")
-	if !strings.Contains(ui.lastInfo(), "auto on") {
+	if !strings.Contains(ui.lastInfo(), "自动 开") {
 		t.Fatalf("status = %q, want auto on", ui.lastInfo())
 	}
 	r.handleReviewCommand(context.Background(), "off")
@@ -506,7 +506,7 @@ func TestReviewCommandToggleAndStatus(t *testing.T) {
 		t.Fatal("/review off did not disable the gate")
 	}
 	r.handleReviewCommand(context.Background(), "bogus")
-	if !strings.Contains(ui.lastInfo(), "Usage:") {
+	if !strings.Contains(ui.lastInfo(), "用法：") {
 		t.Fatalf("unknown arg reply = %q, want usage", ui.lastInfo())
 	}
 }
@@ -524,7 +524,7 @@ func TestReviewCommandManualDirtyWorktreeFallback(t *testing.T) {
 	if fake.calls != 1 {
 		t.Fatalf("manual review dispatched %d reviews, want 1", fake.calls)
 	}
-	if !strings.Contains(ui.lastInfo(), "review: pass") {
+	if !strings.Contains(ui.lastInfo(), "审查：通过") {
 		t.Fatalf("lastInfo = %q, want pass", ui.lastInfo())
 	}
 }
@@ -543,7 +543,7 @@ func TestReviewCommandManualNothingToReview(t *testing.T) {
 	if fake.calls != 0 {
 		t.Fatalf("clean tree dispatched %d reviews, want 0", fake.calls)
 	}
-	if !strings.Contains(ui.lastInfo(), "nothing to review") {
+	if !strings.Contains(ui.lastInfo(), "没有可审查的内容") {
 		t.Fatalf("lastInfo = %q, want nothing-to-review", ui.lastInfo())
 	}
 }
@@ -555,8 +555,8 @@ func TestReviewCommandManualFailPresentsIssues(t *testing.T) {
 	seedEditedFile(t, r, "a.go", "package a\n")
 
 	r.handleReviewCommand(context.Background(), "")
-	if !strings.Contains(ui.lastInfo(), "issue(s) found") || !strings.Contains(ui.lastInfo(), "nil deref") {
-		t.Fatalf("lastInfo = %q, want issue presentation", ui.lastInfo())
+	if !strings.Contains(ui.lastInfo(), "个问题：") || !strings.Contains(ui.lastInfo(), "nil deref") || !strings.Contains(ui.lastInfo(), "失败场景：") {
+		t.Fatalf("lastInfo = %q, want localized issue presentation", ui.lastInfo())
 	}
 	if r.carry.EditedFiles() == nil {
 		t.Fatal("a failing manual review must not clear the slate")

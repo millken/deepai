@@ -93,7 +93,7 @@ func TestReviewStatus_ReportsTheReviewerModel(t *testing.T) {
 	r.currentModel = "main-alias"
 
 	r.handleReviewCommand(context.Background(), "status")
-	if !strings.Contains(ui.lastInfo(), "same model as the main agent") {
+	if !strings.Contains(ui.lastInfo(), "与主代理相同") {
 		t.Errorf("unset review_model should be reported as a shared-blind-spot state: %q", ui.lastInfo())
 	}
 

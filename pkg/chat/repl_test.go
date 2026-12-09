@@ -449,11 +449,11 @@ func TestStatusText_ShowsLoadedAndUsage(t *testing.T) {
 
 	text := r.statusText()
 	checks := []string{
-		"Loaded tools: 2",
-		"MCP servers: zig-mcp(1)",
-		"Plugin commands: 1 (zig-mcp:build)",
-		"Tool calls this session: 3 total, 1 failed",
-		"zig-mcp.build: 2 (failed 1)",
+		"已加载工具：2",
+		"MCP 服务器：zig-mcp(1)",
+		"插件命令：1（zig-mcp:build）",
+		"本会话工具调用：共 3 次，失败 1 次",
+		"zig-mcp.build: 2（失败 1）",
 	}
 	for _, c := range checks {
 		if !strings.Contains(text, c) {
@@ -482,14 +482,14 @@ func TestDoctorModels_AllHealthy(t *testing.T) {
 
 	text := r.doctorModels(context.Background())
 	checks := []string{
-		"Models:",
+		"模型：",
 		"✓ fast",
 		"gpt-4o-mini",
-		"endpoint:",
+		"端点：",
 		"✓ smart",
 		"claude-sonnet-4-20250514",
-		"[actual: glm-5.2]", // 关键断言：显示实际模型
-		"All 2 model(s) healthy",
+		"[实际: glm-5.2]", // 关键断言：显示实际模型
+		"2 个模型全部正常",
 	}
 	for _, c := range checks {
 		if !strings.Contains(text, c) {
@@ -521,7 +521,7 @@ func TestDoctorModels_PartialFailure(t *testing.T) {
 	if !strings.Contains(text, "✗ smart") {
 		t.Fatalf("doctor models should show smart as failed:\n%s", text)
 	}
-	if !strings.Contains(text, "1/2 model(s) healthy") {
+	if !strings.Contains(text, "1/2 个模型正常") {
 		t.Fatalf("doctor models should show 1/2 healthy:\n%s", text)
 	}
 	if !strings.Contains(text, "401 unauthorized") {
@@ -549,13 +549,13 @@ func TestDoctorSkills_Loaded(t *testing.T) {
 
 	r := &ChatRepl{cfg: ReplConfig{SkillRegistry: skillReg}}
 	text := r.doctorSkills()
-	if !strings.Contains(text, "Skills (1):") {
+	if !strings.Contains(text, "技能（1）：") {
 		t.Fatalf("doctor skills should show count:\n%s", text)
 	}
 	if !strings.Contains(text, "✓ golang") {
 		t.Fatalf("doctor skills should list golang:\n%s", text)
 	}
-	if !strings.Contains(text, "All 1 skill(s) loaded") {
+	if !strings.Contains(text, "1 个技能全部加载") {
 		t.Fatalf("doctor skills should show summary:\n%s", text)
 	}
 }
@@ -564,7 +564,7 @@ func TestDoctorSkills_Loaded(t *testing.T) {
 func TestDoctorSkills_None(t *testing.T) {
 	r := &ChatRepl{cfg: ReplConfig{SkillRegistry: skill.NewRegistry()}}
 	text := r.doctorSkills()
-	if !strings.Contains(text, "Skills: none loaded") {
+	if !strings.Contains(text, "技能：未加载") {
 		t.Fatalf("doctor skills should report none loaded:\n%s", text)
 	}
 }
@@ -595,7 +595,7 @@ func TestDoctorMCP_Connected(t *testing.T) {
 	if !strings.Contains(text, "✓ fs") {
 		t.Fatalf("doctor mcp should list fs:\n%s", text)
 	}
-	if !strings.Contains(text, "2 server(s) connected") {
+	if !strings.Contains(text, "已连接 2 个服务器") {
 		t.Fatalf("doctor mcp should show 2 servers:\n%s", text)
 	}
 }
@@ -608,7 +608,7 @@ func TestDoctorMCP_None(t *testing.T) {
 		MCPReport:    "MCP: 0 loaded, 1 failed (bad: connect refused)",
 	}}
 	text := r.doctorMCP()
-	if !strings.Contains(text, "none connected") {
+	if !strings.Contains(text, "无连接") {
 		t.Fatalf("doctor mcp should report none connected:\n%s", text)
 	}
 	if !strings.Contains(text, "1 failed") {
@@ -630,7 +630,7 @@ func TestDoctorText_Combined(t *testing.T) {
 
 	r := &ChatRepl{cfg: ReplConfig{ModelRegistry: reg}, currentModel: "fast", currentEffort: "medium"}
 	text := r.doctorText(context.Background())
-	for _, section := range []string{"Models:", "Skills:", "MCP servers:", "Current reasoning effort: medium"} {
+	for _, section := range []string{"模型：", "技能：", "MCP 服务器：", "当前推理强度：medium"} {
 		if !strings.Contains(text, section) {
 			t.Fatalf("doctor text missing section %q:\n%s", section, text)
 		}
@@ -868,7 +868,7 @@ func TestHandleModelCommand_UnknownAlias(t *testing.T) {
 	if r.currentModel != "default" {
 		t.Fatalf("currentModel should not change for unknown alias")
 	}
-	if !strings.Contains(ui.lastInfo(), "Unknown model") {
+	if !strings.Contains(ui.lastInfo(), "未知模型") {
 		t.Fatalf("should show error for unknown alias, got: %s", ui.lastInfo())
 	}
 }
@@ -934,7 +934,7 @@ func TestHandleModelCommand_EffortSyntaxAndPrecedence(t *testing.T) {
 
 	// /model shows glm-5.4 default hint ("defaults to max").
 	r.handleModelCommand(context.Background(), "")
-	if !strings.Contains(ui.lastInfo(), "glm-5.4 defaults to max") || !strings.Contains(ui.lastInfo(), "[effort: default(max)]") {
+	if !strings.Contains(ui.lastInfo(), "glm-5.4 默认 max") || !strings.Contains(ui.lastInfo(), "[推理: default(max)]") {
 		t.Fatalf("/model should surface glm-5.4 default=max hint, got:\n%s", ui.lastInfo())
 	}
 
@@ -1010,7 +1010,7 @@ func TestHandleCompactCommand_PersistsAndPreservesSkills(t *testing.T) {
 	}
 
 	r.handleCompactCommand(context.Background(), "focus on task 1")
-	if !strings.Contains(ui.lastInfo(), "Context compacted: 4 -> 3 messages") {
+	if !strings.Contains(ui.lastInfo(), "上下文已压缩：4 → 3 条消息") {
 		t.Fatalf("unexpected /compact output: %q", ui.lastInfo())
 	}
 	persisted, err := store.LoadMessages(sess.ID)
@@ -1087,7 +1087,7 @@ func TestHandleCompactCommand_DrainsStaleInterruptAndHonorsLiveInterrupt(t *test
 	if ui.interrupted != 0 {
 		t.Fatalf("stale interrupt token falsely interrupted /compact (interrupted=%d)", ui.interrupted)
 	}
-	if !strings.Contains(ui.lastInfo(), "Context compacted: 4 -> 3 messages") {
+	if !strings.Contains(ui.lastInfo(), "上下文已压缩：4 → 3 条消息") {
 		t.Fatalf("expected successful /compact, got info=%q", ui.lastInfo())
 	}
 
@@ -1199,21 +1199,21 @@ func TestHandleSlashCommand_SkillPreloadAndHelp(t *testing.T) {
 	}
 
 	r.handleSlashCommand(context.Background(), SlashCommand{Name: "zig"})
-	if !strings.Contains(ui.lastInfo(), "Using skill: zig") {
-		t.Fatalf("expected Using skill notice for /zig, got %q", ui.lastInfo())
+	if !strings.Contains(ui.lastInfo(), "使用技能：zig") {
+		t.Fatalf("expected 使用技能 notice for /zig, got %q", ui.lastInfo())
 	}
 	r.handleSlashCommand(context.Background(), SlashCommand{Name: "golang"})
-	if !strings.Contains(ui.lastInfo(), "Using skill: golang") {
-		t.Fatalf("expected Using skill notice for /golang, got %q", ui.lastInfo())
+	if !strings.Contains(ui.lastInfo(), "使用技能：golang") {
+		t.Fatalf("expected 使用技能 notice for /golang, got %q", ui.lastInfo())
 	}
 
 	r.handleSlashCommand(context.Background(), SlashCommand{Name: "status"})
-	if !strings.Contains(ui.lastInfo(), "Active skills: zig, golang") {
+	if !strings.Contains(ui.lastInfo(), "已激活技能：zig, golang") {
 		t.Fatalf("expected active skills in /status, got:\n%s", ui.lastInfo())
 	}
 
 	r.handleSlashCommand(context.Background(), SlashCommand{Name: "bg"})
-	if !strings.Contains(ui.infoMsgs[len(ui.infoMsgs)-2], "Unknown command: /bg") {
+	if !strings.Contains(ui.infoMsgs[len(ui.infoMsgs)-2], "未知命令：/bg") {
 		t.Fatalf("expected /bg to be rejected as unknown command, got %v", ui.infoMsgs)
 	}
 }
@@ -1263,7 +1263,7 @@ func TestRunTurn_ShowsUsingSkillsForCarriedAndPluginCommands(t *testing.T) {
 		t.Fatalf("runTurn: %v", err)
 	}
 	joined := strings.Join(ui.infoMsgs, "\n")
-	if !strings.Contains(joined, "Using skill: pr-review (plugin: code-review)") {
+	if !strings.Contains(joined, "使用技能：pr-review (plugin: code-review)") {
 		t.Fatalf("expected carried plugin skill notice in turn, got:\n%s", joined)
 	}
 
@@ -1272,13 +1272,13 @@ func TestRunTurn_ShowsUsingSkillsForCarriedAndPluginCommands(t *testing.T) {
 	if err := r.runTurn(context.Background(), "plain turn", nil, false); err != nil {
 		t.Fatalf("runTurn after clear: %v", err)
 	}
-	if strings.Contains(strings.Join(ui.infoMsgs, "\n"), "Using skill:") {
-		t.Fatalf("expected no Using skill after /clear, got:\n%s", strings.Join(ui.infoMsgs, "\n"))
+	if strings.Contains(strings.Join(ui.infoMsgs, "\n"), "使用技能：") {
+		t.Fatalf("expected no 使用技能 notice after /clear, got:\n%s", strings.Join(ui.infoMsgs, "\n"))
 	}
 
 	ui.infoMsgs = nil
 	r.handleFileCommand(context.Background(), SlashCommand{Name: "code-review:pr", Args: "3"}, r.cfg.Commands["code-review:pr"])
-	if !strings.Contains(strings.Join(ui.infoMsgs, "\n"), "Using skill: /code-review:pr (plugin: code-review)") {
+	if !strings.Contains(strings.Join(ui.infoMsgs, "\n"), "使用技能：/code-review:pr（插件：code-review）") {
 		t.Fatalf("expected plugin command notice, got:\n%s", strings.Join(ui.infoMsgs, "\n"))
 	}
 }
@@ -1352,7 +1352,7 @@ func TestRepl_PersistsOverflowCompactedPrefixAndReportsWindowedStatus(t *testing
 	}
 
 	status := r.statusText()
-	if !strings.Contains(status, "~12.0k / 100k tokens (12%)") {
+	if !strings.Contains(status, "约 12.0k / 100k token（12%）") {
 		t.Fatalf("expected /status to reflect provider-anchored active context (~12.0k), got:\n%s", status)
 	}
 }

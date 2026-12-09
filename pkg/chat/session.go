@@ -373,7 +373,7 @@ func contentWithImagePlaceholder(content string, images []models.MessageImage) s
 	if len(images) == 0 {
 		return content
 	}
-	placeholder := fmt.Sprintf("[%d image(s) attached — not persisted]", len(images))
+	placeholder := fmt.Sprintf("［已附加 %d 张图片——未持久化］", len(images))
 	if content == "" {
 		return placeholder
 	}
@@ -1231,9 +1231,11 @@ func (s *SQLiteSessionStore) forkInto(origID, origTitle string, origMetadata map
 // Helpers
 // ---------------------------------------------------------------------------
 
-// forkSuffixPattern strips a trailing " (forked from <id>)" so forkedTitle
-// can compute the base title without stacking suffixes on repeated forks.
-var forkSuffixPattern = regexp.MustCompile(`\s*\(forked from [^()]*\)\s*$`)
+// forkSuffixPattern strips a trailing "（分叉自 <id>）" suffix so forkedTitle
+// can compute the base title without stacking suffixes on repeated forks. The
+// English alternative matches titles persisted before the suffix was
+// localized — session titles are stored data, not chrome.
+var forkSuffixPattern = regexp.MustCompile(`\s*(?:\(forked from [^()]*\)|（分叉自 [^（）]*）)\s*$`)
 
 // forkedTitle computes a forked session's title from the original's.
 //
@@ -1253,9 +1255,9 @@ var forkSuffixPattern = regexp.MustCompile(`\s*\(forked from [^()]*\)\s*$`)
 func forkedTitle(origTitle, origID string) string {
 	base := strings.TrimSpace(forkSuffixPattern.ReplaceAllString(origTitle, ""))
 	if base == "" {
-		return fmt.Sprintf("(forked from %s)", origID)
+		return fmt.Sprintf("（分叉自 %s）", origID)
 	}
-	return fmt.Sprintf("%s (forked from %s)", base, origID)
+	return fmt.Sprintf("%s（分叉自 %s）", base, origID)
 }
 
 func generateSessionID(t time.Time) string {

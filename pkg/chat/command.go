@@ -57,7 +57,7 @@ func LoadCommands(workDir string, plugins []PluginCommandDir) (map[string]Comman
 				continue
 			}
 			if builtin[name] {
-				problems = append(problems, fmt.Sprintf("%s: conflicts with builtin slash command", name))
+				problems = append(problems, fmt.Sprintf("%s：与内置斜杠命令冲突", name))
 				continue
 			}
 			c, err := parseCommandFile(filepath.Join(dir, e.Name()), name, source)
@@ -111,10 +111,10 @@ func parseCommandFile(path, name, source string) (Command, error) {
 
 func validateCommandName(name string) error {
 	if name == "" {
-		return fmt.Errorf("empty command name")
+		return fmt.Errorf("命令名为空")
 	}
 	if strings.ContainsAny(name, " \t\n/\\") || strings.Contains(name, "..") {
-		return fmt.Errorf("invalid command name %q", name)
+		return fmt.Errorf("无效的命令名 %q", name)
 	}
 	return nil
 }
@@ -136,7 +136,7 @@ func splitCommandFrontmatter(data []byte) (fm, body string, err error) {
 	rest := s[len("---\n"):]
 	idx := strings.Index(rest, "\n---")
 	if idx < 0 {
-		return "", "", fmt.Errorf("missing closing frontmatter delimiter")
+		return "", "", fmt.Errorf("frontmatter 缺少结束分隔符")
 	}
 	fm = rest[:idx]
 	body = strings.TrimPrefix(rest[idx+len("\n---"):], "\n")

@@ -707,10 +707,10 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 	// The REPL is TUI-only: it requires an interactive terminal. Single-query
 	// (-q) and non-TTY (pipe/CI) modes are not supported.
 	if r.cfg.Query != "" {
-		return errors.New("single-query (-q) mode is no longer supported; run deepai interactively")
+		return errors.New("已不支持单次查询（-q）模式；请交互式运行 deepai")
 	}
 	if !isInteractiveTTY() {
-		return errors.New("deepai requires an interactive terminal (stdin and stderr must be a TTY)")
+		return errors.New("deepai 需要交互式终端（stdin 与 stderr 必须是 TTY）")
 	}
 
 	bannerInfo := r.bannerInfo()
@@ -826,7 +826,7 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 		// run the agent immediately without waiting for user input.
 		if autoContinue {
 			autoContinue = false
-			r.ui.Info("  Resuming interrupted session...")
+			r.ui.Info("  正在恢复被中断的会话…")
 			r.turn++
 			if err := r.runEpisode(parentCtx, "Continue from where you left off.", r.continueTurn); err != nil {
 				if parentCtx.Err() != nil {
@@ -836,7 +836,7 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 					r.ui.RenderInterrupted()
 					continue
 				}
-				r.ui.Info(fmt.Sprintf("  Error: %v", err))
+				r.ui.Info(fmt.Sprintf("  错误：%v", err))
 			}
 		}
 
@@ -847,7 +847,7 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 		if err != nil {
 			if errors.Is(err, errInterrupted) {
 				// Ctrl+C at prompt — exit REPL.
-				r.ui.Info("  Interrupted.")
+				r.ui.Info("  已中断。")
 				break
 			}
 			// io.EOF (Ctrl+D) or context cancellation: exit quietly.
@@ -884,7 +884,7 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 					r.ui.RenderInterrupted()
 					continue
 				}
-				r.ui.Info(fmt.Sprintf("  Error: %v", err))
+				r.ui.Info(fmt.Sprintf("  错误：%v", err))
 			}
 			continue
 		}
@@ -902,7 +902,7 @@ func (r *ChatRepl) Run(parentCtx context.Context) error {
 				r.ui.RenderInterrupted()
 				continue
 			}
-			r.ui.Info(fmt.Sprintf("  Error: %v", turnErr))
+			r.ui.Info(fmt.Sprintf("  错误：%v", turnErr))
 			continue
 		}
 	}
@@ -1569,7 +1569,7 @@ func (r *ChatRepl) runTurn(ctx context.Context, userInput string, images []model
 
 	r.ui.TurnStart(r.turn, userInput)
 	if labels := r.activeTurnSkillLabels(); len(labels) > 0 {
-		r.ui.Info(DefaultStyles().Highlight.Render("  ✦ Using skill: " + strings.Join(labels, ", ")))
+		r.ui.Info(DefaultStyles().Highlight.Render("  ✦ 使用技能：" + strings.Join(labels, ", ")))
 	}
 	r.fireHooks(hook.EventTurnStart, userInput)
 
@@ -2006,7 +2006,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.startNewSession()
 	case "title":
 		if cmd.Args == "" {
-			r.ui.Info("  Usage: /title <name>")
+			r.ui.Info("  用法：/title <名称>")
 			return false
 		}
 		if r.lockState.isSuspended() {
@@ -2017,12 +2017,12 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 			slog.Warn("set title failed", "err", err)
 		}
 		r.sess.Title = cmd.Args
-		r.ui.Info(fmt.Sprintf("  Title set to: %s", cmd.Args))
+		r.ui.Info(fmt.Sprintf("  标题已设为：%s", cmd.Args))
 	case "fork":
 		r.forkCurrentSession()
 	case "save":
 		r.saveSession()
-		r.ui.Info("  Session saved.")
+		r.ui.Info("  会话已保存。")
 	case "sessions":
 		r.ui.Info(r.sessionListText())
 	case "undo":
@@ -2034,7 +2034,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.clearGrillMeState()
 		r.planMode = true
 		r.syncStatus()
-		r.ui.Info("  Plan mode enabled. Agent will explore and plan before writing code.\n  Use /run to disable, or the agent will ask you to approve the plan.")
+		r.ui.Info("  已启用计划模式。代理会先探索并制定计划，再写代码。\n  用 /run 关闭；计划完成后代理会请你确认。")
 	case "grill-me":
 		r.handleGrillMeCommand(parentCtx, cmd.Args)
 	case "run", "code":
@@ -2042,7 +2042,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.lastPlanFile = ""
 		r.clearGrillMeState()
 		r.syncStatus()
-		r.ui.Info("  Plan mode disabled. Agent has full tool access.")
+		r.ui.Info("  已关闭计划模式。代理拥有完整工具权限。")
 	case "model":
 		r.handleModelCommand(parentCtx, cmd.Args)
 	case "effort":
@@ -2061,7 +2061,7 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		if r.handleSkillSlashCommand(parentCtx, cmd) {
 			return false
 		}
-		r.ui.Info(fmt.Sprintf("  Unknown command: /%s", cmd.Name))
+		r.ui.Info(fmt.Sprintf("  未知命令：/%s", cmd.Name))
 		r.ui.Info(r.slashHelp())
 	}
 	return false
@@ -2077,7 +2077,7 @@ func (r *ChatRepl) runSlashTurn(parentCtx context.Context, body string) {
 			r.ui.RenderInterrupted()
 			return
 		}
-		r.ui.Info(fmt.Sprintf("  Error: %v", turnErr))
+		r.ui.Info(fmt.Sprintf("  错误：%v", turnErr))
 	}
 }
 
@@ -2093,7 +2093,7 @@ func (r *ChatRepl) handleFileCommand(parentCtx context.Context, cmd SlashCommand
 func pluginCommandLabel(c Command) string {
 	plugin, _, ok := strings.Cut(c.Name, ":")
 	if ok && plugin != "" {
-		return fmt.Sprintf("/%s (plugin: %s)", c.Name, plugin)
+		return fmt.Sprintf("/%s（插件：%s）", c.Name, plugin)
 	}
 	return "/" + c.Name
 }
@@ -2156,7 +2156,7 @@ func (r *ChatRepl) handleSkillSlashCommand(parentCtx context.Context, cmd SlashC
 	}
 	if sk.Meta.IsFork() {
 		if args == "" {
-			r.ui.Info(fmt.Sprintf("  Usage: /%s <arguments> (runs in %s subagent)", skillName, sk.Meta.Agent))
+			r.ui.Info(fmt.Sprintf("  用法：/%s <参数>（在 %s 子代理中运行）", skillName, sk.Meta.Agent))
 			return true
 		}
 		prevTurnPrompt := r.turnSystemPrompt
@@ -2177,7 +2177,7 @@ func (r *ChatRepl) handleSkillSlashCommand(parentCtx context.Context, cmd SlashC
 	}
 	cfg, err := skill.NewExecutor(r.cfg.SkillRegistry).Execute(skill.ContextWithSessionID(parentCtx, sessionID), skillName, args)
 	if err != nil {
-		r.ui.Info(fmt.Sprintf("  Error loading skill /%s: %v", skillName, err))
+		r.ui.Info(fmt.Sprintf("  加载技能 /%s 失败：%v", skillName, err))
 		return true
 	}
 	if r.carry == nil {
@@ -2185,7 +2185,7 @@ func (r *ChatRepl) handleSkillSlashCommand(parentCtx context.Context, cmd SlashC
 	}
 	r.carry.ApplySkill(skillName, cfg.SystemPrompt)
 	if args == "" {
-		r.ui.Info(DefaultStyles().Highlight.Render("  ✦ Using skill: "+sk.UsageLabel()) + fmt.Sprintf(" (Loaded skill: /%s; pass '/%s <task>' to run immediately)", skillName, skillName))
+		r.ui.Info(DefaultStyles().Highlight.Render("  ✦ 使用技能："+sk.UsageLabel()) + fmt.Sprintf("（已加载技能 /%s；传入 '/%s <任务>' 可立即运行）", skillName, skillName))
 		return true
 	}
 	r.runSlashTurn(parentCtx, fmt.Sprintf("/%s %s", skillName, args))
@@ -2286,7 +2286,7 @@ func (r *ChatRepl) handleCompactCommand(parentCtx context.Context, args string) 
 		return
 	}
 	if r.sess == nil || len(r.sess.Messages) == 0 {
-		r.ui.Info("  Nothing to compact (session is empty).")
+		r.ui.Info("  无可压缩内容（会话为空）。")
 		return
 	}
 
@@ -2297,7 +2297,7 @@ func (r *ChatRepl) handleCompactCommand(parentCtx context.Context, args string) 
 	var waitDone chan struct{}
 	if summarizer != nil && r.ui != nil {
 		r.drainInterrupt()
-		r.ui.WaitStart("Compacting context")
+		r.ui.WaitStart("正在压缩上下文")
 		defer r.ui.WaitEnd()
 		if intCh := r.ui.InterruptCh(); intCh != nil {
 			waitDone = make(chan struct{})
@@ -2320,11 +2320,11 @@ func (r *ChatRepl) handleCompactCommand(parentCtx context.Context, args string) 
 			r.ui.RenderInterrupted()
 			return
 		}
-		r.ui.Info(fmt.Sprintf("  Compact failed: %v", err))
+		r.ui.Info(fmt.Sprintf("  压缩失败：%v", err))
 		return
 	}
 	if !changed {
-		r.ui.Info(fmt.Sprintf("  Session is already compact (%d messages, ~%s tokens).", beforeCount, formatTokensPrecise(beforeTok)))
+		r.ui.Info(fmt.Sprintf("  会话已经很紧凑（%d 条消息，约 %s token）。", beforeCount, formatTokensPrecise(beforeTok)))
 		return
 	}
 
@@ -2336,7 +2336,7 @@ func (r *ChatRepl) handleCompactCommand(parentCtx context.Context, args string) 
 		r.carry.ResetAfterCompact()
 	}
 	r.syncContextTokens(afterTok)
-	r.ui.Info(fmt.Sprintf("  Context compacted: %d -> %d messages (~%s -> ~%s tokens)",
+	r.ui.Info(fmt.Sprintf("  上下文已压缩：%d → %d 条消息（约 %s → %s token）",
 		beforeCount, len(compacted), formatTokensPrecise(beforeTok), formatTokensPrecise(afterTok)))
 }
 
@@ -2349,11 +2349,11 @@ func (r *ChatRepl) handleModelCommand(ctx context.Context, args string) {
 	if args == "" || args == "list" {
 		var sb strings.Builder
 		def, _ := reg.Resolve(r.currentModel)
-		fmt.Fprintf(&sb, "  Current model: %s (%s/%s)\n  Reasoning effort: %s",
+		fmt.Fprintf(&sb, "  当前模型：%s（%s/%s）\n  推理强度：%s",
 			r.currentModel, def.Provider, def.Model, r.effectiveEffortDetail())
 		models := reg.List()
 		if len(models) > 1 {
-			fmt.Fprintf(&sb, "\n  Available models:")
+			fmt.Fprintf(&sb, "\n  可用模型：")
 			for _, m := range models {
 				marker := "  "
 				override := ""
@@ -2361,11 +2361,11 @@ func (r *ChatRepl) handleModelCommand(ctx context.Context, args string) {
 					marker = "→ "
 					override = r.currentEffort
 				}
-				fmt.Fprintf(&sb, "\n    %s%-12s — %s/%s  [effort: %s]",
+				fmt.Fprintf(&sb, "\n    %s%-12s — %s/%s  [推理: %s]",
 					marker, m.Name, m.Provider, m.Model, r.modelEffortShortLabel(m.Name, override))
 			}
 		}
-		fmt.Fprintf(&sb, "\n  Usage: /model <name> [effort] | /model <effort> | /model ? (picker)")
+		fmt.Fprintf(&sb, "\n  用法：/model <名称> [推理强度] | /model <推理强度> | /model ?（选择器）")
 		r.ui.Info(sb.String())
 		return
 	}
@@ -2392,7 +2392,7 @@ func (r *ChatRepl) parseModelCommandArgs(args string) (alias string, effort stri
 		if eff, ok := normalizeEffort(args); ok {
 			return r.currentModel, eff, true, ""
 		}
-		return "", "", false, fmt.Sprintf("  Unknown model %q. Available: %s", args, r.availableModelNames())
+		return "", "", false, fmt.Sprintf("  未知模型 %q。可用：%s", args, r.availableModelNames())
 	}
 
 	var rawAlias, rawEffort string
@@ -2402,15 +2402,15 @@ func (r *ChatRepl) parseModelCommandArgs(args string) (alias string, effort stri
 		idx := strings.LastIndexAny(args, "@:")
 		rawAlias, rawEffort = args[:idx], args[idx+1:]
 	} else {
-		return "", "", false, "  Usage: /model <name> [effort] | /model <effort> | /model ?"
+		return "", "", false, "  用法：/model <名称> [推理强度] | /model <推理强度> | /model ?"
 	}
 
 	if reg == nil || !reg.Has(rawAlias) {
-		return "", "", false, fmt.Sprintf("  Unknown model %q. Available: %s", rawAlias, r.availableModelNames())
+		return "", "", false, fmt.Sprintf("  未知模型 %q。可用：%s", rawAlias, r.availableModelNames())
 	}
 	eff, ok := normalizeEffort(rawEffort)
 	if !ok {
-		return "", "", false, fmt.Sprintf("  Invalid effort %q. Valid: low, medium, high, xhigh, max, disabled, default", rawEffort)
+		return "", "", false, fmt.Sprintf("  无效的推理强度 %q。可选：low、medium、high、xhigh、max、disabled、default", rawEffort)
 	}
 	return strings.ToLower(rawAlias), eff, true, ""
 }
@@ -2421,7 +2421,7 @@ func (r *ChatRepl) pickModel(ctx context.Context) {
 	reg := r.cfg.ModelRegistry
 	models := reg.List()
 	if len(models) == 0 {
-		r.ui.Info("  No models configured.")
+		r.ui.Info("  未配置模型。")
 		return
 	}
 	options := make([]string, 0, len(models))
@@ -2432,7 +2432,7 @@ func (r *ChatRepl) pickModel(ctx context.Context) {
 			currentIdx = i
 			override = r.currentEffort
 		}
-		label := fmt.Sprintf("%s (%s/%s) [effort: %s]", m.Name, m.Provider, m.Model, r.modelEffortShortLabel(m.Name, override))
+		label := fmt.Sprintf("%s（%s/%s）[推理: %s]", m.Name, m.Provider, m.Model, r.modelEffortShortLabel(m.Name, override))
 		if strings.EqualFold(m.Name, r.currentModel) {
 			label += " *"
 		}
@@ -2456,9 +2456,9 @@ func (r *ChatRepl) pickModel(ctx context.Context) {
 		err          error
 	)
 	if picker, ok := r.ui.(modelEffortPicker); ok {
-		answer, pickedEffort, err = picker.PickModelEffort(ctx, "Select model & reasoning effort:", options, currentIdx, efforts, effortIdx)
+		answer, pickedEffort, err = picker.PickModelEffort(ctx, "选择模型与推理强度：", options, currentIdx, efforts, effortIdx)
 	} else {
-		answer, err = r.ui.AskQuestion(ctx, "Select model (enter number or '<alias> [effort]', empty to cancel):", options)
+		answer, err = r.ui.AskQuestion(ctx, "选择模型（输入编号或 '<别名> [推理强度]'，留空取消）：", options)
 	}
 	if err != nil || strings.TrimSpace(answer) == "" {
 		return
@@ -2498,7 +2498,7 @@ func (r *ChatRepl) applyModelSelection(alias, effort string, hasEffort bool) {
 	r.syncStatus()
 	def, _ := r.cfg.ModelRegistry.Resolve(r.currentModel)
 	r.persistModel()
-	r.ui.Info(fmt.Sprintf("  Model changed to: %s (%s/%s) · effort: %s\n  (takes effect on next turn)",
+	r.ui.Info(fmt.Sprintf("  模型已切换：%s（%s/%s）· 推理强度：%s\n  （下一回合生效）",
 		r.currentModel, def.Provider, def.Model, r.statusEffortLabel()))
 }
 
@@ -2554,24 +2554,24 @@ func (r *ChatRepl) statusEffortLabel() string {
 
 func (r *ChatRepl) effectiveEffortDetail() string {
 	if e := strings.TrimSpace(r.currentEffort); e != "" {
-		return e + " (session)"
+		return e + "（会话）"
 	}
 	var modelName string
 	if r.cfg.ModelRegistry != nil {
 		if def, ok := r.cfg.ModelRegistry.Resolve(r.currentModel); ok {
 			if e := strings.TrimSpace(def.Effort); e != "" {
-				return e + " (model config)"
+				return e + "（模型配置）"
 			}
 			modelName = def.Model
 		}
 	}
 	if e := strings.TrimSpace(r.cfg.ReasoningEffort); e != "" {
-		return e + " (config)"
+		return e + "（配置）"
 	}
 	if hint := modelDefaultEffortHint(modelName); hint != "" {
-		return fmt.Sprintf("default (%s defaults to %s)", modelName, hint)
+		return fmt.Sprintf("default（%s 默认 %s）", modelName, hint)
 	}
-	return "default (provider default)"
+	return "default（服务商默认）"
 }
 
 // currentTemperature returns the effective sampling temperature for the
@@ -2601,15 +2601,15 @@ func (r *ChatRepl) handleEffortCommand(_ context.Context, args string) {
 	args = strings.TrimSpace(args)
 
 	if args == "" {
-		r.ui.Info(fmt.Sprintf("  Current reasoning effort: %s", r.effectiveEffortDetail()))
-		r.ui.Info("  Valid values: low, medium, high, xhigh, max, disabled, default")
-		r.ui.Info("  Usage: /effort <value>")
+		r.ui.Info(fmt.Sprintf("  当前推理强度：%s", r.effectiveEffortDetail()))
+		r.ui.Info("  可选值：low、medium、high、xhigh、max、disabled、default")
+		r.ui.Info("  用法：/effort <值>")
 		return
 	}
 
 	eff, ok := normalizeEffort(args)
 	if !ok {
-		r.ui.Info(fmt.Sprintf("  Invalid effort %q. Valid: low, medium, high, xhigh, max, disabled, default", args))
+		r.ui.Info(fmt.Sprintf("  无效的推理强度 %q。可选：low、medium、high、xhigh、max、disabled、default", args))
 		return
 	}
 
@@ -2617,16 +2617,16 @@ func (r *ChatRepl) handleEffortCommand(_ context.Context, args string) {
 		r.currentEffort = ""
 		r.syncStatus()
 		r.persistModel()
-		r.ui.Info(fmt.Sprintf("  Reasoning effort reset to default (%s)", r.statusEffortLabel()))
-		r.ui.Info("  (takes effect on next turn)")
+		r.ui.Info(fmt.Sprintf("  推理强度已重置为 default（%s）", r.statusEffortLabel()))
+		r.ui.Info("  （下一回合生效）")
 		return
 	}
 
 	r.currentEffort = eff
 	r.syncStatus()
 	r.persistModel()
-	r.ui.Info(fmt.Sprintf("  Reasoning effort set to: %s", r.currentEffort))
-	r.ui.Info("  (takes effect on next turn)")
+	r.ui.Info(fmt.Sprintf("  推理强度已设为：%s", r.currentEffort))
+	r.ui.Info("  （下一回合生效）")
 }
 
 // handleImageCommand implements /image: show clipboard support status or
@@ -2636,11 +2636,11 @@ func (r *ChatRepl) handleImageCommand(ctx context.Context, args string) {
 
 	if args == "" {
 		// Show clipboard support status.
-		r.ui.Info(fmt.Sprintf("  Clipboard image support: %s", imageproc.ClipboardSupport()))
-		r.ui.Info("  Usage:")
-		r.ui.Info("    Ctrl+V     Paste image from clipboard")
-		r.ui.Info("    @path.png  Reference image file in your message")
-		r.ui.Info("    /image <path>  Attach image file explicitly")
+		r.ui.Info(fmt.Sprintf("  剪贴板图片支持：%s", imageproc.ClipboardSupport()))
+		r.ui.Info("  用法：")
+		r.ui.Info("    Ctrl+V     从剪贴板粘贴图片")
+		r.ui.Info("    @path.png  在消息中引用图片文件")
+		r.ui.Info("    /image <路径>  显式附加图片文件")
 		return
 	}
 
@@ -2651,16 +2651,16 @@ func (r *ChatRepl) handleImageCommand(ctx context.Context, args string) {
 	}
 	raw, err := os.ReadFile(resolved)
 	if err != nil {
-		r.ui.Info(fmt.Sprintf("  Error reading image: %v", err))
+		r.ui.Info(fmt.Sprintf("  读取图片失败：%v", err))
 		return
 	}
 	result, err := imageproc.Optimize(raw, imageproc.DefaultOptions)
 	if err != nil {
-		r.ui.Info(fmt.Sprintf("  Error optimizing image: %v", err))
+		r.ui.Info(fmt.Sprintf("  优化图片失败：%v", err))
 		return
 	}
 	images := []models.MessageImage{{MimeType: result.MimeType, Base64: result.Base64}}
-	r.ui.Info(fmt.Sprintf("  Attached: %s (%s, %dKB, ~%d tokens)",
+	r.ui.Info(fmt.Sprintf("  已附加：%s（%s，%dKB，约 %d token）",
 		filepath.Base(args), result.MimeType, result.Bytes/1024,
 		imageproc.EstimateTilesToTokens(1, "low")))
 
@@ -2673,7 +2673,7 @@ func (r *ChatRepl) handleImageCommand(ctx context.Context, args string) {
 			r.ui.RenderInterrupted()
 			return
 		}
-		r.ui.Info(fmt.Sprintf("  Error: %v", turnErr))
+		r.ui.Info(fmt.Sprintf("  错误：%v", turnErr))
 	}
 }
 
@@ -2682,17 +2682,17 @@ func (r *ChatRepl) handleImageDetailCommand(args string) {
 	args = strings.TrimSpace(strings.ToLower(args))
 	if args == "" {
 		current := r.currentImageDetail()
-		r.ui.Info(fmt.Sprintf("  Current image detail: %s", current))
-		r.ui.Info("  Valid values: low (default, ~170 tokens), high (multi-tile, finer detail)")
-		r.ui.Info("  Usage: /imagedetail <low|high>")
+		r.ui.Info(fmt.Sprintf("  当前图片细节：%s", current))
+		r.ui.Info("  可选值：low（默认，约 170 token）、high（多分块，细节更清晰）")
+		r.ui.Info("  用法：/imagedetail <low|high>")
 		return
 	}
 	if args != "low" && args != "high" && args != "auto" {
-		r.ui.Info(fmt.Sprintf("  Invalid value %q. Valid: low, high, auto", args))
+		r.ui.Info(fmt.Sprintf("  无效值 %q。可选：low、high、auto", args))
 		return
 	}
 	r.imageDetail = args
-	r.ui.Info(fmt.Sprintf("  Image detail set to: %s (takes effect on next turn)", args))
+	r.ui.Info(fmt.Sprintf("  图片细节已设为：%s（下一回合生效）", args))
 }
 
 // currentContextWindow returns the effective context window for the current
@@ -2745,7 +2745,7 @@ func (r *ChatRepl) clearSession() {
 		}
 	}
 	r.syncContextTokens(0)
-	r.ui.Info("  Session history cleared.")
+	r.ui.Info("  会话历史已清空。")
 }
 
 // startNewSession switches the REPL onto a brand-new, freshly locked
@@ -2816,9 +2816,9 @@ func (r *ChatRepl) startNewSession() {
 	r.syncContextTokens(0)
 	r.persistModel()
 	if discardingUnsaved {
-		r.ui.Info(fmt.Sprintf("  New session started: %s（此前那段未保存的内容不会带入新会话——如果还想保留，下次改用 /fork）", sess.ID))
+		r.ui.Info(fmt.Sprintf("  已开始新会话：%s（此前那段未保存的内容不会带入新会话——如果还想保留，下次改用 /fork）", sess.ID))
 	} else {
-		r.ui.Info(fmt.Sprintf("  New session started: %s", sess.ID))
+		r.ui.Info(fmt.Sprintf("  已开始新会话：%s", sess.ID))
 	}
 }
 
@@ -2882,7 +2882,7 @@ func (r *ChatRepl) forkCurrentSession() {
 	// new session, so the cross-turn Agent state and turn counter it was
 	// building up should keep going, not reset.
 	r.persistModel()
-	r.ui.Info(fmt.Sprintf("  Forked into new session: %s (%d messages carried over)", forked.ID, len(carried)))
+	r.ui.Info(fmt.Sprintf("  已分叉到新会话：%s（带入 %d 条消息）", forked.ID, len(carried)))
 }
 
 // undoLastTurn removes the last user turn from the session. H-A (session-
@@ -2900,11 +2900,11 @@ func (r *ChatRepl) undoLastTurn() {
 	removed, err := r.sessMgr.DeleteLastUserTurn(r.sess.ID)
 	if err != nil {
 		slog.Warn("undo: delete last user turn failed", "err", err)
-		r.ui.Info("  Undo failed.")
+		r.ui.Info("  撤销失败。")
 		return
 	}
 	if removed == 0 {
-		r.ui.Info("  Nothing to undo.")
+		r.ui.Info("  没有可撤销的内容。")
 		return
 	}
 
@@ -2923,42 +2923,39 @@ func (r *ChatRepl) undoLastTurn() {
 	r.carry = agent.NewSessionCarry()
 	r.lastPlanFile = ""
 	r.syncContextTokens(agent.EstimateActiveContextTokens(r.sess.Messages, r.cfg.KeepFullTurns, r.carry))
-	r.ui.Info(fmt.Sprintf("  Undone %d messages.", removed))
+	r.ui.Info(fmt.Sprintf("  已撤销 %d 条消息。", removed))
 }
 
 // sessionListText renders the recent-session list as a string.
 func (r *ChatRepl) sessionListText() string {
 	if r.sessMgr == nil {
-		return "  No session repository configured."
+		return "  未配置会话存储。"
 	}
 	metas, err := r.sessMgr.ListRecent(20)
 	if err != nil {
-		return fmt.Sprintf("  Error listing sessions: %v", err)
+		return fmt.Sprintf("  列出会话失败：%v", err)
 	}
 	if len(metas) == 0 {
-		return "  No sessions found."
+		return "  没有会话记录。"
 	}
 	styles := DefaultStyles()
 	var sb strings.Builder
-	header := fmt.Sprintf("  %-24s %-40s %5s %s", "ID", "TITLE", "MSGS", "CREATED")
+	header := fmt.Sprintf("   %-24s %s  消息 %s", "ID", fitDisplayCol("标题", 40), "创建时间")
 	sb.WriteString(styles.Dim.Render(header))
 	sb.WriteString("\n")
 	for _, m := range metas {
 		title := m.Title
 		if title == "" {
-			title = "(untitled)"
-		}
-		if len([]rune(title)) > 40 {
-			title = string([]rune(title)[:37]) + "..."
+			title = "（无标题）"
 		}
 		created := m.CreatedAt.Format("2006-01-02 15:04")
 		marker := "  "
 		if m.ID == r.sess.ID {
 			marker = styles.Highlight.Render(" *")
 		}
-		sb.WriteString(fmt.Sprintf("%s %-24s %-40s %5d %s\n", marker, m.ID, title, m.MsgCount, created))
+		sb.WriteString(fmt.Sprintf("%s %-24s %s %5d %s\n", marker, m.ID, fitDisplayCol(title, 40), m.MsgCount, created))
 	}
-	sb.WriteString("  Use 'deepai -r <ID>' to resume a session.")
+	sb.WriteString("  用 'deepai -r <ID>' 恢复某个会话。")
 	return sb.String()
 }
 
@@ -2982,7 +2979,7 @@ func (r *ChatRepl) statusText() string {
 		mcpTools++
 		server := mcpServerFromTool(t)
 		if server == "" {
-			server = "(unknown)"
+			server = "（未知）"
 		}
 		mcpServers[server]++
 	}
@@ -3040,39 +3037,39 @@ func (r *ChatRepl) statusText() string {
 		return toolUsage[i].name < toolUsage[j].name
 	})
 
-	fmt.Fprintf(&sb, "  Runtime status:\n")
+	fmt.Fprintf(&sb, "  运行状态：\n")
 	// Show alias + provider/model for clarity.
 	if def, ok := r.cfg.ModelRegistry.Resolve(r.currentModel); ok {
-		fmt.Fprintf(&sb, "  Model: %s (%s/%s)\n", r.currentModel, def.Provider, def.Model)
+		fmt.Fprintf(&sb, "  模型：%s（%s/%s）\n", r.currentModel, def.Provider, def.Model)
 	} else {
-		fmt.Fprintf(&sb, "  Model: %s\n", r.currentModel)
+		fmt.Fprintf(&sb, "  模型：%s\n", r.currentModel)
 	}
-	fmt.Fprintf(&sb, "  Reasoning effort: %s\n", r.effectiveEffortDetail())
+	fmt.Fprintf(&sb, "  推理强度：%s\n", r.effectiveEffortDetail())
 	estTok := 0
 	if r.sess != nil {
 		estTok = agent.EstimateActiveContextTokens(r.sess.Messages, r.cfg.KeepFullTurns, r.carry)
 	}
 	ctxWin := r.currentContextWindow()
-	ctxLine := fmt.Sprintf("  Context: ~%s tokens", formatTokensPrecise(estTok))
+	ctxLine := fmt.Sprintf("  上下文：约 %s token", formatTokensPrecise(estTok))
 	if ctxWin > 0 {
-		ctxLine = fmt.Sprintf("  Context: ~%s / %s tokens (%d%%)", formatTokensPrecise(estTok), formatTokensPrecise(ctxWin), estTok*100/ctxWin)
+		ctxLine = fmt.Sprintf("  上下文：约 %s / %s token（%d%%）", formatTokensPrecise(estTok), formatTokensPrecise(ctxWin), estTok*100/ctxWin)
 	}
 	if r.cfg.KeepFullTurns > 0 {
-		ctxLine += fmt.Sprintf(" · auto-window: last %d turns", r.cfg.KeepFullTurns)
+		ctxLine += fmt.Sprintf(" · 自动窗口：最近 %d 回合", r.cfg.KeepFullTurns)
 		if covered, busy := r.carry.SummaryCoverage(); covered > 0 {
-			ctxLine += fmt.Sprintf(" (turns 1–%d summarized)", covered)
+			ctxLine += fmt.Sprintf("（第 1–%d 回合已摘要）", covered)
 		} else if busy {
-			ctxLine += " (summarizing…)"
+			ctxLine += "（摘要中…）"
 		}
 	}
 	sb.WriteString(ctxLine + "\n")
-	fmt.Fprintf(&sb, "  Session: %s\n", sessionID)
-	fmt.Fprintf(&sb, "  Loaded tools: %d (builtin/custom: %d, mcp: %d)\n", len(tools), len(tools)-mcpTools, mcpTools)
-	fmt.Fprintf(&sb, "  Image clipboard: %s\n", imageproc.ClipboardSupport())
-	fmt.Fprintf(&sb, "  Image detail: %s\n", r.currentImageDetail())
+	fmt.Fprintf(&sb, "  会话：%s\n", sessionID)
+	fmt.Fprintf(&sb, "  已加载工具：%d（内置/自定义 %d，MCP %d）\n", len(tools), len(tools)-mcpTools, mcpTools)
+	fmt.Fprintf(&sb, "  图片剪贴板：%s\n", imageproc.ClipboardSupport())
+	fmt.Fprintf(&sb, "  图片细节：%s\n", r.currentImageDetail())
 
 	if len(mcpServers) == 0 {
-		sb.WriteString("  MCP servers: none\n")
+		sb.WriteString("  MCP 服务器：无\n")
 	} else {
 		names := make([]string, 0, len(mcpServers))
 		for name := range mcpServers {
@@ -3083,28 +3080,28 @@ func (r *ChatRepl) statusText() string {
 		for _, name := range names {
 			parts = append(parts, fmt.Sprintf("%s(%d)", name, mcpServers[name]))
 		}
-		fmt.Fprintf(&sb, "  MCP servers: %s\n", strings.Join(parts, ", "))
+		fmt.Fprintf(&sb, "  MCP 服务器：%s\n", strings.Join(parts, ", "))
 	}
 
 	if active := r.activeTurnSkillLabels(); len(active) == 0 {
-		sb.WriteString("  Active skills: none\n")
+		sb.WriteString("  已激活技能：无\n")
 	} else {
-		fmt.Fprintf(&sb, "  Active skills: %s\n", strings.Join(active, ", "))
+		fmt.Fprintf(&sb, "  已激活技能：%s\n", strings.Join(active, ", "))
 	}
 
 	if len(pluginCmds) == 0 {
-		sb.WriteString("  Plugin commands: none\n")
+		sb.WriteString("  插件命令：无\n")
 	} else {
-		fmt.Fprintf(&sb, "  Plugin commands: %d (%s)\n", len(pluginCmds), strings.Join(pluginCmds, ", "))
+		fmt.Fprintf(&sb, "  插件命令：%d（%s）\n", len(pluginCmds), strings.Join(pluginCmds, ", "))
 	}
 
 	if strings.TrimSpace(r.cfg.MCPReport) != "" {
-		fmt.Fprintf(&sb, "  Startup report: %s\n", r.cfg.MCPReport)
+		fmt.Fprintf(&sb, "  启动报告：%s\n", r.cfg.MCPReport)
 	}
 
-	fmt.Fprintf(&sb, "  Tool calls this session: %d total, %d failed\n", totalCalls, failedCalls)
+	fmt.Fprintf(&sb, "  本会话工具调用：共 %d 次，失败 %d 次\n", totalCalls, failedCalls)
 	if len(toolUsage) > 0 {
-		sb.WriteString("  Most used tools:\n")
+		sb.WriteString("  最常用工具：\n")
 		maxItems := 8
 		if len(toolUsage) < maxItems {
 			maxItems = len(toolUsage)
@@ -3112,7 +3109,7 @@ func (r *ChatRepl) statusText() string {
 		for i := 0; i < maxItems; i++ {
 			line := fmt.Sprintf("    - %s: %d", toolUsage[i].name, toolUsage[i].cnt)
 			if toolUsage[i].fail > 0 {
-				line += fmt.Sprintf(" (failed %d)", toolUsage[i].fail)
+				line += fmt.Sprintf("（失败 %d）", toolUsage[i].fail)
 			}
 			sb.WriteString(line + "\n")
 		}
@@ -3126,9 +3123,9 @@ func (r *ChatRepl) statusText() string {
 // mirrors the /doctor command in Claude Code for quick environment checks.
 func (r *ChatRepl) doctorText(ctx context.Context) string {
 	var sb strings.Builder
-	sb.WriteString("  Doctor — environment diagnostics:\n\n")
+	sb.WriteString("  诊断 — 环境检查：\n\n")
 
-	fmt.Fprintf(&sb, "  Current reasoning effort: %s\n\n", r.effectiveEffortDetail())
+	fmt.Fprintf(&sb, "  当前推理强度：%s\n\n", r.effectiveEffortDetail())
 
 	sb.WriteString(r.doctorModels(ctx))
 	sb.WriteString("\n\n")
@@ -3143,11 +3140,11 @@ func (r *ChatRepl) doctorText(ctx context.Context) string {
 func (r *ChatRepl) doctorModels(ctx context.Context) string {
 	reg := r.cfg.ModelRegistry
 	if reg == nil {
-		return "  Models: no registry configured."
+		return "  模型：未配置注册表。"
 	}
 	defs := reg.List()
 	if len(defs) == 0 {
-		return "  Models: none configured."
+		return "  模型：未配置。"
 	}
 
 	type result struct {
@@ -3173,7 +3170,7 @@ func (r *ChatRepl) doctorModels(ctx context.Context) string {
 			res := result{def: d}
 			provider, modelName, err := reg.ProviderFor(d.Name)
 			if err != nil {
-				res.errMsg = fmt.Sprintf("init failed: %v", err)
+				res.errMsg = fmt.Sprintf("初始化失败：%v", err)
 				results[idx] = res
 				return
 			}
@@ -3205,7 +3202,7 @@ func (r *ChatRepl) doctorModels(ctx context.Context) string {
 	wg.Wait()
 
 	var sb strings.Builder
-	sb.WriteString("  Models:\n")
+	sb.WriteString("  模型：\n")
 	passed := 0
 	for _, res := range results {
 		marker := "✗"
@@ -3215,7 +3212,7 @@ func (r *ChatRepl) doctorModels(ctx context.Context) string {
 		}
 		endpoint := llm.ResolveBaseURL(res.def)
 		if endpoint == "" {
-			endpoint = "(provider default)"
+			endpoint = "（服务商默认）"
 		}
 		// 计算有效上下文窗口
 		effectiveCtx := r.cfg.ContextWindow
@@ -3224,15 +3221,15 @@ func (r *ChatRepl) doctorModels(ctx context.Context) string {
 		}
 		ctxLabel := fmt.Sprintf("%dK", effectiveCtx/1000)
 		if res.def.ContextWindow > 0 {
-			ctxLabel = fmt.Sprintf("%dK (model)", effectiveCtx/1000)
+			ctxLabel = fmt.Sprintf("%dK（模型）", effectiveCtx/1000)
 		}
 
-		fmt.Fprintf(&sb, "    %s %-12s — %s/%s\n        endpoint: %s  ctx: %s", marker, res.def.Name, res.def.Provider, res.def.Model, endpoint, ctxLabel)
+		fmt.Fprintf(&sb, "    %s %-12s — %s/%s\n        端点：%s  上下文：%s", marker, res.def.Name, res.def.Provider, res.def.Model, endpoint, ctxLabel)
 		if res.ok {
 			fmt.Fprintf(&sb, "  (%dms)", res.latency.Milliseconds())
 			// 显示实际模型名（如果与配置不同）
 			if res.actualModel != "" && res.actualModel != res.def.Model {
-				fmt.Fprintf(&sb, "  [actual: %s]", res.actualModel)
+				fmt.Fprintf(&sb, "  [实际: %s]", res.actualModel)
 			}
 			if res.reply != "" {
 				reply := res.reply
@@ -3254,9 +3251,9 @@ func (r *ChatRepl) doctorModels(ctx context.Context) string {
 		}
 	}
 	if passed == len(results) {
-		fmt.Fprintf(&sb, "    All %d model(s) healthy.", len(results))
+		fmt.Fprintf(&sb, "    %d 个模型全部正常。", len(results))
 	} else {
-		fmt.Fprintf(&sb, "    %d/%d model(s) healthy. Check API keys, base URLs, and network.", passed, len(results))
+		fmt.Fprintf(&sb, "    %d/%d 个模型正常。请检查 API key、base URL 和网络。", passed, len(results))
 	}
 	return sb.String()
 }
@@ -3267,19 +3264,19 @@ func (r *ChatRepl) doctorModels(ctx context.Context) string {
 func (r *ChatRepl) doctorSkills() string {
 	reg := r.cfg.SkillRegistry
 	if reg == nil || reg.Count() == 0 {
-		return "  Skills: none loaded."
+		return "  技能：未加载。"
 	}
 	skills := reg.List()
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "  Skills (%d):\n", len(skills))
+	fmt.Fprintf(&sb, "  技能（%d）：\n", len(skills))
 	for _, s := range skills {
 		source := s.Source
 		if source == "" {
-			source = "local"
+			source = "本地"
 		}
 		fmt.Fprintf(&sb, "    ✓ %-20s (%s)\n", s.DisplayName(), source)
 	}
-	fmt.Fprintf(&sb, "    All %d skill(s) loaded.", len(skills))
+	fmt.Fprintf(&sb, "    %d 个技能全部加载。", len(skills))
 	return sb.String()
 }
 
@@ -3289,7 +3286,7 @@ func (r *ChatRepl) doctorSkills() string {
 // The startup report (MCPReport) surfaces any servers that failed to connect.
 func (r *ChatRepl) doctorMCP() string {
 	var sb strings.Builder
-	sb.WriteString("  MCP servers:\n")
+	sb.WriteString("  MCP 服务器：\n")
 
 	// Collect MCP tools from the registry, grouped by server name.
 	mcpTools := 0
@@ -3302,17 +3299,17 @@ func (r *ChatRepl) doctorMCP() string {
 			mcpTools++
 			server := mcpServerFromTool(t)
 			if server == "" {
-				server = "(unknown)"
+				server = "（未知）"
 			}
 			mcpServers[server]++
 		}
 	}
 
 	if len(mcpServers) == 0 {
-		sb.WriteString("    none connected")
+		sb.WriteString("    无连接")
 		// Surface startup failures if the config existed but nothing loaded.
 		if msg := strings.TrimSpace(r.cfg.MCPReport); msg != "" {
-			fmt.Fprintf(&sb, "\n    Startup report: %s", msg)
+			fmt.Fprintf(&sb, "\n    启动报告：%s", msg)
 		}
 		return sb.String()
 	}
@@ -3324,9 +3321,9 @@ func (r *ChatRepl) doctorMCP() string {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		fmt.Fprintf(&sb, "    ✓ %-20s — %d tool(s)\n", name, mcpServers[name])
+		fmt.Fprintf(&sb, "    ✓ %-20s — %d 个工具\n", name, mcpServers[name])
 	}
-	fmt.Fprintf(&sb, "    %d server(s) connected, %d tool(s) registered.", len(mcpServers), mcpTools)
+	fmt.Fprintf(&sb, "    已连接 %d 个服务器，注册 %d 个工具。", len(mcpServers), mcpTools)
 	return sb.String()
 }
 

@@ -32,7 +32,7 @@ func TestCtrlC_EmptyPromptNeedsSecondPressToExit(t *testing.T) {
 		t.Fatalf("first Ctrl+C must not exit, got %+v", r)
 	default:
 	}
-	if !m.exitArmed || !strings.Contains(m.idleFooter(), "Ctrl+C again") {
+	if !m.exitArmed || !strings.Contains(m.idleFooter(), "再按一次 Ctrl+C") {
 		t.Fatalf("first Ctrl+C should arm and show the hint; footer=%q", m.idleFooter())
 	}
 
@@ -221,8 +221,8 @@ func TestStatusLines_FitNarrowTerminal(t *testing.T) {
 func TestBusyLabel_NamesActiveTool(t *testing.T) {
 	m := newTUIModel(BannerInfo{})
 	m.Update(turnStartMsg{turn: 1, input: "hi"})
-	if got := m.busyLabel(); got != "Thinking…" {
-		t.Fatalf("busyLabel = %q, want Thinking…", got)
+	if got := m.busyLabel(); got != "思考中…" {
+		t.Fatalf("busyLabel = %q, want 思考中…", got)
 	}
 	start := func(name string) {
 		m.handleAgentEvent(agent.AgentEvent{Type: agent.AgentEventToolCallStart, ToolCall: &models.ToolCall{Name: name}})
@@ -232,16 +232,16 @@ func TestBusyLabel_NamesActiveTool(t *testing.T) {
 	}
 	start("read_file")
 	start("grep")
-	if got := m.busyLabel(); got != "Running read_file +1…" {
+	if got := m.busyLabel(); got != "运行 read_file +1…" {
 		t.Fatalf("busyLabel = %q", got)
 	}
 	end("read_file")
-	if got := m.busyLabel(); got != "Running grep…" {
+	if got := m.busyLabel(); got != "运行 grep…" {
 		t.Fatalf("busyLabel = %q", got)
 	}
 	end("grep")
 	m.handleAgentEvent(agent.AgentEvent{Type: agent.AgentEventTextChunk, Text: "ok"})
-	if got := m.busyLabel(); got != "Responding…" {
+	if got := m.busyLabel(); got != "响应中…" {
 		t.Fatalf("busyLabel = %q", got)
 	}
 	m.Update(turnEndMsg{})
@@ -259,7 +259,7 @@ func TestWaitStatus_RendersLiveLine(t *testing.T) {
 	if !m.ticking() {
 		t.Fatal("a wait should keep the spinner ticking")
 	}
-	if v := m.View().Content; !strings.Contains(v, "Waiting for CI…") || !strings.Contains(v, "ctrl+c to stop") {
+	if v := m.View().Content; !strings.Contains(v, "Waiting for CI…") || !strings.Contains(v, "Ctrl+C 停止") {
 		t.Fatalf("view missing live wait line: %q", v)
 	}
 	m.Update(waitEndMsg{})
@@ -350,7 +350,7 @@ func TestFormatDurationAndTokens(t *testing.T) {
 
 func TestModelEffortPicker_ArrowSelectsModelAndEffort(t *testing.T) {
 	m := newTUIModel(BannerInfo{Model: "glm-5.4", Effort: "default(max)"})
-	if !strings.Contains(m.idleFooter(), "effort:default(max)") {
+	if !strings.Contains(m.idleFooter(), "推理:default(max)") {
 		t.Fatalf("idleFooter missing initial effort: %q", m.idleFooter())
 	}
 

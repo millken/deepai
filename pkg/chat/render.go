@@ -23,12 +23,12 @@ func PrintHistory(w io.Writer, messages []models.Message) {
 			if i > 0 {
 				fmt.Fprintln(w, sep)
 			}
-			fmt.Fprintf(w, "%s %s\n", styles.UserPrompt.Render(fmt.Sprintf("  [%d] You:", turnNum)), msg.Content)
+			fmt.Fprintf(w, "%s %s\n", styles.UserPrompt.Render(fmt.Sprintf("  [%d] 你：", turnNum)), msg.Content)
 		case models.RoleAI:
 			if msg.Content != "" {
 				content := msg.Content
 				if len(content) > 2000 {
-					content = models.TruncateBytes(content, 2000) + "... [truncated]"
+					content = models.TruncateBytes(content, 2000) + "... [已截断]"
 				}
 				fmt.Fprintf(w, "%s %s\n", styles.Assistant.Render("  AI:"), content)
 			}

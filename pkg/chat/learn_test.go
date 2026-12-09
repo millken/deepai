@@ -38,7 +38,7 @@ func TestLearn_SlashCommandRegistryAndConflict(t *testing.T) {
 	}
 	foundConflict := false
 	for _, p := range problems {
-		if strings.Contains(p, "learn") && strings.Contains(p, "conflicts with builtin") {
+		if strings.Contains(p, "learn") && strings.Contains(p, "与内置斜杠命令冲突") {
 			foundConflict = true
 			break
 		}
@@ -60,7 +60,7 @@ func TestHandleSlashCommand_Learn_EmptySessionNoArgsSkipsTurn(t *testing.T) {
 	}
 	foundHint := false
 	for _, msg := range ui.infoMsgs {
-		if strings.Contains(msg, "Usage: /learn") {
+		if strings.Contains(msg, "用法：/learn") {
 			foundHint = true
 			break
 		}

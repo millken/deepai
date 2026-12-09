@@ -37,7 +37,7 @@ func TestGrillMe_SlashCommandRegistryAndConflict(t *testing.T) {
 	}
 	foundConflict := false
 	for _, p := range problems {
-		if strings.Contains(p, "grill-me") && strings.Contains(p, "conflicts with builtin") {
+		if strings.Contains(p, "grill-me") && strings.Contains(p, "与内置斜杠命令冲突") {
 			foundConflict = true
 			break
 		}

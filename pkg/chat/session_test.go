@@ -947,7 +947,7 @@ func TestForkSessionFromMessages_ImagesGetPlaceholder(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("forked messages = %d, want 1", len(got))
 	}
-	want := "look at this\n[1 image(s) attached — not persisted]"
+	want := "look at this\n［已附加 1 张图片——未持久化］"
 	if got[0].Content != want {
 		t.Fatalf("forked message content = %q, want %q (forkInto must apply AppendMessage's image placeholder logic, not skip it)", got[0].Content, want)
 	}
@@ -1152,21 +1152,21 @@ func TestForkedTitle(t *testing.T) {
 		origID    string
 		want      string
 	}{
-		{"titled original", "My Session", "id1", "My Session (forked from id1)"},
+		{"titled original", "My Session", "id1", "My Session（分叉自 id1）"},
 		{
 			"untitled original must not duplicate the id",
 			"", "20260831_235721_55e9",
-			"(forked from 20260831_235721_55e9)",
+			"（分叉自 20260831_235721_55e9）",
 		},
 		{
 			"forking an already-forked title does not stack",
 			"T (forked from id1)", "id2",
-			"T (forked from id2)",
+			"T（分叉自 id2）",
 		},
 		{
 			"forking a chain of forks still only names the immediate parent",
 			"T (forked from id1) ", "id3", // trailing space, as a title field might round-trip
-			"T (forked from id3)",
+			"T（分叉自 id3）",
 		},
 	}
 	for _, c := range cases {
@@ -1192,7 +1192,7 @@ func TestForkSession_UntitledOriginalTitleDoesNotDuplicateID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
-	want := "(forked from " + orig.ID + ")"
+	want := "（分叉自 " + orig.ID + "）"
 	if forked.Title != want {
 		t.Fatalf("forked.Title = %q, want %q (the id must not appear twice)", forked.Title, want)
 	}
@@ -1214,10 +1214,10 @@ func TestForkSession_RepeatedForkDoesNotStackSuffixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForkSession(2): %v", err)
 	}
-	if strings.Count(second.Title, "forked from") != 1 {
-		t.Fatalf("second.Title = %q, want exactly one \"forked from\" (no stacking)", second.Title)
+	if strings.Count(second.Title, "分叉自") != 1 {
+		t.Fatalf("second.Title = %q, want exactly one 分叉自 suffix (no stacking)", second.Title)
 	}
-	want := "Original (forked from " + first.ID + ")"
+	want := "Original（分叉自 " + first.ID + "）"
 	if second.Title != want {
 		t.Fatalf("second.Title = %q, want %q", second.Title, want)
 	}

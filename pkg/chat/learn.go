@@ -41,7 +41,7 @@ func buildLearnUserMessage(args string) string {
 
 func (r *ChatRepl) handleLearnCommand(parentCtx context.Context, args string) {
 	if strings.TrimSpace(args) == "" && (r.sess == nil || len(r.sess.Messages) == 0) {
-		r.ui.Info("  No conversation history to distill yet. Usage: /learn [message]")
+		r.ui.Info("  还没有可提炼的对话历史。用法：/learn [消息]")
 		return
 	}
 
@@ -82,6 +82,6 @@ func (r *ChatRepl) handleLearnCommand(parentCtx context.Context, args string) {
 			r.ui.RenderInterrupted()
 			return
 		}
-		r.ui.Info(fmt.Sprintf("  Error: %v", turnErr))
+		r.ui.Info(fmt.Sprintf("  错误：%v", turnErr))
 	}
 }

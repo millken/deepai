@@ -119,7 +119,7 @@ func TestBashCommandBlockCapsLongInput(t *testing.T) {
 		sb.WriteString("echo line\n")
 	}
 	block := m.bashCommandBlock(sb.String())
-	if !strings.Contains(block, "5 more lines") {
+	if !strings.Contains(block, "还有 5 行") {
 		t.Fatalf("expected overflow footer for >cap lines, got: %q", block)
 	}
 }
@@ -312,7 +312,7 @@ func TestView_SubagentTasks_CapsRenderedLinesWithOverflowSummary(t *testing.T) {
 			t.Fatalf("view should not render hidden task %q beyond the cap, got %q", hidden, view)
 		}
 	}
-	if !strings.Contains(view, "+2 more") {
+	if !strings.Contains(view, "还有 2 个") {
 		t.Fatalf("view missing overflow summary for the 2 hidden tasks, got %q", view)
 	}
 	if len(m.subagentTasks) != 7 {
@@ -411,10 +411,10 @@ func TestRenderToolDiff(t *testing.T) {
 		t.Fatalf("expected line number 42 in gutter:\n%s", d)
 	}
 
-	// Oversized edits are capped with a "more lines" marker.
+	// Oversized edits are capped with a "还有 N 行" marker.
 	big := strings.Repeat("line\n", 50)
 	d = m.renderToolDiff("write_file", map[string]any{"path": "big.txt", "content": big}, nil)
-	if !strings.Contains(d, "more lines") {
+	if !strings.Contains(d, "还有") {
 		t.Fatalf("large diff should be truncated with a marker:\n%s", d)
 	}
 
@@ -473,7 +473,7 @@ func TestContextGauge(t *testing.T) {
 		t.Fatalf("expected 'ctx 30%%', got %q", g)
 	}
 	m.lastUsage = &agent.Usage{InputTokens: 800}
-	if g := m.contextGauge(); !strings.Contains(g, "compacting soon") {
+	if g := m.contextGauge(); !strings.Contains(g, "即将压缩") {
 		t.Fatalf("expected high-usage warning, got %q", g)
 	}
 	// Multi-step turns accumulate InputTokens across steps, while ContextTokens
@@ -482,7 +482,7 @@ func TestContextGauge(t *testing.T) {
 	if g := m.contextGauge(); !strings.Contains(g, "ctx 6%") || strings.Contains(g, "compacting soon") {
 		t.Fatalf("contextGauge should use ContextTokens (6%%), got %q", g)
 	}
-	if sl := m.statsLine(); !strings.Contains(sl, "900 in (45 cached) / 12 out") {
+	if sl := m.statsLine(); !strings.Contains(sl, "入 900（缓存 45） / 出 12") {
 		t.Fatalf("statsLine should show cumulative input + cached count, got %q", sl)
 	}
 	// contextStateMsg updates contextWindow on /model and resets gauge on /clear.
@@ -713,7 +713,7 @@ func TestSkillToolAndSubagentEventsShowUsingSkills(t *testing.T) {
 			},
 		},
 	})
-	if !strings.Contains(end, "Using skill: pr-review (plugin: code-review)") {
+	if !strings.Contains(end, "使用技能：pr-review (plugin: code-review)") {
 		t.Fatalf("skill end line missing Using skill notice: %q", end)
 	}
 
@@ -730,7 +730,7 @@ func TestSkillToolAndSubagentEventsShowUsingSkills(t *testing.T) {
 			},
 		},
 	})
-	if !strings.Contains(forkEnd, "Using skill: docx-polish → coder") {
+	if !strings.Contains(forkEnd, "使用技能：docx-polish → coder") {
 		t.Fatalf("fork skill end line missing Using skill notice: %q", forkEnd)
 	}
 

@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/millken/deepai/pkg/models"
 )
 
@@ -17,7 +18,7 @@ func PickSession(repo models.SessionRepository) (*models.Session, error) {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
 	if len(metas) == 0 {
-		return nil, fmt.Errorf("no sessions found")
+		return nil, fmt.Errorf("没有会话记录")
 	}
 
 	// Non-TTY: return latest.
@@ -27,9 +28,9 @@ func PickSession(repo models.SessionRepository) (*models.Session, error) {
 			return nil, err
 		}
 		if sess == nil {
-			return nil, fmt.Errorf("no sessions found")
+			return nil, fmt.Errorf("没有会话记录")
 		}
-		fmt.Fprintf(os.Stderr, "  Auto-resuming latest session: %s\n", sess.ID)
+		fmt.Fprintf(os.Stderr, "  自动恢复最近的会话：%s\n", sess.ID)
 		return sess, nil
 	}
 
@@ -46,16 +47,16 @@ func PickSession(repo models.SessionRepository) (*models.Session, error) {
 	for i, m := range metas {
 		title := m.Title
 		if title == "" {
-			title = "(untitled)"
+			title = "（无标题）"
 		}
-		label := fmt.Sprintf("%-40s %3d msgs  %s", Truncate(title, 40), m.MsgCount, truncatePathHead(m.CWD, 32))
+		label := fmt.Sprintf("%s %3d 条消息  %s", fitDisplayCol(title, 40), m.MsgCount, truncatePathHead(m.CWD, 32))
 		opts[i] = sessionOption{id: m.ID, label: label}
 		huhOpts[i] = huh.NewOption(label, m.ID)
 	}
 
 	var selected string
 	if err := huh.NewSelect[string]().
-		Title("Select a session to resume").
+		Title("选择要恢复的会话").
 		Options(huhOpts...).
 		Filtering(true).
 		Value(&selected).
@@ -64,7 +65,7 @@ func PickSession(repo models.SessionRepository) (*models.Session, error) {
 	}
 
 	if selected == "" {
-		return nil, fmt.Errorf("no session selected")
+		return nil, fmt.Errorf("未选择会话")
 	}
 
 	return repo.Load(selected)
@@ -83,6 +84,16 @@ func Truncate(s string, n int) string {
 		return s
 	}
 	return string([]rune(s)[:n]) + "..."
+}
+
+func fitDisplayCol(s string, width int) string {
+	if lipgloss.Width(s) > width {
+		if width <= 3 {
+			return truncateWidth(s, width)
+		}
+		s = truncateWidth(s, width-3) + "..."
+	}
+	return padRightWidth(s, width)
 }
 
 // truncatePathHead shortens a path to at most n runes, eliding the FRONT and
@@ -112,15 +123,15 @@ func ShowDeletePicker(metas []models.SessionMeta) (string, error) {
 	for i, m := range metas {
 		title := m.Title
 		if title == "" {
-			title = "(untitled)"
+			title = "（无标题）"
 		}
-		label := fmt.Sprintf("%-40s %3d msgs", Truncate(title, 40), m.MsgCount)
+		label := fmt.Sprintf("%s %3d 条消息", fitDisplayCol(title, 40), m.MsgCount)
 		opts[i] = huh.NewOption(label, m.ID)
 	}
 
 	var selected string
 	if err := huh.NewSelect[string]().
-		Title("Multiple matches found. Which session to delete?").
+		Title("找到多个匹配。要删除哪个会话？").
 		Options(opts...).
 		Value(&selected).
 		Run(); err != nil {

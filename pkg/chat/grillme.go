@@ -41,7 +41,7 @@ func (r *ChatRepl) handleGrillMeCommand(parentCtx context.Context, args string) 
 	}
 	r.planMode = true
 	r.syncStatus()
-	r.ui.Info("  Grill-me interview started (plan mode, read-only). Approve the plan or use /run to exit.")
+	r.ui.Info("  Grill-me 访谈已开始（计划模式，只读）。批准计划或用 /run 退出。")
 
 	userMsg := buildGrillMeUserMessage(args)
 	r.turnSystemPrompt = buildGrillMeSystemPrompt(args)
@@ -56,6 +56,6 @@ func (r *ChatRepl) handleGrillMeCommand(parentCtx context.Context, args string) 
 			r.ui.RenderInterrupted()
 			return
 		}
-		r.ui.Info(fmt.Sprintf("  Error: %v", turnErr))
+		r.ui.Info(fmt.Sprintf("  错误：%v", turnErr))
 	}
 }

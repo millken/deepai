@@ -1062,6 +1062,7 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 		if streamUsage == nil || streamUsage.InputTokens <= 0 {
 			usage.ContextTokens = a.estimateContextTokens(promptView, reqSystemPrompt)
 		}
+		emit(AgentEvent{Type: AgentEventUsage, MessageID: aiMessageID, Usage: cloneUsage(usage)})
 
 		// Phase 0 primary metric: provider-reported tokens for this turn, joined
 		// with the pre-request byte breakdown. Emitted even when the provider

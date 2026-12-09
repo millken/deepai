@@ -86,7 +86,7 @@ func (m *tuiModel) renderHunkDiffs(path string, data map[string]any) string {
 func (m *tuiModel) renderTodoList(data map[string]any) string {
 	todos := todosFromResultData(data)
 	if len(todos) == 0 {
-		return "      " + m.styles.Dim.Render("(plan cleared — no todos)")
+		return "      " + m.styles.Dim.Render("（计划已清空——无待办）")
 	}
 	var b strings.Builder
 	for i, t := range todos {
@@ -230,7 +230,7 @@ func fallbackDiff(oldLines, newLines []string) []diffOp {
 
 // diffBlock renders the change header and a line-numbered diff. Context rows are
 // dim, removed rows red, added rows green; +/- rows get a full-width background
-// bar. Capped at maxDiffLines with a "… (N more lines)" footer. startLine is the
+// bar. Capped at maxDiffLines with a "… (还有 N 行)" footer. startLine is the
 // 1-based file line of the first row (0 = unknown → no line numbers).
 func (m *tuiModel) diffBlock(path string, ops []diffOp, startLine int) string {
 	if len(ops) == 0 {
@@ -300,7 +300,7 @@ func (m *tuiModel) diffBlock(path string, ops []diffOp, startLine int) string {
 	}
 	if more := len(ops) - shown; more > 0 {
 		b.WriteString("\n")
-		b.WriteString(m.styles.Dim.Render(fmt.Sprintf("      … (%d more lines)", more)))
+		b.WriteString(m.styles.Dim.Render(fmt.Sprintf("      … (还有 %d 行)", more)))
 	}
 	return b.String()
 }
@@ -308,7 +308,7 @@ func (m *tuiModel) diffBlock(path string, ops []diffOp, startLine int) string {
 // diffHeader renders the "path  +A -R" summary line.
 func (m *tuiModel) diffHeader(path string, added, removed int) string {
 	if path == "" {
-		path = "(file)"
+		path = "（文件）"
 	}
 	parts := []string{m.styles.Bold.Render("      " + path)}
 	if added > 0 {

@@ -350,6 +350,7 @@ const exitConfirmWindow = 2 * time.Second
 type tuiModel struct {
 	styles Styles
 	width  int
+	height int
 
 	ta textarea.Model
 	sp spinner.Model
@@ -388,6 +389,12 @@ type tuiModel struct {
 	mdRenderer *glamour.TermRenderer // cached, rebuilt on width change
 	mdWidth    int
 
+	// liveMD* cache the throttled glamour render of aiPartial for the live
+	// region (see livePartialView); flushPartial invalidates them.
+	liveMD       string
+	liveMDSrcLen int
+	liveMDAt     time.Time
+
 	// channels to the controller
 	inputReply  chan inputResult
 	interruptCh chan struct{}
@@ -405,6 +412,7 @@ type tuiModel struct {
 	turnStart     time.Time
 	elapsed       time.Duration
 	lastUsage     *agent.Usage
+	liveUsage     *agent.Usage // THIS turn's running total from AgentEventUsage; lastUsage stays the previous turn's until TurnEnd
 	model         string
 	effort        string
 	planMode      bool
@@ -525,7 +533,7 @@ func newTUIModel(status BannerInfo) *tuiModel {
 	ta := textarea.New()
 	promptStr := styles.UserPrompt.Render("> ")
 	ta.SetPromptFunc(2, func(textarea.PromptInfo) string { return promptStr })
-	ta.Placeholder = "Type a message  ·  Alt+Enter for newline  ·  /help"
+	ta.Placeholder = "输入消息  ·  Alt+Enter 换行  ·  /help"
 	ta.ShowLineNumbers = false
 	ta.DynamicHeight = true
 	ta.MinHeight = 1
@@ -563,6 +571,8 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
+		m.height = msg.Height
+		m.liveMD, m.liveMDSrcLen = "", 0
 		w := msg.Width - 4
 		if w < 10 {
 			w = 10
@@ -660,6 +670,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.inputVisible = false
 		m.aiPartial = ""
 		m.activeTools = nil
+		m.liveUsage = nil
 		userLine := fmt.Sprintf("%s %s", m.styles.UserPrompt.Render("›"), msg.input)
 		return m, tea.Batch(commit(userLine), m.startTicks())
 
@@ -700,7 +711,7 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			lines = append(lines, block)
 		}
 		m.clearSubagentBlock()
-		lines = append(lines, m.styles.Dim.Render("  ⎿ Interrupted."))
+		lines = append(lines, m.styles.Dim.Render("  ⎿ 已中断。"))
 		return m, commit(strings.Join(lines, "\n"))
 
 	case statusMsg:
@@ -868,11 +879,11 @@ func (m *tuiModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// in the new mode so you can flip the same message back and forth
 		// (raw = copyable source, markdown = rendered).
 		m.renderMD = !m.renderMD
-		mode := "raw (copyable)"
+		mode := "原始文本（可复制）"
 		if m.renderMD {
 			mode = "markdown"
 		}
-		lines := []string{m.styles.Dim.Render("  ⎿ output: " + mode)}
+		lines := []string{m.styles.Dim.Render("  ⎿ 输出：" + mode)}
 		if last := m.renderLastMessage(); last != "" {
 			lines = append(lines, last)
 		}
@@ -1198,7 +1209,7 @@ func (m *tuiModel) renderSuggestions() string {
 		}
 	}
 	if n := len(m.suggestions); end-start < n {
-		lines = append(lines, m.styles.Dim.Render(fmt.Sprintf("   ↑↓ %d/%d · Tab complete · Esc dismiss", m.suggestIdx+1, n)))
+		lines = append(lines, m.styles.Dim.Render(fmt.Sprintf("   ↑↓ %d/%d · Tab 补全 · Esc 关闭", m.suggestIdx+1, n)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1279,6 +1290,7 @@ func (m *tuiModel) flushPartial() string {
 	}
 	raw := m.aiPartial
 	m.aiPartial = ""
+	m.liveMD, m.liveMDSrcLen = "", 0
 	m.lastAIRaw = raw
 	if m.renderMD {
 		if md := m.renderMarkdown(raw); md != "" {
@@ -1354,11 +1366,26 @@ func (m *tuiModel) handleAgentEvent(evt agent.AgentEvent) tea.Cmd {
 		if evt.Error != nil {
 			msg = evt.Error.Message
 		}
-		return m.commitWithFlush(m.styles.Error.Render("  Error: " + msg))
+		return m.commitWithFlush(m.styles.Error.Render("  错误：" + msg))
+
+	case agent.AgentEventUsage:
+		m.liveUsage = evt.Usage
+		return nil
 
 	case agent.AgentEventCompact:
 		if evt.CompactStats == nil {
 			return nil
+		}
+		if after := evt.CompactStats.AfterTokens; after > 0 {
+			if m.liveUsage != nil {
+				u := *m.liveUsage
+				u.ContextTokens = after
+				m.liveUsage = &u
+			} else if m.lastUsage != nil {
+				u := *m.lastUsage
+				u.ContextTokens = after
+				m.lastUsage = &u
+			}
 		}
 		return m.commitWithFlush(m.styles.Compaction.Render(compactLine(evt.CompactStats)))
 	}
@@ -1391,7 +1418,7 @@ func (m *tuiModel) handleSubagentEvent(evt subagent.TaskEvent) tea.Cmd {
 			if evt.AgentType != "" {
 				label += " [" + evt.AgentType + "]"
 			}
-			return m.commitWithFlush(m.styles.Highlight.Render("  ✦ Using skill: " + label))
+			return m.commitWithFlush(m.styles.Highlight.Render("  ✦ 使用技能：" + label))
 		}
 		return nil
 
@@ -1407,7 +1434,7 @@ func (m *tuiModel) handleSubagentEvent(evt subagent.TaskEvent) tea.Cmd {
 		m.resolveSubagentLine(evt.TaskID, "done", desc)
 		return nil
 	case "task_timed_out":
-		m.resolveSubagentLine(evt.TaskID, "failed", "timed out: "+evt.Error)
+		m.resolveSubagentLine(evt.TaskID, "failed", "超时："+evt.Error)
 		return nil
 	case "task_failed":
 		errMsg := evt.Error
@@ -1844,7 +1871,7 @@ func (m *tuiModel) toolStartLine(evt agent.AgentEvent) string {
 }
 
 // maxToolCmdLines caps how many command lines a bash block prints before
-// collapsing the remainder into a "… (N more lines)" footer. Matches the diff
+// collapsing the remainder into a "… (还有 N 行)" footer. Matches the diff
 // block cap so multi-line tool output stays consistent in the transcript.
 const maxToolCmdLines = 16
 
@@ -1869,7 +1896,7 @@ func (m *tuiModel) bashCommandBlock(cmd string) string {
 	}
 	if more := len(lines) - shown; more > 0 {
 		b.WriteString("\n")
-		b.WriteString(m.styles.Dim.Render(fmt.Sprintf("  … (%d more lines)", more)))
+		b.WriteString(m.styles.Dim.Render(fmt.Sprintf("  … (还有 %d 行)", more)))
 	}
 	return b.String()
 }
@@ -1895,7 +1922,7 @@ func (m *tuiModel) runCodeScriptBlock(script string) string {
 	}
 	if more := len(lines) - shown; more > 0 {
 		b.WriteString("\n")
-		b.WriteString(m.styles.Dim.Render(fmt.Sprintf("  … (%d more lines)", more)))
+		b.WriteString(m.styles.Dim.Render(fmt.Sprintf("  … (还有 %d 行)", more)))
 	}
 	return b.String()
 }
@@ -1985,7 +2012,7 @@ func (m *tuiModel) toolEndLine(evt agent.AgentEvent) string {
 	}
 	if te.Name == "skill" {
 		if used := skillUsageFromToolEvent(te); used != "" {
-			rendered += "\n" + m.styles.Highlight.Render("  ✦ Using skill: "+used)
+			rendered += "\n" + m.styles.Highlight.Render("  ✦ 使用技能："+used)
 		}
 	}
 	return rendered
@@ -2062,13 +2089,13 @@ func runCodeWritesLine(te *agent.ToolCallEvent) string {
 
 func (m *tuiModel) statsLine() string {
 	var parts []string
-	parts = append(parts, fmt.Sprintf("Turn %d", m.turn))
+	parts = append(parts, fmt.Sprintf("第 %d 回合", m.turn))
 	if m.lastUsage != nil {
-		inLabel := formatTokensPrecise(m.lastUsage.InputTokens) + " in"
+		inLabel := "入 " + formatTokensPrecise(m.lastUsage.InputTokens)
 		if m.lastUsage.CacheReadTokens > 0 {
-			inLabel += fmt.Sprintf(" (%s cached)", formatTokensPrecise(m.lastUsage.CacheReadTokens))
+			inLabel += fmt.Sprintf("（缓存 %s）", formatTokensPrecise(m.lastUsage.CacheReadTokens))
 		}
-		parts = append(parts, fmt.Sprintf("%s / %s out", inLabel, formatTokensPrecise(m.lastUsage.OutputTokens)))
+		parts = append(parts, fmt.Sprintf("%s / 出 %s", inLabel, formatTokensPrecise(m.lastUsage.OutputTokens)))
 	}
 	parts = append(parts, formatDuration(time.Since(m.turnStart), true))
 	return m.styles.Stats.Render("  " + strings.Join(parts, " · "))
@@ -2115,7 +2142,7 @@ func (m *tuiModel) renderAskHeader() string {
 	}
 	if len(m.askEfforts) > 0 {
 		var eb strings.Builder
-		eb.WriteString(m.styles.Dim.Render("  Effort: "))
+		eb.WriteString(m.styles.Dim.Render("  推理："))
 		for i, ef := range m.askEfforts {
 			if i > 0 {
 				eb.WriteString("  ")
@@ -2127,15 +2154,15 @@ func (m *tuiModel) renderAskHeader() string {
 			}
 		}
 		b.WriteString("\n" + eb.String())
-		b.WriteString("\n" + m.styles.Dim.Render("  ↑↓ model · ←→ effort · Enter confirm · Esc cancel"))
+		b.WriteString("\n" + m.styles.Dim.Render("  ↑↓ 模型 · ←→ 推理强度 · Enter 确认 · Esc 取消"))
 	} else if len(m.askOptions) > 0 {
-		b.WriteString("\n" + m.styles.Dim.Render("  ↑↓ select · Enter confirm · or type a number / your own answer"))
+		b.WriteString("\n" + m.styles.Dim.Render("  ↑↓ 选择 · Enter 确认 · 或直接输入编号 / 自定义回答"))
 	}
 	return b.String()
 }
 
 func (m *tuiModel) View() tea.View {
-	var b strings.Builder
+	var b, top strings.Builder
 
 	// D5 (session-lock review round 2): a persistent banner, rendered on
 	// EVERY frame — idle or mid-turn — for as long as m.lockLost is true.
@@ -2150,16 +2177,8 @@ func (m *tuiModel) View() tea.View {
 		// were suspended (sessionLockState.isSuspended) — see appendMessage's
 		// doc comment); /new is the
 		// "discard it" alternative, not the primary suggestion.
-		b.WriteString(m.styles.Error.Render("  ⚠ 本会话锁已丢失，内容不会再被保存 — 运行 /fork 保存当前内容到新会话，或 /new 放弃并开始新会话"))
-		b.WriteString("\n")
-	}
-
-	// Live streamed assistant text (raw, not yet committed). Bounded to a tail
-	// so a long message doesn't blow up the live region; the full message is
-	// markdown-rendered into scrollback on completion.
-	if m.aiPartial != "" {
-		b.WriteString(m.styles.Assistant.Render(m.liveTail(m.aiPartial, 16)))
-		b.WriteString("\n")
+		top.WriteString(m.styles.Error.Render("  ⚠ 本会话锁已丢失，内容不会再被保存 — 运行 /fork 保存当前内容到新会话，或 /new 放弃并开始新会话"))
+		top.WriteString("\n")
 	}
 
 	// Status line.
@@ -2227,7 +2246,7 @@ func (m *tuiModel) View() tea.View {
 		}
 	}
 	if overflow > 0 {
-		b.WriteString(m.styles.Dim.Render(fmt.Sprintf("  \u2514\u2500 \u2026 +%d more [total: %d tasks]", overflow, len(m.subagentTasks))))
+		b.WriteString(m.styles.Dim.Render(fmt.Sprintf("  \u2514\u2500 \u2026 还有 %d 个 [共 %d 个任务]", overflow, len(m.subagentTasks))))
 		b.WriteString("\n")
 	}
 	if m.taskMode {
@@ -2256,7 +2275,17 @@ func (m *tuiModel) View() tea.View {
 		}
 	}
 
-	return tea.NewView(b.String())
+	// The streaming text sits between the banner and the status line but needs
+	// the row count of everything else first, so it is assembled last.
+	avail := m.liveRows(lineCount(top.String()) + lineCount(b.String()))
+	var out strings.Builder
+	out.WriteString(top.String())
+	if live := m.livePartialView(avail); live != "" {
+		out.WriteString(live)
+		out.WriteString("\n")
+	}
+	out.WriteString(b.String())
+	return tea.NewView(out.String())
 }
 
 func (m *tuiModel) busyStatus() string {
@@ -2268,15 +2297,18 @@ func (m *tuiModel) busyStatus() string {
 		m.sp.View(),
 		m.styles.Dim.Render(fmt.Sprintf("%s %s", m.busyLabel(), formatDuration(elapsed, false))),
 	}
-	// lastUsage is the PREVIOUS turn's usage until this turn ends, so its
-	// output-token count says nothing about the work in progress; only the
-	// context fill (input side) is still a fair approximation.
+	// Mid-turn both gauges read liveUsage (refreshed per LLM round-trip);
+	// before a turn's first round-trip lastUsage is still the previous
+	// turn's, whose context fill remains a fair approximation.
 	if ctx := m.contextGauge(); ctx != "" {
 		parts = append(parts, ctx)
 	}
-	parts = append(parts, m.styles.Dim.Render("· ctrl+c to interrupt"))
+	parts = append(parts, m.styles.Dim.Render("· Ctrl+C 中断"))
+	if u := m.liveUsage; u != nil && (u.InputTokens > 0 || u.OutputTokens > 0) {
+		parts = append(parts, m.styles.Dim.Render("· "+usageGauge(u)))
+	}
 	if len(m.subagentTasks) > 0 && !m.taskMode {
-		parts = append(parts, m.styles.Dim.Render("· ctrl+t tasks"))
+		parts = append(parts, m.styles.Dim.Render("· Ctrl+T 任务"))
 	}
 	return m.fitStyled("  " + strings.Join(parts, " "))
 }
@@ -2286,13 +2318,13 @@ func (m *tuiModel) busyStatus() string {
 func (m *tuiModel) busyLabel() string {
 	switch n := len(m.activeTools); {
 	case n == 1:
-		return "Running " + m.activeTools[0] + "…"
+		return "运行 " + m.activeTools[0] + "…"
 	case n > 1:
-		return fmt.Sprintf("Running %s +%d…", m.activeTools[0], n-1)
+		return fmt.Sprintf("运行 %s +%d…", m.activeTools[0], n-1)
 	case m.aiPartial != "":
-		return "Responding…"
+		return "响应中…"
 	default:
-		return "Thinking…"
+		return "思考中…"
 	}
 }
 
@@ -2301,9 +2333,9 @@ func (m *tuiModel) busyLabel() string {
 func (m *tuiModel) waitStatus() string {
 	reason := m.waitReason
 	if reason == "" {
-		reason = "Waiting"
+		reason = "等待中"
 	}
-	label := fmt.Sprintf("%s… %s · ctrl+c to stop", reason, formatDuration(time.Since(m.waitStart), false))
+	label := fmt.Sprintf("%s… %s · Ctrl+C 停止", reason, formatDuration(time.Since(m.waitStart), false))
 	return m.fitStyled("  " + m.sp.View() + " " + m.styles.Dim.Render(label))
 }
 
@@ -2317,15 +2349,65 @@ func (m *tuiModel) liveTail(s string, n int) string {
 	return tailLines(s, n)
 }
 
+// liveMDThrottle bounds how often the growing aiPartial is re-run through
+// glamour for the live region; the ~10fps spinner tick redraws right after a
+// throttled frame.
+const liveMDThrottle = 80 * time.Millisecond
+
+// livePartialView renders the streaming assistant text into at most avail
+// rows. With markdown on it shows the tail of the glamour render — the very
+// text flushPartial commits — so committing does not reshuffle what the user
+// was reading; glamour already wrapped to width, hence no second wrap.
+func (m *tuiModel) livePartialView(avail int) string {
+	if m.aiPartial == "" {
+		return ""
+	}
+	if !m.renderMD {
+		return m.styles.Assistant.Render(m.liveTail(m.aiPartial, avail))
+	}
+	if m.liveMDSrcLen != len(m.aiPartial) && (m.liveMD == "" || time.Since(m.liveMDAt) >= liveMDThrottle) {
+		m.liveMD = m.renderMarkdown(m.aiPartial)
+		m.liveMDSrcLen = len(m.aiPartial)
+		m.liveMDAt = time.Now()
+	}
+	return tailLines(m.liveMD, avail)
+}
+
+// liveRows is how many terminal rows the streaming text may take: what is
+// left of the window after the other live-region blocks (one spare row for a
+// wrapped line), so a long reply fills the screen with the prompt still
+// visible. Before the first WindowSizeMsg it falls back to the fixed window.
+func (m *tuiModel) liveRows(other int) int {
+	if m.height <= 0 {
+		return 16
+	}
+	return max(4, m.height-other-1)
+}
+
+func lineCount(s string) int {
+	if s == "" {
+		return 0
+	}
+	n := strings.Count(s, "\n")
+	if !strings.HasSuffix(s, "\n") {
+		n++
+	}
+	return n
+}
+
 // contextGauge renders the context-window fill as a colored "· ctx N%", warning
 // as it approaches the 0.75 auto-compaction threshold. Empty when unknown.
 func (m *tuiModel) contextGauge() string {
-	if m.contextWindow <= 0 || m.lastUsage == nil {
+	u := m.lastUsage
+	if m.agentActive && m.liveUsage != nil {
+		u = m.liveUsage
+	}
+	if m.contextWindow <= 0 || u == nil {
 		return ""
 	}
-	ctxTokens := m.lastUsage.ContextTokens
+	ctxTokens := u.ContextTokens
 	if ctxTokens <= 0 {
-		ctxTokens = m.lastUsage.InputTokens
+		ctxTokens = u.InputTokens
 	}
 	if ctxTokens <= 0 {
 		return ""
@@ -2334,7 +2416,7 @@ func (m *tuiModel) contextGauge() string {
 	label := fmt.Sprintf("· ctx %d%%", pct)
 	switch {
 	case pct >= 75:
-		return m.styles.Error.Render(label + " (compacting soon)")
+		return m.styles.Error.Render(label + "（即将压缩）")
 	case pct >= 60:
 		return m.styles.SeverityWarn.Render(label)
 	default:
@@ -2342,30 +2424,42 @@ func (m *tuiModel) contextGauge() string {
 	}
 }
 
+// usageGauge renders a running usage as "↧ 84.0k (缓存 95%) ↗ 1.2k". Every
+// provider counts cached tokens inside InputTokens, so the cache share is
+// CacheRead/Input; it is omitted when the provider reports no cache reads.
+func usageGauge(u *agent.Usage) string {
+	in := "↧ " + formatTokensPrecise(u.InputTokens)
+	if u.InputTokens > 0 && u.CacheReadTokens > 0 {
+		in += fmt.Sprintf(" (缓存 %d%%)", u.CacheReadTokens*100/u.InputTokens)
+	}
+	return in + " ↗ " + formatTokensPrecise(u.OutputTokens)
+}
+
 func (m *tuiModel) idleFooter() string {
 	if m.exitArmed {
-		return m.fitStyled(m.styles.SeverityWarn.Render("  Press Ctrl+C again to exit (Ctrl+D also exits)"))
+		return m.fitStyled(m.styles.SeverityWarn.Render("  再按一次 Ctrl+C 退出（Ctrl+D 也可退出）"))
 	}
-	mode := "code"
+	mode := "编码"
 	if m.planMode {
-		mode = "plan"
+		mode = "计划"
 	}
 	model := m.model
 	if model == "" {
-		model = "model"
+		model = "模型"
 	}
 	effort := m.effort
 	if effort == "" {
-		effort = "default"
+		effort = "默认"
 	}
 	out := "markdown"
 	if !m.renderMD {
-		out = "raw"
+		out = "原始"
 	}
-	footer := m.styles.Dim.Render(fmt.Sprintf("  %s · effort:%s · %s · ctrl+r:%s · ctrl+v:image · /help", model, effort, mode, out))
+	footer := m.styles.Dim.Render(fmt.Sprintf("  %s · 推理:%s · %s", model, effort, mode))
 	if ctx := m.contextGauge(); ctx != "" {
 		footer += " " + ctx
 	}
+	footer += " " + m.styles.Dim.Render(fmt.Sprintf("· Ctrl+R:%s · Ctrl+V:贴图 · /help", out))
 	return m.fitStyled(footer)
 }
 
@@ -2378,7 +2472,7 @@ func (m *tuiModel) renderPendingImages() string {
 		label := fmt.Sprintf("📎 image#%d %s ~%dKB", i+1, img.MimeType, sizeKB)
 		parts = append(parts, m.styles.Highlight.Render(label))
 	}
-	hint := m.styles.Dim.Render("Enter to send · Ctrl+V for more · Esc to clear")
+	hint := m.styles.Dim.Render("Enter 发送 · Ctrl+V 继续粘贴 · Esc 清除")
 	return "  " + strings.Join(parts, "  ") + "\n  " + hint
 }
 
@@ -2405,10 +2499,10 @@ func toolEventNamePreview(evt agent.AgentEvent) (string, string) {
 
 func compactLine(cs *agent.CompactStats) string {
 	if cs.AfterTokens > 0 {
-		return fmt.Sprintf("  Context compacted: %d messages, %.0f%% -> %.0f%% of %d",
+		return fmt.Sprintf("  上下文已压缩：%d 条消息，%.0f%% → %.0f%%（窗口 %d）",
 			cs.MessagesAfter, cs.Ratio*100, cs.AfterRatio*100, cs.ContextWindow)
 	}
-	return fmt.Sprintf("  Context compacted: %d messages (%.0f%% of %d)",
+	return fmt.Sprintf("  上下文已压缩：%d 条消息（%.0f%%，窗口 %d）",
 		cs.MessagesAfter, cs.Ratio*100, cs.ContextWindow)
 }
 

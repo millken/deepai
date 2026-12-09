@@ -40,20 +40,20 @@ func RenderBanner(w io.Writer, info BannerInfo) {
 
 	fmt.Fprintln(w, "  ├"+border+"┤")
 
-	fmt.Fprintln(w, boxLine("Provider", info.Provider, innerWidth))
+	fmt.Fprintln(w, boxLine("服务商", info.Provider, innerWidth))
 	modelDisplay := info.Model
 	if info.ModelAlias != "" && info.ModelAlias != "default" {
 		modelDisplay = info.ModelAlias + " (" + info.Model + ")"
 	}
-	fmt.Fprintln(w, boxLine("Model", modelDisplay, innerWidth))
+	fmt.Fprintln(w, boxLine("模型", modelDisplay, innerWidth))
 	if info.Effort != "" {
-		fmt.Fprintln(w, boxLine("Effort", info.Effort, innerWidth))
+		fmt.Fprintln(w, boxLine("推理", info.Effort, innerWidth))
 	}
-	fmt.Fprintln(w, boxLine("Session", info.SessionID, innerWidth))
+	fmt.Fprintln(w, boxLine("会话", info.SessionID, innerWidth))
 
-	toolsLine := fmt.Sprintf("%d tools", info.ToolCount)
+	toolsLine := fmt.Sprintf("%d 个工具", info.ToolCount)
 	if info.SkillCount > 0 {
-		toolsLine += fmt.Sprintf(", %d skills", info.SkillCount)
+		toolsLine += fmt.Sprintf("、%d 个技能", info.SkillCount)
 		if len(info.SkillNames) > 0 {
 			names := strings.Join(info.SkillNames, ", ")
 			if lipgloss.Width(names) > 30 {
@@ -62,12 +62,12 @@ func RenderBanner(w io.Writer, info BannerInfo) {
 			toolsLine += " (" + names + ")"
 		}
 	}
-	fmt.Fprintln(w, boxLine("Loaded", toolsLine, innerWidth))
+	fmt.Fprintln(w, boxLine("已加载", toolsLine, innerWidth))
 
 	fmt.Fprintln(w, "  └"+border+"┘")
 	fmt.Fprintln(w)
 
-	helpLine := styles.Dim.Render("  Type your prompt, /help for commands, Ctrl+C to interrupt, Ctrl+D to exit")
+	helpLine := styles.Dim.Render("  输入提示词开始，/help 查看命令，Ctrl+C 中断，Ctrl+D 退出")
 	fmt.Fprintln(w, helpLine)
 	fmt.Fprintln(w)
 }

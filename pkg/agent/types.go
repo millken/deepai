@@ -325,6 +325,10 @@ const (
 	// AgentEventSteerApplied is emitted when a mid-turn steering message from
 	// AgentConfig.Steer is appended to the conversation at a ReAct boundary.
 	AgentEventSteerApplied AgentEventType = "steer_applied"
+	// AgentEventUsage reports the run's cumulative Usage after each LLM
+	// round-trip (Usage is a clone), so a UI can show in/cached/out tokens
+	// while the turn is still in progress.
+	AgentEventUsage AgentEventType = "usage"
 )
 
 type ToolCallEvent struct {
