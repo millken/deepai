@@ -480,6 +480,33 @@ func TestScriptLimitsKeepRequestedTimeout(t *testing.T) {
 	}
 }
 
+// A fractional or at-the-max request is not a clamp: saying "clamped to the
+// 1s max" for timeout_sec=1.5, or "raise it up to 600" when it already is
+// 600, sends the model off adjusting a budget that was never restricted.
+func TestTimeoutNoteOnlyCriesClampWhenClamped(t *testing.T) {
+	cases := []struct {
+		requested float64
+		effective time.Duration
+		want      string
+		reject    string
+	}{
+		{1.5, time.Second, "after the 1s budget (raise it with timeout_sec, up to 600)", "clamped"},
+		{600, 600 * time.Second, "after the 600s budget (already at the 600s max)", "raise it"},
+		{600.4, 600 * time.Second, "after the 600s budget (already at the 600s max)", "raise it"},
+		{700, 600 * time.Second, "after the 600s budget (timeout_sec=700 clamped to the 600s max)", "raise it"},
+	}
+	for _, tc := range cases {
+		lim, requested := scriptLimits(map[string]any{"timeout_sec": tc.requested})
+		if lim.Timeout != tc.effective {
+			t.Errorf("timeout_sec=%v: effective = %v, want %v", tc.requested, lim.Timeout, tc.effective)
+		}
+		note := timeoutNote(requested, lim.Timeout)
+		if !strings.Contains(note, tc.want) || strings.Contains(note, tc.reject) {
+			t.Errorf("timeoutNote(%v) = %q, want %q and not %q", tc.requested, note, tc.want, tc.reject)
+		}
+	}
+}
+
 // Criterion 28: no writes renders a trailing "writes: none".
 func TestRenderWritesNone(t *testing.T) {
 	res := Render(RunOutput{Outcome: OutcomeOK, Value: "x"}, "s", "")

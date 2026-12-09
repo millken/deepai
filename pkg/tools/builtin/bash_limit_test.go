@@ -215,6 +215,47 @@ func TestBashHandler_SignalDeathIsExplicit(t *testing.T) {
 	}
 }
 
+// TestBashHandler_SignalDeathKeepsOutput: Error replaces Content in the
+// model's view and is the breaker's failure signature, so output printed
+// before an outside kill must travel with it — both to be seen at all and
+// so two deaths by the same signal with different output stay two failures.
+func TestBashHandler_SignalDeathKeepsOutput(t *testing.T) {
+	res, err := BashHandler(context.Background(), models.ToolCall{
+		ID:        "c6",
+		Name:      "bash",
+		Arguments: map[string]any{"command": "echo before-kill; kill -9 $$"},
+	})
+	if err != nil {
+		t.Fatalf("BashHandler: %v", err)
+	}
+	if res.Status != models.CallStatusFailed {
+		t.Errorf("status = %q, want failed", res.Status)
+	}
+	if !strings.Contains(res.Error, "signal: killed") || !strings.Contains(res.Error, "Output captured before the kill (incomplete):\nbefore-kill") {
+		t.Errorf("Error must carry both the cause and the output printed before the kill: %q", res.Error)
+	}
+}
+
+// TestSignalMessageCrashIsNotBlamedOutside: where sh execs a single command
+// (bash as /bin/sh, macOS) the command's own abort or segfault lands in the
+// signal branch; that must not send the model to dmesg and pkill.
+func TestSignalMessageCrashIsNotBlamedOutside(t *testing.T) {
+	for _, signal := range []string{"signal: aborted", "signal: segmentation fault", "signal: bus error"} {
+		msg := signalMessage(signal, "", "panic: boom")
+		for _, unwanted := range []string{"OOM killer", "pkill", "outside the command"} {
+			if strings.Contains(msg, unwanted) {
+				t.Errorf("signalMessage(%q) wrongly blames an outside cause: %q", signal, msg)
+			}
+		}
+		if !strings.Contains(msg, "command itself crashing") || !strings.Contains(msg, "panic: boom") {
+			t.Errorf("signalMessage(%q) must name the crash and keep the output: %q", signal, msg)
+		}
+	}
+	if msg := signalMessage("signal: killed", "", ""); strings.Contains(msg, "Output captured") {
+		t.Errorf("no output must not promise output: %q", msg)
+	}
+}
+
 // TestBashHandler_CancelledContextStaysQuiet: a parent cancel (Ctrl-C) kills
 // the process group ourselves — a signal death in the literal sense, but not
 // one to explain, and not a failure to count.

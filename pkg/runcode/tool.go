@@ -125,11 +125,16 @@ func scriptLimits(args map[string]any) (Limits, float64) {
 }
 
 // timeoutNote completes "script timed out" with the budget that was in force,
-// and with the clamp when the request exceeded the max.
+// and with the clamp when the request exceeded the max. The comparison is on
+// the truncated request, the value clampInt actually used, so a fractional
+// timeout_sec is not mistaken for a clamp.
 func timeoutNote(requested float64, effective time.Duration) string {
 	secs := int(effective / time.Second)
-	if requested > float64(secs) {
+	switch {
+	case int(requested) > maxTimeoutSec:
 		return fmt.Sprintf(" after the %ds budget (timeout_sec=%.0f clamped to the %ds max)", secs, requested, secs)
+	case secs >= maxTimeoutSec:
+		return fmt.Sprintf(" after the %ds budget (already at the %ds max)", secs, secs)
 	}
 	return fmt.Sprintf(" after the %ds budget (raise it with timeout_sec, up to %d)", secs, maxTimeoutSec)
 }

@@ -76,8 +76,11 @@ func BashHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		res.Status = models.CallStatusFailed
 		res.Error = timeoutMessage(timeout, result.Duration(), stdout, stderr)
 	} else if output.Signal != "" {
+		// Same reason as above: Error replaces Content in the model's view and
+		// is the breaker's failure signature, so the captured output has to be
+		// in it — or every death by the same signal looks like one failure.
 		res.Status = models.CallStatusFailed
-		res.Error = signalMessage(output.Signal)
+		res.Error = signalMessage(output.Signal, stdout, stderr)
 	}
 	return res, nil
 }
@@ -163,7 +166,7 @@ func timeoutMessage(limit, elapsed time.Duration, stdout, stderr string) string 
 	if partial == "" {
 		b.WriteString(" It produced NO output at all before the kill, so there is nothing to inspect." +
 			" If it ran through a pipe (cmd | tail / head / more), the output was buffered there and died with the kill — that is not evidence of no progress;" +
-			" for long tasks redirect to a log (cmd > log 2>&1; echo exit=$?) and poll the log instead." +
+			" for long tasks redirect to a log (cmd > log 2>&1; echo exit=$?) so the output survives the kill and exit=$? records the real status, then inspect the log — a `&` background job does not outlive this call." +
 			" Re-running it unchanged will most likely hang the same way, so do something different: raise the timeout, run a narrower subset," +
 			" add a flag that makes it non-interactive or more verbose," +
 			" or check whether it is waiting on something unavailable (network, a prompt, a lock).")
@@ -175,15 +178,29 @@ func timeoutMessage(limit, elapsed time.Duration, stdout, stderr string) string 
 }
 
 // signalMessage explains a command whose process was killed by a signal
-// instead of exiting. Like a timeout, the bare -1 is indistinguishable from
-// "failed to start", and the cause is almost never the command's own logic.
-// The most self-defeating one is pkill -f: `sh -c "pkill -f name"` carries
-// "name" in its own command line, so pkill kills the shell running it.
-func signalMessage(signal string) string {
-	return "The command's process was killed by a signal instead of exiting (process state: \"" + signal + "\"), so exit code -1 is not its own result" +
-		" — something outside the command killed it: usually the OOM killer (check `dmesg | tail`)," +
-		" or a pkill/killall whose pattern matched this very command's shell: `sh -c \"pkill -f name\"` carries \"name\" in its command line, so pkill kills the shell running it." +
-		" Use `pkill -f '[n]ame'` or kill by PID instead."
+// instead of exiting, with the output captured before the kill — the same
+// reason as timeoutMessage. Only SIGKILL/SIGTERM point at an outside cause:
+// the OOM killer, or a pkill -f whose pattern matched this very shell
+// (`sh -c "pkill -f name"` carries "name" in its command line). Where sh
+// execs a single command (bash as /bin/sh, macOS) an abort or segfault of
+// the command itself lands here too, and sending that to dmesg misleads.
+func signalMessage(signal, stdout, stderr string) string {
+	var b strings.Builder
+	switch signal {
+	case "signal: killed", "signal: terminated":
+		fmt.Fprintf(&b, "The command's process was killed by a signal instead of exiting (process state: %q), so exit code -1 is not its own result"+
+			" — something outside the command killed it: usually the OOM killer (check `dmesg | tail`),"+
+			" or a pkill/killall whose pattern matched this very command's shell: `sh -c \"pkill -f name\"` carries \"name\" in its command line, so pkill kills the shell running it."+
+			" Use `pkill -f '[n]ame'` or kill by PID instead.", signal)
+	default:
+		fmt.Fprintf(&b, "The command's process died with %q instead of exiting, so exit code -1 is not its own result"+
+			" — this is most likely the command itself crashing (a failed assertion, a segfault, an abort); its output below usually carries the stack trace.", signal)
+	}
+	if partial := strings.TrimSpace(stdout + "\n" + stderr); partial != "" {
+		b.WriteString(" Output captured before the kill (incomplete):\n")
+		b.WriteString(partial)
+	}
+	return b.String()
 }
 
 type BashOutput struct {
@@ -230,7 +247,7 @@ func BashTool() models.Tool {
 		Name: "bash",
 		Description: "Execute shell commands for building, running, testing, package managers, git, and any task without a dedicated tool. Do NOT use bash for file operations — the dedicated file tools are more reliable in the sandbox. Output is limited to 50KB to prevent context overflow; large outputs are truncated with head 70% + tail 30% preserved. Returns stdout, stderr, and exit code as JSON." +
 			" Commands run under POSIX `sh -c` (dash on Debian/Ubuntu): no PIPESTATUS, pipefail, disown, arrays or floating-point arithmetic;" +
-			" a pipeline's exit code is its last stage's, so `cmd | tail` reports success whatever cmd did — for long tasks use `cmd > log 2>&1; echo exit=$?` and poll the log.",
+			" a pipeline's exit code is its last stage's, so `cmd | tail` reports success whatever cmd did — for long tasks use `cmd > log 2>&1; echo exit=$?` so the output survives a timeout and the real status is recorded, then inspect the log.",
 		Groups: []string{"builtin"},
 		InputSchema: map[string]any{
 			"type": "object",
