@@ -564,7 +564,7 @@ func scanSessionMetas(rows *sql.Rows) ([]models.SessionMeta, error) {
 	for rows.Next() {
 		var m models.SessionMeta
 		var createdAt, updatedAt float64
-		if err := rows.Scan(&m.ID, &m.Title, &m.CWD, &m.MsgCount, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.Title, &m.Model, &m.CWD, &m.MsgCount, &m.UserTurns, &createdAt, &updatedAt); err != nil {
 			return nil, fmt.Errorf("scan session meta: %w", err)
 		}
 		m.CreatedAt = time.Unix(int64(createdAt), 0)
@@ -578,12 +578,17 @@ func scanSessionMetas(rows *sql.Rows) ([]models.SessionMeta, error) {
 // ListRecent
 // ---------------------------------------------------------------------------
 
+// sessionMetaSelectCols is the shared SELECT projection scanned by scanSessionMetas.
+// user_turns mirrors agent.opensUserTurn: RoleHuman rows excluding synthetic
+// agent_injected and session_summary messages.
+const sessionMetaSelectCols = `s.id, s.title, s.model, s.cwd, COUNT(m.id) AS msg_count, COALESCE(SUM(CASE WHEN m.role = 'human' AND COALESCE(CASE WHEN json_valid(m.metadata) THEN json_extract(m.metadata, '$.agent_injected') END, '') != 'true' AND COALESCE(CASE WHEN json_valid(m.metadata) THEN json_extract(m.metadata, '$.session_summary') END, '') != 'true' THEN 1 ELSE 0 END), 0) AS user_turns, s.created_at, s.updated_at`
+
 func (s *SQLiteSessionStore) ListRecent(limit int) ([]models.SessionMeta, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 	rows, err := s.db.Query(`
-		SELECT s.id, s.title, s.cwd, COUNT(m.id) AS msg_count, s.created_at, s.updated_at
+		SELECT `+sessionMetaSelectCols+`
 		FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
 		GROUP BY s.id ORDER BY s.updated_at DESC, s.id DESC LIMIT ?
 	`, limit)
@@ -600,7 +605,7 @@ func (s *SQLiteSessionStore) ListRecentInDir(cwd string, limit int) ([]models.Se
 	}
 	norm := normalizeCWD(cwd)
 	rows, err := s.db.Query(`
-		SELECT s.id, s.title, s.cwd, COUNT(m.id) AS msg_count, s.created_at, s.updated_at
+		SELECT `+sessionMetaSelectCols+`
 		FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
 		WHERE s.cwd = ? OR s.cwd = ?
 		GROUP BY s.id ORDER BY s.updated_at DESC, s.id DESC LIMIT ?
@@ -622,7 +627,7 @@ func (s *SQLiteSessionStore) Search(query string, limit int) ([]models.SessionMe
 	}
 	sanitized := sanitizeFTS5(query)
 	rows, err := s.db.Query(`
-		SELECT s.id, s.title, s.cwd, COUNT(m.id) AS msg_count, s.created_at, s.updated_at
+		SELECT `+sessionMetaSelectCols+`
 		FROM sessions s
 		JOIN messages m ON m.session_id = s.id
 		JOIN messages_fts fts ON fts.rowid = m.rowid
@@ -743,7 +748,7 @@ func (s *SQLiteSessionStore) ResolveAll(input string) ([]models.SessionMeta, err
 
 	// Priority 2: Title exact match (SQL).
 	rows, err := s.db.Query(`
-		SELECT s.id, s.title, s.cwd, COUNT(m.id) AS msg_count, s.created_at, s.updated_at
+		SELECT `+sessionMetaSelectCols+`
 		FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
 		WHERE s.title = ?
 		GROUP BY s.id LIMIT 1`, input)
@@ -762,7 +767,7 @@ func (s *SQLiteSessionStore) ResolveAll(input string) ([]models.SessionMeta, err
 	// Priority 3: Title prefix match (SQL).
 	escaped := escapeLIKE(input)
 	rows, err = s.db.Query(`
-		SELECT s.id, s.title, s.cwd, COUNT(m.id) AS msg_count, s.created_at, s.updated_at
+		SELECT `+sessionMetaSelectCols+`
 		FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
 		WHERE s.title LIKE ? || '%' ESCAPE '\'
 		GROUP BY s.id LIMIT 1`, escaped)
@@ -780,7 +785,7 @@ func (s *SQLiteSessionStore) ResolveAll(input string) ([]models.SessionMeta, err
 
 	// Priority 4: Fuzzy (contains) match (SQL, case-insensitive).
 	rows, err = s.db.Query(`
-		SELECT s.id, s.title, s.cwd, COUNT(m.id) AS msg_count, s.created_at, s.updated_at
+		SELECT `+sessionMetaSelectCols+`
 		FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
 		WHERE LOWER(s.title) LIKE '%' || LOWER(?) || '%' ESCAPE '\'
 		GROUP BY s.id LIMIT 20`, escaped)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
@@ -51,24 +52,14 @@ func PickSession(repo models.SessionRepository, cwd string) (*models.Session, er
 		return sess, nil
 	}
 
-	// Build option labels. The cwd column is what lets two sessions with the
-	// same (or no) title be told apart when they belong to different
-	// projects — without it there is no way to know which one a same-named
-	// entry actually resumes.
-	type sessionOption struct {
-		id    string
-		label string
-	}
-	opts := make([]sessionOption, len(metas))
+	// Build option labels. Only show the CWD column in global mode (--continue-any);
+	// when already scoped to one project directory, show turn/message stats, last
+	// active time, and model instead of repeating the same path on every row.
+	showCWD := cwd == ""
+	now := time.Now()
 	huhOpts := make([]huh.Option[string], len(metas))
 	for i, m := range metas {
-		title := m.Title
-		if title == "" {
-			title = "（无标题）"
-		}
-		label := fmt.Sprintf("%s %3d 条消息  %s", fitDisplayCol(title, 40), m.MsgCount, truncatePathHead(m.CWD, 32))
-		opts[i] = sessionOption{id: m.ID, label: label}
-		huhOpts[i] = huh.NewOption(label, m.ID)
+		huhOpts[i] = huh.NewOption(formatSessionOptionLabel(m, showCWD, now), m.ID)
 	}
 
 	var selected string
@@ -86,6 +77,58 @@ func PickSession(repo models.SessionRepository, cwd string) (*models.Session, er
 	}
 
 	return repo.Load(selected)
+}
+
+func formatSessionOptionLabel(m models.SessionMeta, showCWD bool, now time.Time) string {
+	title := m.Title
+	if title == "" {
+		title = "（无标题）"
+	}
+	ts := m.UpdatedAt
+	if ts.IsZero() {
+		ts = m.CreatedAt
+	}
+	stats := fmt.Sprintf("%3d 轮 / %4d 条", m.UserTurns, m.MsgCount)
+
+	if showCWD {
+		timeCol := ""
+		if !ts.IsZero() {
+			timeCol = "  " + ts.Format("01-02 15:04")
+		}
+		return fmt.Sprintf("%s %s%s  %s", fitDisplayCol(title, 34), stats, timeCol, truncatePathHead(m.CWD, 26))
+	}
+
+	timeCol := ""
+	if !ts.IsZero() {
+		timeCol = fmt.Sprintf("%s (%s)", ts.Format("01-02 15:04"), formatRelativeTime(now.Sub(ts)))
+	}
+	if m.Model != "" {
+		return fmt.Sprintf("%s %s  %s  %s", fitDisplayCol(title, 36), stats, fitDisplayCol(timeCol, 22), m.Model)
+	}
+	if timeCol != "" {
+		return fmt.Sprintf("%s %s  %s", fitDisplayCol(title, 36), stats, timeCol)
+	}
+	return fmt.Sprintf("%s %s", fitDisplayCol(title, 36), stats)
+}
+
+func formatRelativeTime(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return "刚刚"
+	case d < time.Hour:
+		return fmt.Sprintf("%d分钟前", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d小时前", int(d/time.Hour))
+	case d < 30*24*time.Hour:
+		return fmt.Sprintf("%d天前", int(d/(24*time.Hour)))
+	case d < 365*24*time.Hour:
+		return fmt.Sprintf("%d个月前", int(d/(30*24*time.Hour)))
+	default:
+		return fmt.Sprintf("%d年前", int(d/(365*24*time.Hour)))
+	}
 }
 
 func isTTY() bool {

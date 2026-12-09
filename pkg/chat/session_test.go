@@ -654,6 +654,72 @@ func TestSessionListText_ScopesByWorkDir(t *testing.T) {
 	}
 }
 
+func TestFormatSessionOptionLabel(t *testing.T) {
+	now := time.Date(2026, 12, 8, 17, 45, 0, 0, time.UTC)
+	meta := models.SessionMeta{
+		ID:        "sess-1",
+		Title:     "优化 TUI 体验",
+		Model:     "glm-5.2",
+		CWD:       "/Users/millken/github.com/millken/deepai",
+		MsgCount:  370,
+		UserTurns: 12,
+		UpdatedAt: now.Add(-5 * time.Minute),
+	}
+
+	scoped := formatSessionOptionLabel(meta, false, now)
+	if strings.Contains(scoped, "deepai") {
+		t.Errorf("scoped label must not show CWD, got %q", scoped)
+	}
+	for _, want := range []string{"12 轮 /  370 条", "12-08 17:40 (5分钟前)", "glm-5.2"} {
+		if !strings.Contains(scoped, want) {
+			t.Errorf("scoped label missing %q: %q", want, scoped)
+		}
+	}
+
+	global := formatSessionOptionLabel(meta, true, now)
+	for _, want := range []string{"12 轮 /  370 条", "12-08 17:40", "deepai"} {
+		if !strings.Contains(global, want) {
+			t.Errorf("global label missing %q: %q", want, global)
+		}
+	}
+}
+
+func TestListRecentInDir_PopulatesModelAndUserTurns(t *testing.T) {
+	store, cleanup := newTestStore(t)
+	defer cleanup()
+
+	dir := t.TempDir()
+	s, err := store.Create(models.CreateOpts{CWD: dir, Title: "stats", Model: "glm-5.2"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	msgs := []models.Message{
+		{Role: models.RoleHuman, Content: "u1"},
+		{Role: models.RoleAI, Content: "a1"},
+		{Role: models.RoleTool, Content: "t1"},
+		{Role: models.RoleHuman, Content: "breaker", Metadata: map[string]string{"agent_injected": "true"}},
+		{Role: models.RoleHuman, Content: "summary", Metadata: map[string]string{"session_summary": "true"}},
+		{Role: models.RoleHuman, Content: "u2"},
+		{Role: models.RoleAI, Content: "a2"},
+	}
+	for _, msg := range msgs {
+		if err := store.AppendMessage(s.ID, msg); err != nil {
+			t.Fatalf("AppendMessage(%s): %v", msg.Role, err)
+		}
+	}
+
+	metas, err := store.ListRecentInDir(dir, 10)
+	if err != nil {
+		t.Fatalf("ListRecentInDir: %v", err)
+	}
+	if len(metas) != 1 {
+		t.Fatalf("len(metas) = %d, want 1", len(metas))
+	}
+	if metas[0].Model != "glm-5.2" || metas[0].MsgCount != 7 || metas[0].UserTurns != 2 {
+		t.Errorf("meta = %+v, want Model=glm-5.2 MsgCount=7 UserTurns=2", metas[0])
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Session locking — acceptance points 1-5
 // ---------------------------------------------------------------------------
