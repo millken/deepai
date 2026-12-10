@@ -167,6 +167,33 @@ func TestExecDirectTimeout(t *testing.T) {
 	}
 }
 
+// TestExecDirectSignalDeath: a killed process reports -1, the same value as
+// "failed to start"; Signal() carries os.ProcessState's wording so callers
+// can tell them apart and say what ended it.
+func TestExecDirectSignalDeath(t *testing.T) {
+	result, err := ExecDirect(context.Background(), "kill -9 $$", 10*time.Second)
+	if err != nil {
+		t.Fatalf("ExecDirect() error = %v", err)
+	}
+	if result.ExitCode() != -1 {
+		t.Fatalf("ExecDirect() exit code = %d, want -1", result.ExitCode())
+	}
+	if result.TimedOut() {
+		t.Fatal("ExecDirect() reported a self-kill as a timeout")
+	}
+	if got := result.Signal(); got != "signal: killed" {
+		t.Fatalf("ExecDirect() signal = %q, want %q", got, "signal: killed")
+	}
+
+	normal, err := ExecDirect(context.Background(), "exit 3", 10*time.Second)
+	if err != nil {
+		t.Fatalf("ExecDirect(exit 3) error = %v", err)
+	}
+	if got := normal.Signal(); got != "" {
+		t.Fatalf("ExecDirect() signal = %q for a normal exit, want empty", got)
+	}
+}
+
 // TestExecDirectBackgroundChildDoesNotBlock verifies that a command which
 // leaves a long-lived background child holding the stdout/stderr pipes (the
 // classic "./app & sleep N; kill ..." pattern used to smoke-test GUI apps) does

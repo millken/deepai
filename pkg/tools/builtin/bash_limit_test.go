@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/millken/deepai/pkg/models"
 )
@@ -144,7 +145,7 @@ func TestBashHandler_TimeoutIsExplicit(t *testing.T) {
 		t.Errorf("Error should state that nothing was captured: %q", res.Error)
 	}
 	// The model is told what to do instead of re-running it verbatim.
-	for _, want := range []string{"raise the timeout", "narrower subset"} {
+	for _, want := range []string{"raise the timeout", "narrower subset", "redirect to a log"} {
 		if !strings.Contains(res.Error, want) {
 			t.Errorf("Error is missing actionable guidance %q: %s", want, res.Error)
 		}
@@ -179,6 +180,107 @@ func TestBashHandler_TimeoutKeepsPartialOutput(t *testing.T) {
 	}
 	if !strings.Contains(res.Error, "starting-work") {
 		t.Errorf("partial output was dropped from the message the model sees: %q", res.Error)
+	}
+}
+
+// TestBashHandler_SignalDeathIsExplicit: a process killed by a signal also
+// reports -1, with nothing to say who killed it. The classic case is the
+// command's own doing — `pkill -f name` run through `sh -c` carries "name" in
+// the shell's command line and kills that shell — and a bare -1 gave the
+// model no way to find that out.
+func TestBashHandler_SignalDeathIsExplicit(t *testing.T) {
+	res, err := BashHandler(context.Background(), models.ToolCall{
+		ID:        "c4",
+		Name:      "bash",
+		Arguments: map[string]any{"command": "kill -9 $$"},
+	})
+	if err != nil {
+		t.Fatalf("BashHandler: %v", err)
+	}
+	if res.Status != models.CallStatusFailed {
+		t.Errorf("status = %q, want failed (exit code -1 is not the command's result)", res.Status)
+	}
+	for _, want := range []string{"signal: killed", "OOM killer", "pkill -f '[n]ame'"} {
+		if !strings.Contains(res.Error, want) {
+			t.Errorf("Error is missing %q: %s", want, res.Error)
+		}
+	}
+
+	var out BashOutput
+	if err := json.Unmarshal([]byte(res.Content), &out); err != nil {
+		t.Fatalf("content is not BashOutput JSON: %v", err)
+	}
+	if out.ExitCode != -1 || out.Signal != "signal: killed" || out.TimedOut {
+		t.Errorf("BashOutput = %+v, want exit_code -1, signal %q, not timed_out", out, "signal: killed")
+	}
+}
+
+// TestBashHandler_SignalDeathKeepsOutput: Error replaces Content in the
+// model's view and is the breaker's failure signature, so output printed
+// before an outside kill must travel with it — both to be seen at all and
+// so two deaths by the same signal with different output stay two failures.
+func TestBashHandler_SignalDeathKeepsOutput(t *testing.T) {
+	res, err := BashHandler(context.Background(), models.ToolCall{
+		ID:        "c6",
+		Name:      "bash",
+		Arguments: map[string]any{"command": "echo before-kill; kill -9 $$"},
+	})
+	if err != nil {
+		t.Fatalf("BashHandler: %v", err)
+	}
+	if res.Status != models.CallStatusFailed {
+		t.Errorf("status = %q, want failed", res.Status)
+	}
+	if !strings.Contains(res.Error, "signal: killed") || !strings.Contains(res.Error, "Output captured before the kill (incomplete):\nbefore-kill") {
+		t.Errorf("Error must carry both the cause and the output printed before the kill: %q", res.Error)
+	}
+}
+
+// TestSignalMessageCrashIsNotBlamedOutside: where sh execs a single command
+// (bash as /bin/sh, macOS) the command's own abort or segfault lands in the
+// signal branch; that must not send the model to dmesg and pkill.
+func TestSignalMessageCrashIsNotBlamedOutside(t *testing.T) {
+	for _, signal := range []string{"signal: aborted", "signal: segmentation fault", "signal: bus error"} {
+		msg := signalMessage(signal, "", "panic: boom")
+		for _, unwanted := range []string{"OOM killer", "pkill", "outside the command"} {
+			if strings.Contains(msg, unwanted) {
+				t.Errorf("signalMessage(%q) wrongly blames an outside cause: %q", signal, msg)
+			}
+		}
+		if !strings.Contains(msg, "command itself crashing") || !strings.Contains(msg, "panic: boom") {
+			t.Errorf("signalMessage(%q) must name the crash and keep the output: %q", signal, msg)
+		}
+	}
+	if msg := signalMessage("signal: killed", "", ""); strings.Contains(msg, "Output captured") {
+		t.Errorf("no output must not promise output: %q", msg)
+	}
+}
+
+// TestBashHandler_CancelledContextStaysQuiet: a parent cancel (Ctrl-C) kills
+// the process group ourselves — a signal death in the literal sense, but not
+// one to explain, and not a failure to count.
+func TestBashHandler_CancelledContextStaysQuiet(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	res, err := BashHandler(ctx, models.ToolCall{
+		ID:        "c5",
+		Name:      "bash",
+		Arguments: map[string]any{"command": "sleep 5"},
+	})
+	if err != nil {
+		t.Fatalf("BashHandler: %v", err)
+	}
+	if res.Status == models.CallStatusFailed || res.Error != "" {
+		t.Errorf("a cancelled run must stay a plain result, got status=%q error=%q", res.Status, res.Error)
+	}
+
+	var out BashOutput
+	if err := json.Unmarshal([]byte(res.Content), &out); err != nil {
+		t.Fatalf("content is not BashOutput JSON: %v", err)
+	}
+	if out.Signal != "" || out.TimedOut {
+		t.Errorf("BashOutput = %+v, want neither signal nor timed_out", out)
 	}
 }
 

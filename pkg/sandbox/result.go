@@ -13,6 +13,7 @@ type Result struct {
 	duration time.Duration
 	err      error
 	timedOut bool
+	signal   string
 }
 
 func (r *Result) Stdout() string {
@@ -73,6 +74,28 @@ func (r *Result) WithTimedOut(timedOut bool) *Result {
 		return nil
 	}
 	r.timedOut = timedOut
+	return r
+}
+
+// Signal is os.ProcessState's wording for a process that was killed by a
+// signal rather than exiting ("signal: killed"); "" when it exited normally
+// or never started. Exit code -1 covers all three alike, and the signal is
+// rarely the command's own doing — a bare -1 leaves the model nothing to
+// reason about.
+func (r *Result) Signal() string {
+	if r == nil {
+		return ""
+	}
+	return r.signal
+}
+
+// WithSignal returns r carrying signal; separate from NewResult for the same
+// reason as WithTimedOut.
+func (r *Result) WithSignal(signal string) *Result {
+	if r == nil {
+		return nil
+	}
+	r.signal = signal
 	return r
 }
 
