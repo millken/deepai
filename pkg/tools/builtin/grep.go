@@ -33,7 +33,7 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	if strings.TrimSpace(path) == "" {
 		path = "."
 	}
-	path = resolveReadablePath(ctx, path)
+	path, anchored := anchorToWorkDir(ctx, path)
 
 	caseInsensitive := false
 	if v, ok := args["case_insensitive"].(bool); ok {
@@ -114,7 +114,7 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	}
 
 	var b strings.Builder
-	displayMatches := displayGrepMatches(ctx, matches)
+	displayMatches := displayGrepMatches(ctx, matches, anchored)
 	if filesOnly {
 		counts := make(map[string]int)
 		var files []string
@@ -133,8 +133,12 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		}
 	} else if contextLines > 0 {
 		// Group matches by file and render with context lines
-		renderMatchesWithContext(&b, matches, contextLines, func(path string) string {
-			return displayVirtualPath(ctx, path)
+		renderMatchesWithContext(&b, matches, contextLines, func(p string) string {
+			shown := displayVirtualPath(ctx, p)
+			if anchored {
+				shown = relativizeToWorkDir(ctx, shown)
+			}
+			return shown
 		})
 	} else {
 		for _, m := range displayMatches {
@@ -317,14 +321,18 @@ func renderMatchesWithContext(b *strings.Builder, matches []grepMatch, contextLi
 	}
 }
 
-func displayGrepMatches(ctx context.Context, matches []grepMatch) []grepMatch {
+func displayGrepMatches(ctx context.Context, matches []grepMatch, anchored bool) []grepMatch {
 	if len(matches) == 0 {
 		return nil
 	}
 	out := make([]grepMatch, len(matches))
 	for i, match := range matches {
+		shown := displayVirtualPath(ctx, match.File)
+		if anchored {
+			shown = relativizeToWorkDir(ctx, shown)
+		}
 		out[i] = grepMatch{
-			File:    displayVirtualPath(ctx, match.File),
+			File:    shown,
 			Line:    match.Line,
 			Content: match.Content,
 		}

@@ -296,11 +296,24 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 	}
 	maxToolCalls := resolveMaxToolCalls(callerMaxToolCalls, profileCfg.MaxToolCalls)
 
+	// Resolve active output schema: caller dynamic schema > IgnoreProfileSchema
+	// (force plain text) > profile default schema.
+	activeSchema := profileCfg.OutputSchema
+	if len(task.Config.OutputSchemaJSON) > 0 {
+		var schemaErr error
+		activeSchema, schemaErr = SchemaFromJSON(task.Config.OutputSchemaJSON, WithStrict(true), WithMaxRetries(2))
+		if schemaErr != nil {
+			return subagent.ExecutionResult{}, fmt.Errorf("invalid output_schema: %w", schemaErr)
+		}
+	} else if task.Config.IgnoreProfileSchema {
+		activeSchema = nil
+	}
+
 	// Inject OutputSchema prompt into system prompt when available (last,
 	// unchanged from before this change). Factored into
 	// AppendOutputSchemaPrompt (below) for the same reason as
 	// PreloadSkillsProfile above.
-	systemPrompt = AppendOutputSchemaPrompt(systemPrompt, profileCfg.OutputSchema)
+	systemPrompt = AppendOutputSchemaPrompt(systemPrompt, activeSchema)
 	if e.instructions != "" {
 		systemPrompt += "\n\n" + e.instructions
 	}
@@ -358,6 +371,11 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 		subReasoningEffort = eff
 	}
 
+	effectiveWorkDir := strings.TrimSpace(task.Config.WorkDir)
+	if effectiveWorkDir == "" {
+		effectiveWorkDir = e.workDir
+	}
+
 	buildAgentConfig := func(tokenBudget, toolCallBudget int) AgentConfig {
 		return AgentConfig{
 			LLMProvider:     provider,
@@ -374,7 +392,7 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 			RequestTimeout: task.Config.Timeout,
 			ContextWindow:  e.contextWindow,
 			SystemPrompt:   systemPrompt,
-			WorkDir:        e.workDir,
+			WorkDir:        effectiveWorkDir,
 			TurnInjectionExtra: func() string {
 				return builtin.LoadProjectMemoryNote(e.workDir)
 			},
@@ -391,6 +409,12 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 	// inherited UserInteraction so plan confirmations auto-approve and
 	// clarifications fall back to best-judgment instead of prompting.
 	ctx = tools.WithUserInteraction(ctx, nil)
+	if effectiveWorkDir != "" {
+		ctx = tools.WithWorkDir(ctx, effectiveWorkDir)
+		if task.Config.ConfineWrites {
+			ctx = tools.WithWriteRoot(ctx, effectiveWorkDir)
+		}
+	}
 	// Stamp the resolved agent type as the "caller" identity for anything
 	// this subagent itself invokes — in particular the skill tool's fork
 	// routing (pkg/skill/tool.go), which needs to tell "I'm already running
@@ -483,22 +507,25 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 	// inherits it for free.
 	seedContent := task.Prompt
 	if len(task.Config.ContextFiles) > 0 {
-		block, cfErr := e.buildContextFilesBlock(task.Config.ContextFiles)
+		block, cfErr := e.buildContextFilesBlock(task.Config.ContextFiles, effectiveWorkDir)
 		if cfErr != nil {
 			return subagent.ExecutionResult{}, cfErr
 		}
 		seedContent = block + task.Prompt
 	}
 
-	result, err := runOnce([]models.Message{
-		{
-			ID:        newSubagentMessageID("human"),
-			SessionID: task.ID,
-			Role:      models.RoleHuman,
-			Content:   seedContent,
-			CreatedAt: time.Now().UTC(),
-		},
-	}, task.Config.TokenBudget, maxToolCalls)
+	seedMsg := models.Message{
+		ID:        newSubagentMessageID("human"),
+		SessionID: task.ID,
+		Role:      models.RoleHuman,
+		Content:   seedContent,
+		CreatedAt: time.Now().UTC(),
+	}
+	initialMsgs := make([]models.Message, 0, len(task.Config.PriorMessages)+1)
+	initialMsgs = append(initialMsgs, task.Config.PriorMessages...)
+	initialMsgs = append(initialMsgs, seedMsg)
+
+	result, err := runOnce(initialMsgs, task.Config.TokenBudget, maxToolCalls)
 	if err != nil {
 		// H1: Run() populates Usage on every error path it can (max turns,
 		// token budget exceeded, stream/context errors, ...), so dropping it
@@ -531,10 +558,10 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 	// the WARNING-prefixed fail-soft Result for a schema that was never
 	// supposed to be enforced. All three builtin reviewer schemas are
 	// Strict, so this is a no-op for them.
-	if profileCfg.OutputSchema != nil && profileCfg.OutputSchema.Strict {
-		valErr := ValidateOutput(profileCfg.OutputSchema, result.FinalOutput)
+	if activeSchema != nil && activeSchema.Strict {
+		valErr := ValidateOutput(activeSchema, result.FinalOutput)
 		if valErr != nil {
-			for retry := 0; retry < profileCfg.OutputSchema.MaxRetries; retry++ {
+			for retry := 0; retry < activeSchema.MaxRetries; retry++ {
 				// M2-3 MEDIUM (budget multiplication): a retry must draw down
 				// the SAME task-level budgets, not get fresh ones — otherwise
 				// N retries could spend up to N times task.Config.TokenBudget
@@ -556,16 +583,12 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 					}
 					retryBudget = remaining
 				}
-				// Same rule for the tool-call budget: count the tool-result
-				// messages the last attempt appended (every executed call —
-				// and every synthesized refusal — produces exactly one), give
-				// the retry only what's left, and stop retrying when the
-				// budget is already spent. Without this, a capped Strict-
-				// schema subagent could execute up to (1+MaxRetries)× its
-				// tool-call budget across attempts.
+				// Same rule for the tool-call budget: draw down against
+				// stats.ToolCalls (accumulated across attempts in this task,
+				// unaffected by PriorMessages or context compaction).
 				retryToolCalls := maxToolCalls
 				if maxToolCalls > 0 {
-					remaining := maxToolCalls - countToolResultMessages(result.Messages)
+					remaining := maxToolCalls - stats.ToolCalls
 					if remaining <= 0 {
 						break
 					}
@@ -642,7 +665,7 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 					}, fmt.Errorf("subagent retry failed after schema validation error (%v): %w", valErr, retryErr)
 				}
 				result = retryResult
-				valErr = ValidateOutput(profileCfg.OutputSchema, result.FinalOutput)
+				valErr = ValidateOutput(activeSchema, result.FinalOutput)
 				if valErr == nil {
 					break
 				}
@@ -661,10 +684,12 @@ func (e *SubagentExecutor) Execute(ctx context.Context, task *subagent.Task, emi
 			// itself (Execute still succeeds) so the parent model sees both
 			// the warning and the raw content and can judge for itself.
 			return subagent.ExecutionResult{
-				Result:   fmt.Sprintf("%s%v. Raw output follows:\n\n%s", outputSchemaWarningPrefix, valErr, result.FinalOutput),
-				Messages: result.Messages,
-				Usage:    convertSubagentUsage(totalUsage),
-				Stats:    execStats(),
+				Result:    fmt.Sprintf("%s%v. Raw output follows:\n\n%s", outputSchemaWarningPrefix, valErr, result.FinalOutput),
+				Messages:  result.Messages,
+				Usage:     convertSubagentUsage(totalUsage),
+				Stats:     execStats(),
+				SchemaErr: valErr.Error(),
+				RawOutput: result.FinalOutput,
 			}, nil
 		}
 	}

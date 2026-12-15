@@ -30,6 +30,9 @@ func EditFileHandler(ctx context.Context, call models.ToolCall) (models.ToolResu
 
 	displayPath := strings.TrimSpace(path)
 	path = resolveWritablePath(ctx, path)
+	if err := tools.CheckWritePath(tools.WriteRootFromContext(ctx), path); err != nil {
+		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, err
+	}
 
 	// The read gate runs before mode dispatch so every edit mode (edits[]
 	// hunks and old_string) is covered. No tracker in ctx (standalone handler

@@ -41,10 +41,10 @@ type SubagentConfig struct {
 	// context, optional TokenBudget, and the repeat-call breaker). When a cap
 	// is set and reached, the subagent gracefully wraps up with a final
 	// no-tools answer instead of failing.
-	MaxToolCalls int
-	Timeout      time.Duration
-	SystemPrompt string
-	Tools        []string
+	MaxToolCalls    int
+	Timeout         time.Duration
+	SystemPrompt    string
+	Tools           []string
 	Model           string
 	ReasoningEffort string
 	// TokenBudget is an optional per-task total-token cap passed through to
@@ -64,6 +64,24 @@ type SubagentConfig struct {
 	// and whether it is bound to THIS agent type), not here: this layer has
 	// no skill registry to check against, same as agent_type.
 	Skill string
+	// WorkDir optionally overrides the working directory for this subagent's
+	// tool execution and context_files resolution (e.g. an isolated git worktree)
+	// while keeping agent profile and project memory discovery anchored to the
+	// executor's main repository root.
+	WorkDir string
+	// ConfineWrites restricts write_file and edit_file to WorkDir (resolved
+	// through symlinks) and blocks writes to .git.
+	ConfineWrites bool
+	// PriorMessages optionally seeds a multi-turn subagent conversation (e.g.
+	// persistent workflow actors) before appending the new human prompt.
+	PriorMessages []models.Message
+	// OutputSchemaJSON optionally overrides the profile's output schema with a
+	// dynamic JSON Schema document (must have top-level type:"object").
+	OutputSchemaJSON []byte
+	// IgnoreProfileSchema disables any OutputSchema attached to the resolved
+	// agent profile when OutputSchemaJSON is empty (e.g. plain-text workflow
+	// turns on a profile whose default schema is JSON).
+	IgnoreProfileSchema bool
 }
 
 // EffectiveAgentType returns the resolved agent type string.
@@ -169,6 +187,11 @@ type ExecutionResult struct {
 	// delegations stay analyzable. nil only when the executor bailed before
 	// any agent run existed.
 	Stats *RunStats
+	// SchemaErr and RawOutput are populated on strict schema fail-soft exits so
+	// programmatic callers (such as pkg/workflow) can detect schema failures
+	// without parsing the human-readable warning prefix in Result.
+	SchemaErr string
+	RawOutput string
 }
 
 // Executor is the interface for executing subagent tasks.
