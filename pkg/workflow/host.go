@@ -1441,6 +1441,10 @@ func (h *workflowHost) opArtifactJSON(_ context.Context, payloadJSON string) (an
 // --- Path & slice helpers ---
 
 func (h *workflowHost) resolveWithinDir(baseDir, realBaseDir, target string) (string, error) {
+	return resolveWithinDir(baseDir, realBaseDir, target)
+}
+
+func resolveWithinDir(baseDir, realBaseDir, target string) (string, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return baseDir, nil

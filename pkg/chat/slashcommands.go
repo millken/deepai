@@ -29,6 +29,7 @@ var slashCommands = []slashCmd{
 	{"imagedetail", "设置视觉细节：/imagedetail [low|high]"},
 	{"doctor", "检查环境：探测模型、技能与 MCP 服务器"},
 	{"status", "显示已加载的工具/插件与工具调用统计"},
+	{"workflow", "管理与运行多 Agent 工作流（/workflow [list|new|validate|run|clean]）"},
 	{"exit", "退出 REPL"},
 }
 

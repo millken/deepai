@@ -66,11 +66,13 @@ type ReplConfig struct {
 	// TaskCanceller stops a single running subagent by ID. Supplied by the
 	// composition root, which owns the pool. nil disables per-task
 	// cancellation (Ctrl+C still cancels the whole turn).
-	TaskCanceller  TaskCanceller
-	SandboxBaseDir string // root for sandbox session dirs; must NOT be the user's workdir
-	MCPReport      string // one-line MCP load summary; printed after banner when non-empty
-	AgentCatalog   []agent.AgentInfo
-	Commands       map[string]Command // file-based slash commands; body injected as a user turn
+	TaskCanceller     TaskCanceller
+	SandboxBaseDir    string // root for sandbox session dirs; must NOT be the user's workdir
+	MCPReport         string // one-line MCP load summary; printed after banner when non-empty
+	AgentCatalog      []agent.AgentInfo
+	PluginAgentDirs   []string           // plugin agent definition dirs (mirrors registerChatTools)
+	SubagentMaxTokens *int               // per-turn max_tokens cap for subagents (nil = default)
+	Commands          map[string]Command // file-based slash commands; body injected as a user turn
 
 	// KeepFullTurns is the verbatim window, already resolved. 0 means the
 	// provider sees the full transcript.
@@ -2057,6 +2059,8 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.ui.Info(r.doctorText(parentCtx))
 	case "status", "st":
 		r.ui.Info(r.statusText())
+	case "workflow":
+		r.handleWorkflowCommand(parentCtx, cmd.Args)
 	default:
 		if r.handleSkillSlashCommand(parentCtx, cmd) {
 			return false

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -137,7 +136,7 @@ func (r *Runner) Run(parentCtx context.Context, opts RunOptions) (RunResult, err
 
 	runsDir := strings.TrimSpace(r.cfg.RunsDir)
 	if runsDir == "" {
-		runsDir = filepath.Join(r.cfg.WorkDir, ".deepai", "workflow-runs")
+		runsDir = DefaultRunsDir(r.cfg.WorkDir)
 	}
 	store, err := newRunStore(runsDir, name, r.cfg.WorkDir, r.cfg.OnEvent)
 	if err != nil {

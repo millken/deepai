@@ -884,6 +884,72 @@ func selectSubagentTools(all []models.Tool, selectors []string) ([]models.Tool, 
 	return nil, err
 }
 
+// ValidateSubagentSpec statically validates a subagent role declaration (used by
+// workflow_validate) against the same agent-type resolution and tool-selection
+// rules as SubagentExecutor.Execute, and additionally flags any individual
+// explicit tool selector that matches no registered tool or group.
+func ValidateSubagentSpec(agentType string, toolSelectors []string, workDir string, pluginAgentDirs []string, availableTools []models.Tool) error {
+	normalized := normalizeAgentType(AgentType(agentType))
+	if normalized == "" {
+		normalized = AgentTypeGeneral
+	}
+	profileCfg, profileProblems, resolved := resolveAgentTypeConfigResolved(normalized, workDir, pluginAgentDirs)
+	if !resolved {
+		if len(profileProblems) > 0 {
+			return fmt.Errorf("unknown agent_type %q (%s)", normalized, strings.Join(profileProblems, "; "))
+		}
+		return fmt.Errorf("unknown agent_type %q", normalized)
+	}
+
+	if availableTools == nil {
+		return nil
+	}
+
+	effectiveSelectors := toolSelectors
+	if len(effectiveSelectors) == 0 && len(profileCfg.DefaultTools) > 0 {
+		effectiveSelectors = profileCfg.DefaultTools
+	}
+	if len(effectiveSelectors) == 0 {
+		return nil
+	}
+
+	if _, err := selectSubagentTools(availableTools, effectiveSelectors); err != nil {
+		return err
+	}
+
+	// For caller-explicit tool selectors, flag any individual unknown tool name
+	// rather than silently ignoring typos when another selector matched.
+	if len(toolSelectors) > 0 {
+		present := make(map[string]bool, len(availableTools)*2)
+		for _, tool := range availableTools {
+			if tool.Name == "task" {
+				continue
+			}
+			present[tool.Name] = true
+			for _, g := range tool.Groups {
+				present[g] = true
+			}
+		}
+		resolvedSelectors := resolveLegacyToolSelectors(toolSelectors, func(name string) bool {
+			return present[name]
+		})
+		var unknown []string
+		for _, sel := range resolvedSelectors {
+			sel = strings.TrimSpace(sel)
+			if sel == "" {
+				continue
+			}
+			if !present[sel] {
+				unknown = append(unknown, sel)
+			}
+		}
+		if len(unknown) > 0 {
+			return fmt.Errorf("unknown tool(s) in tools list: %s", strings.Join(unknown, ", "))
+		}
+	}
+	return nil
+}
+
 // filterTaskTool returns a copy of tools with the task tool removed.
 func filterTaskTool(tools []models.Tool) []models.Tool {
 	out := make([]models.Tool, 0, len(tools))
