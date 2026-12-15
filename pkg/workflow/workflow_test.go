@@ -482,3 +482,86 @@ workflow(async () => {
 		t.Fatalf("mutexElapsed = %v ms, expected >= 120ms for serialized named mutex", m["mutexElapsed"])
 	}
 }
+
+func TestTailBuffer_BoundedMemoryAndWorldRunLargeOutput(t *testing.T) {
+	const limit = 4096
+	tb := newTailBuffer(limit)
+	chunk := make([]byte, 64*1024)
+	for i := range chunk {
+		chunk[i] = 'a'
+	}
+	// Stream 16 MiB through tailBuffer; internal buffer must remain O(limit).
+	for range 256 {
+		if _, err := tb.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tb.Write([]byte("END-MARKER")); err != nil {
+		t.Fatal(err)
+	}
+	if cap(tb.buf) > 4*(limit+4) {
+		t.Fatalf("tailBuffer capacity grew unbounded: cap=%d for limit=%d", cap(tb.buf), limit)
+	}
+	out := tb.String(limit)
+	if len(out) > limit || !strings.HasSuffix(out, "END-MARKER") {
+		t.Fatalf("tailBuffer output len=%d suffix match=%v", len(out), strings.HasSuffix(out, "END-MARKER"))
+	}
+
+	// End-to-end world.run with >1 MiB stdout returns bounded tail cleanly.
+	dir := t.TempDir()
+	script := `
+workflow(async () => {
+  const r = await world.run("sh", ["-c", "dd if=/dev/zero bs=65536 count=20 2>/dev/null | tr '\\0' 'x'; printf 'TAIL_OK'"], { tail: 256 });
+  return { exitCode: r.exitCode, len: r.stdout.length, endsOk: r.stdout.endsWith("TAIL_OK") };
+});
+`
+	runner := NewRunner(RunnerConfig{WorkDir: dir})
+	res, err := runner.Run(context.Background(), RunOptions{Name: "large-out", Script: script})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	m := res.Value.(map[string]any)
+	if m["exitCode"] != float64(0) || m["endsOk"] != true || m["len"].(float64) > 256 {
+		t.Fatalf("unexpected large output result: %#v", m)
+	}
+}
+
+func TestWorkflow_WorktreeDotDotAndFilesReadCap(t *testing.T) {
+	dir := t.TempDir()
+	if worktreeRelPathRe.MatchString(".worktrees/..") || worktreeRelPathRe.MatchString(".worktrees/.") {
+		t.Fatal("worktreeRelPathRe must reject .worktrees/. and .worktrees/..")
+	}
+
+	// Create a sparse file larger than maxFilesReadBytes without consuming disk blocks.
+	bigPath := filepath.Join(dir, "huge.bin")
+	f, err := os.Create(bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxFilesReadBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	script := `
+workflow(async () => {
+  let errMsg = "";
+  try {
+    await files.read("huge.bin");
+  } catch (e) {
+    errMsg = e.message;
+  }
+  return errMsg;
+});
+`
+	runner := NewRunner(RunnerConfig{WorkDir: dir})
+	res, err := runner.Run(context.Background(), RunOptions{Name: "read-cap", Script: script})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	msg, _ := res.Value.(string)
+	if !strings.Contains(msg, "exceeds") {
+		t.Fatalf("expected files.read size-cap error, got %q", msg)
+	}
+}

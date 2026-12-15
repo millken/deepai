@@ -27,6 +27,7 @@ import (
 const (
 	defaultGlobMaxResults = 10_000
 	globWalkSafetyCap     = 100_000
+	maxFilesReadBytes     = 10 << 20 // 10 MiB hard cap for files.read
 
 	defaultWorldTimeoutMS = 300_000
 	defaultWorldTailBytes = 16 * 1024
@@ -35,7 +36,7 @@ const (
 )
 
 var (
-	worktreeRelPathRe = regexp.MustCompile(`^\.worktrees/[A-Za-z0-9._-]+$`)
+	worktreeRelPathRe = regexp.MustCompile(`^\.worktrees/[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	artifactIDRe      = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
@@ -641,6 +642,14 @@ func (h *workflowHost) opFilesRead(_ context.Context, payloadJSON string) (any, 
 		}
 	}
 
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("files.read(%q): %w", target, err)
+	}
+	if info.Size() > maxFilesReadBytes {
+		return nil, fmt.Errorf("files.read(%q): file size %d exceeds %d-byte limit", target, info.Size(), maxFilesReadBytes)
+	}
+
 	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return nil, fmt.Errorf("files.read(%q): %w", target, err)
@@ -979,9 +988,10 @@ func (h *workflowHost) opWorldRun(ctx context.Context, payloadJSON string) (any,
 	}
 	execCmd.WaitDelay = worldWaitDelay
 
-	var stdoutBuf, stderrBuf bytes.Buffer
-	execCmd.Stdout = &stdoutBuf
-	execCmd.Stderr = &stderrBuf
+	stdoutBuf := newTailBuffer(tailBytes)
+	stderrBuf := newTailBuffer(tailBytes)
+	execCmd.Stdout = stdoutBuf
+	execCmd.Stderr = stderrBuf
 
 	if err := execCmd.Start(); err != nil {
 		return nil, fmt.Errorf("world.run(%q): start failed: %w", cmdName, err)
@@ -1009,8 +1019,8 @@ func (h *workflowHost) opWorldRun(ctx context.Context, payloadJSON string) (any,
 
 	res := worldRunResult{
 		ExitCode:   exitCode,
-		Stdout:     tailUTF8(stdoutBuf.String(), tailBytes),
-		Stderr:     tailUTF8(stderrBuf.String(), tailBytes),
+		Stdout:     stdoutBuf.String(tailBytes),
+		Stderr:     stderrBuf.String(tailBytes),
 		TimedOut:   timedOut,
 		DurationMS: durationMS,
 	}
@@ -1066,6 +1076,46 @@ func mergeEnv(base []string, overrides map[string]*string, cwd string) []string 
 		}
 	}
 	return out
+}
+
+// tailBuffer retains only the most recent max bytes written so high-output
+// subprocesses cannot exhaust host memory before Wait() returns.
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func newTailBuffer(limit int) *tailBuffer {
+	// Keep utf8.UTFMax extra bytes so tailUTF8 can advance past a split
+	// leading rune without losing tail capacity.
+	return &tailBuffer{max: limit + utf8.UTFMax}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	if b.max <= 0 || n == 0 {
+		return n, nil
+	}
+	if n >= b.max {
+		b.buf = append(b.buf[:0], p[n-b.max:]...)
+		return n, nil
+	}
+	if len(b.buf)+n > b.max {
+		drop := len(b.buf) + n - b.max
+		copy(b.buf, b.buf[drop:])
+		b.buf = b.buf[:len(b.buf)-drop]
+	}
+	b.buf = append(b.buf, p...)
+	return n, nil
+}
+
+func (b *tailBuffer) String(limit int) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return tailUTF8(string(b.buf), limit)
 }
 
 func tailUTF8(s string, maxBytes int) string {
