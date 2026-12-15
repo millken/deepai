@@ -2057,6 +2057,8 @@ func (r *ChatRepl) handleSlashCommand(parentCtx context.Context, cmd SlashComman
 		r.ui.Info(r.doctorText(parentCtx))
 	case "status", "st":
 		r.ui.Info(r.statusText())
+	case "workflow":
+		r.handleWorkflowCommand(parentCtx, cmd.Args)
 	default:
 		if r.handleSkillSlashCommand(parentCtx, cmd) {
 			return false

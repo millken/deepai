@@ -1,0 +1,358 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	quickjs "github.com/go-quickjs/go-quickjs"
+	"github.com/go-quickjs/go-quickjs/stdlib"
+	"github.com/millken/deepai/pkg/agent"
+	"github.com/millken/deepai/pkg/models"
+)
+
+// ValidateOptions configures static full-pipeline validation of a .dwf.js script.
+type ValidateOptions struct {
+	WorkDir         string
+	PluginAgentDirs []string
+	AvailableTools  []models.Tool
+	Filename        string
+}
+
+// ValidationReport summarizes the static declarations discovered in a workflow.
+type ValidationReport struct {
+	Header  Header   `json:"header"`
+	Schemas []string `json:"schemas"`
+	Agents  []string `json:"agents"`
+	Boards  []string `json:"boards"`
+	Errors  []string `json:"errors,omitempty"`
+}
+
+// ValidateFile reads and statically validates a .dwf.js workflow file without
+// executing workflow(fn) or performing any I/O.
+func ValidateFile(path string, opts ValidateOptions) (ValidationReport, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ValidationReport{}, fmt.Errorf("read workflow %q: %w", path, err)
+	}
+	if strings.TrimSpace(opts.Filename) == "" {
+		opts.Filename = filepath.Base(path)
+	}
+	return ValidateSource(string(data), opts)
+}
+
+// ValidateSource validates header YAML, argument defaults/enums, and evaluates
+// the script's top-level declaration block in a zero-I/O validation QuickJS VM
+// to verify every defineSchema, defineAgent, artifact.board, and single
+// workflow(fn) registration.
+func ValidateSource(source string, opts ValidateOptions) (ValidationReport, error) {
+	var rep ValidationReport
+
+	header, err := ParseHeader(source)
+	if err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+		return rep, err
+	}
+	rep.Header = header
+
+	// Resolve default args (using zero values for required args without defaults)
+	// so top-level expressions referencing args.* evaluate cleanly.
+	defaultArgs, err := resolveValidationArgs(header)
+	if err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+		return rep, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	rt := quickjs.New(quickjs.WithMemoryLimit(workflowMemoryLimit))
+	defer rt.Close()
+
+	var logDiscard strings.Builder
+	if err := stdlib.Console(rt, &logDiscard, &logDiscard); err != nil {
+		return rep, fmt.Errorf("validator console init: %w", err)
+	}
+
+	schemas := map[string]struct{}{}
+	agents := map[string]struct{}{}
+	boards := map[string]struct{}{}
+	workflowCount := 0
+	var errs []string
+
+	_ = rt.Set("__wfValPhase", func(_ string) string {
+		return "WorkflowPhaseError: phase() cannot be called during top-level declaration; move it inside workflow(async () => { ... })"
+	})
+	_ = rt.Set("__wfValLog", func(_ string) {})
+	_ = rt.Set("__wfValDefineSchema", func(name, schemaJSON string) string {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			errMsg := "defineSchema: name is required"
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		if _, dup := schemas[name]; dup {
+			errMsg := fmt.Sprintf("defineSchema: duplicate schema %q", name)
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		if _, err := agent.SchemaFromJSON([]byte(schemaJSON), agent.WithStrict(true), agent.WithMaxRetries(2)); err != nil {
+			errMsg := fmt.Sprintf("defineSchema(%q): %v", name, err)
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		schemas[name] = struct{}{}
+		rep.Schemas = append(rep.Schemas, name)
+		return ""
+	})
+	_ = rt.Set("__wfValDefineAgent", func(payloadJSON string) string {
+		var p defineAgentPayload
+		if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+			errMsg := fmt.Sprintf("defineAgent: invalid spec: %v", err)
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		p.Name = strings.TrimSpace(p.Name)
+		if p.Name == "" {
+			errMsg := "defineAgent: name is required"
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		if _, dup := agents[p.Name]; dup {
+			errMsg := fmt.Sprintf("defineAgent: duplicate agent %q", p.Name)
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		if err := agent.ValidateSubagentSpec(p.Type, p.Tools, opts.WorkDir, opts.PluginAgentDirs, opts.AvailableTools); err != nil {
+			errMsg := fmt.Sprintf("defineAgent(%q): %v", p.Name, err)
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		agents[p.Name] = struct{}{}
+		rep.Agents = append(rep.Agents, p.Name)
+		return ""
+	})
+	_ = rt.Set("__wfValDefineBoard", func(payloadJSON string) string {
+		var p boardPayload
+		if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+			errMsg := fmt.Sprintf("artifact.board: invalid spec: %v", err)
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		p.ID = strings.TrimSpace(p.ID)
+		if p.ID == "" {
+			errMsg := "artifact.board: id is required"
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		if _, dup := boards[p.ID]; dup {
+			errMsg := fmt.Sprintf("artifact.board: duplicate board %q", p.ID)
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		if strings.TrimSpace(p.Key) == "" {
+			errMsg := fmt.Sprintf("artifact.board(%q): key field is required", p.ID)
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		boards[p.ID] = struct{}{}
+		rep.Boards = append(rep.Boards, p.ID)
+		return ""
+	})
+	_ = rt.Set("__wfValRegisterWorkflow", func() string {
+		workflowCount++
+		if workflowCount > 1 {
+			errMsg := "WorkflowPhaseError: workflow(fn) may only be called once per script"
+			errs = append(errs, errMsg)
+			return errMsg
+		}
+		return ""
+	})
+
+	if _, err := rt.EvalFileContext(ctx, "workflow_validate_prelude.js", validatePrelude); err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+		return rep, err
+	}
+
+	argsJSON, _ := json.Marshal(defaultArgs)
+	runMetaJSON, _ := json.Marshal(map[string]any{
+		"id":        "validate",
+		"shortId":   "val000",
+		"name":      header.Name,
+		"workDir":   opts.WorkDir,
+		"outDir":    filepath.Join(DefaultRunsDir(opts.WorkDir), "validate"),
+		"startedAt": time.Now().UTC().Format(time.RFC3339),
+	})
+	initGlobals := fmt.Sprintf(
+		"globalThis.args = Object.freeze(%s);\nglobalThis.run = Object.freeze(%s);\n0\n",
+		string(argsJSON),
+		string(runMetaJSON),
+	)
+	if _, err := rt.EvalFileContext(ctx, "workflow_validate_globals.js", initGlobals); err != nil {
+		rep.Errors = append(rep.Errors, err.Error())
+		return rep, err
+	}
+
+	filename := strings.TrimSpace(opts.Filename)
+	if filename == "" {
+		filename = "workflow.dwf.js"
+	}
+	if _, err := rt.EvalFileContext(ctx, filename, source); err != nil {
+		msg := err.Error()
+		if jsErr, ok := err.(*quickjs.Error); ok {
+			msg = jsErr.Stack()
+		}
+		errs = append(errs, msg)
+	}
+
+	if workflowCount == 0 {
+		errs = append(errs, "WorkflowPhaseError: workflow(fn) was never registered")
+	}
+
+	slices.Sort(rep.Schemas)
+	slices.Sort(rep.Agents)
+	slices.Sort(rep.Boards)
+	rep.Errors = errs
+
+	if len(errs) > 0 {
+		return rep, fmt.Errorf("workflow validation failed:\n- %s", strings.Join(errs, "\n- "))
+	}
+	return rep, nil
+}
+
+func resolveValidationArgs(header Header) (map[string]any, error) {
+	resolved := make(map[string]any, len(header.Args))
+	for name, spec := range header.Args {
+		typ := spec.Type
+		if typ == "" {
+			typ = "string"
+		}
+		if spec.Default != nil {
+			v, err := coerceValue(name, typ, spec.Default)
+			if err != nil {
+				return nil, err
+			}
+			resolved[name] = v
+			continue
+		}
+		switch typ {
+		case "number":
+			resolved[name] = float64(0)
+		case "boolean":
+			resolved[name] = false
+		default:
+			resolved[name] = ""
+		}
+	}
+	return resolved, nil
+}
+
+const validatePrelude = `
+class WorkflowPhaseError extends Error {
+  constructor(message) { super(message); this.name = "WorkflowPhaseError"; }
+}
+class GlobTruncatedError extends Error {
+  constructor(message) { super(message); this.name = "GlobTruncatedError"; }
+}
+class ActorBusyError extends Error {
+  constructor(message) { super(message); this.name = "ActorBusyError"; }
+}
+class SchemaValidationError extends Error {
+  constructor(message, violations, finalText) {
+    super(message);
+    this.name = "SchemaValidationError";
+    this.violations = violations || message;
+    this.finalText = finalText || "";
+  }
+}
+class TokenBudgetExceededError extends Error {
+  constructor(message) { super(message); this.name = "TokenBudgetExceededError"; }
+}
+globalThis.WorkflowPhaseError = WorkflowPhaseError;
+globalThis.GlobTruncatedError = GlobTruncatedError;
+globalThis.ActorBusyError = ActorBusyError;
+globalThis.SchemaValidationError = SchemaValidationError;
+globalThis.TokenBudgetExceededError = TokenBudgetExceededError;
+
+function __forbidTopLevel(apiName) {
+  throw new WorkflowPhaseError(apiName + "() cannot be called during top-level declaration; move it inside workflow(async () => { ... })");
+}
+
+globalThis.phase = () => __forbidTopLevel("phase");
+globalThis.log = (m) => __wfValLog(String(m));
+globalThis.report = () => __forbidTopLevel("report");
+
+globalThis.files = Object.freeze({
+  glob: () => __forbidTopLevel("files.glob"),
+  read: () => __forbidTopLevel("files.read"),
+});
+
+globalThis.git = Object.freeze({
+  status: () => __forbidTopLevel("git.status"),
+  worktreeAdd: () => __forbidTopLevel("git.worktreeAdd"),
+  worktreeRemove: () => __forbidTopLevel("git.worktreeRemove"),
+});
+
+globalThis.world = Object.freeze({
+  run: () => __forbidTopLevel("world.run"),
+});
+
+globalThis.defineSchema = (name, schemaObj) => {
+  const errMsg = __wfValDefineSchema(String(name || ""), JSON.stringify(schemaObj));
+  if (errMsg) throw new Error(errMsg);
+  return Object.freeze({ __wfSchema: String(name) });
+};
+
+globalThis.defineAgent = (name, spec) => {
+  const s = spec || {};
+  const payload = {
+    name: String(name || ""),
+    type: s.type ? String(s.type) : "",
+    system: s.system ? String(s.system) : "",
+    tools: Array.isArray(s.tools) ? s.tools.map(String) : [],
+    confineWrites: Boolean(s.confineWrites),
+    model: s.model ? String(s.model) : "",
+    effort: s.effort ? String(s.effort) : "",
+    maxToolCalls: typeof s.maxToolCalls === "number" ? s.maxToolCalls : 0,
+    tokenBudget: typeof s.tokenBudget === "number" ? s.tokenBudget : 0,
+  };
+  const errMsg = __wfValDefineAgent(JSON.stringify(payload));
+  if (errMsg) throw new Error(errMsg);
+  return Object.freeze({
+    name: payload.name,
+    spawn: () => __forbidTopLevel("Role.spawn"),
+  });
+};
+
+globalThis.artifact = Object.freeze({
+  board: (id, spec) => {
+    const s = spec || {};
+    const errMsg = __wfValDefineBoard(JSON.stringify({
+      id: String(id || ""),
+      title: s.title ? String(s.title) : "",
+      key: s.key ? String(s.key) : "",
+      status: s.status ? String(s.status) : "",
+      columns: Array.isArray(s.columns) ? s.columns : [],
+      cardTitle: s.cardTitle ? String(s.cardTitle) : "",
+      detail: s.detail ? String(s.detail) : "",
+    }));
+    if (errMsg) throw new Error(errMsg);
+  },
+  markdown: () => __forbidTopLevel("artifact.markdown"),
+  json: () => __forbidTopLevel("artifact.json"),
+});
+
+globalThis.workflow = (fn) => {
+  if (typeof fn !== "function") {
+    throw new WorkflowPhaseError("workflow(fn) requires an async function argument");
+  }
+  const errMsg = __wfValRegisterWorkflow();
+  if (errMsg) throw new WorkflowPhaseError(errMsg);
+};
+0
+`
