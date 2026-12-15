@@ -53,10 +53,39 @@ func FromStruct[T any](opts ...SchemaOption) *OutputSchema {
 	return os
 }
 
+// SchemaFromJSON parses a JSON Schema document (requiring top-level
+// type:"object") and constructs a validated OutputSchema.
+func SchemaFromJSON(raw []byte, opts ...SchemaOption) (*OutputSchema, error) {
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return nil, fmt.Errorf("parse JSON schema: %w", err)
+	}
+	if schema.Type != "object" {
+		return nil, fmt.Errorf("output schema must have top-level type \"object\", got %q", schema.Type)
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		return nil, fmt.Errorf("resolve JSON schema: %w", err)
+	}
+	promptBytes, err := schema.MarshalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("marshal JSON schema: %w", err)
+	}
+	out := &OutputSchema{
+		Schema:   &schema,
+		Resolved: resolved,
+		Prompt:   string(promptBytes),
+	}
+	for _, opt := range opts {
+		opt(out)
+	}
+	return out, nil
+}
+
 // ParseOutput extracts a typed value from raw text using the OutputSchema.
-// It finds the first JSON object in the text and validates it against the schema.
+// It finds the last JSON object in the text and validates it against the schema.
 func ParseOutput[T any](schema *OutputSchema, text string) (*T, error) {
-	jsonStr := extractJSON(text)
+	jsonStr := ExtractJSON(text)
 	if jsonStr == "" {
 		return nil, fmt.Errorf("no JSON object found in output")
 	}
@@ -91,7 +120,7 @@ func ValidateOutput(schema *OutputSchema, text string) error {
 	if schema == nil || schema.Resolved == nil {
 		return nil
 	}
-	jsonStr := extractJSON(text)
+	jsonStr := ExtractJSON(text)
 	if jsonStr == "" {
 		return fmt.Errorf("no JSON object found in output")
 	}
@@ -105,10 +134,10 @@ func ValidateOutput(schema *OutputSchema, text string) error {
 	return nil
 }
 
-// extractJSON finds the last balanced JSON object in text.
+// ExtractJSON finds the last balanced JSON object in text.
 // Returns the last match to handle cases where the model includes
 // JSON examples in preamble text before the actual structured output.
-func extractJSON(text string) string {
+func ExtractJSON(text string) string {
 	lastEnd := -1
 	lastStart := -1
 	offset := 0

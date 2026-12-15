@@ -30,9 +30,9 @@ func TestExtractJSON(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := extractJSON(tt.input)
+			got := ExtractJSON(tt.input)
 			if got != tt.want {
-				t.Errorf("extractJSON(%q) = %q, want %q", tt.input, got, tt.want)
+				t.Errorf("ExtractJSON(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}

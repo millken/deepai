@@ -48,7 +48,7 @@ const (
 // files are still validated for readability and listed under their ## <path>
 // header with an [omitted: ...] marker so the subagent can fetch needed line
 // ranges with read_file instead of losing the entire task.
-func (e *SubagentExecutor) buildContextFilesBlock(paths []string) (string, error) {
+func (e *SubagentExecutor) buildContextFilesBlock(paths []string, baseDir string) (string, error) {
 	var b strings.Builder
 	b.WriteString("<context-files>\n")
 	total := 0
@@ -56,7 +56,10 @@ func (e *SubagentExecutor) buildContextFilesBlock(paths []string) (string, error
 	for _, p := range paths {
 		resolved := p
 		if !filepath.IsAbs(resolved) {
-			dir := e.workDir
+			dir := strings.TrimSpace(baseDir)
+			if dir == "" {
+				dir = e.workDir
+			}
 			if dir == "" {
 				dir, _ = os.Getwd()
 			}

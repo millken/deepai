@@ -171,6 +171,9 @@ func WriteFileHandler(ctx context.Context, call models.ToolCall) (models.ToolRes
 	}
 	displayPath := strings.TrimSpace(path)
 	path = resolveWritablePath(ctx, path)
+	if err := tools.CheckWritePath(tools.WriteRootFromContext(ctx), path); err != nil {
+		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, err
+	}
 	content, ok := args["content"].(string)
 	if !ok {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("content is required")
@@ -278,11 +281,24 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		}
 		pattern = "*"
 	}
-	pattern = resolveReadablePath(ctx, pattern)
+	// Resolve virtual paths and ~ first without applying WorkDir, then join
+	// relative pattern onto root, and finally anchor relative paths to WorkDir.
+	pattern = expandHomePath(tools.ResolveVirtualPath(ctx, pattern))
 	if strings.TrimSpace(root) != "" {
-		root = resolveReadablePath(ctx, root)
+		root = expandHomePath(tools.ResolveVirtualPath(ctx, root))
 		if !filepath.IsAbs(pattern) {
 			pattern = filepath.Join(root, pattern)
+		}
+	}
+	anchored := false
+	if wd := tools.WorkDirFromContext(ctx); wd != "" {
+		if !filepath.IsAbs(pattern) {
+			pattern = filepath.Join(wd, pattern)
+			anchored = true
+		}
+		if dirListing && !filepath.IsAbs(root) {
+			root = filepath.Join(wd, root)
+			anchored = true
 		}
 	}
 
@@ -342,7 +358,11 @@ func GlobHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	}
 
 	for i, match := range matches {
-		matches[i] = displayVirtualPath(ctx, match)
+		m := displayVirtualPath(ctx, match)
+		if anchored {
+			m = relativizeToWorkDir(ctx, m)
+		}
+		matches[i] = m
 	}
 	// Sort the full match set before slicing so truncation drops the true
 	// lexical tail rather than whichever subtrees WalkDir visited last.
@@ -512,12 +532,36 @@ func FileTools() []models.Tool {
 	}
 }
 
+func anchorToWorkDir(ctx context.Context, path string) (string, bool) {
+	resolved := expandHomePath(tools.ResolveVirtualPath(ctx, path))
+	if resolved != "" && !filepath.IsAbs(resolved) {
+		if wd := tools.WorkDirFromContext(ctx); wd != "" {
+			return filepath.Join(wd, resolved), true
+		}
+	}
+	return resolved, false
+}
+
+func relativizeToWorkDir(ctx context.Context, path string) string {
+	wd := tools.WorkDirFromContext(ctx)
+	if wd == "" || !filepath.IsAbs(path) {
+		return path
+	}
+	rel, err := filepath.Rel(wd, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path
+	}
+	return rel
+}
+
 func resolveReadablePath(ctx context.Context, path string) string {
-	return expandHomePath(tools.ResolveVirtualPath(ctx, path))
+	resolved, _ := anchorToWorkDir(ctx, path)
+	return resolved
 }
 
 func resolveWritablePath(ctx context.Context, path string) string {
-	return expandHomePath(tools.ResolveVirtualPath(ctx, path))
+	resolved, _ := anchorToWorkDir(ctx, path)
+	return resolved
 }
 
 func expandHomePath(path string) string {

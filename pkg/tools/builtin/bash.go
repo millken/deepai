@@ -30,7 +30,7 @@ func BashHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		timeout = time.Duration(t) * time.Second
 	}
 
-	result, err := sandbox.ExecDirect(ctx, cmd, timeout)
+	result, err := sandbox.ExecDirectInDir(ctx, tools.WorkDirFromContext(ctx), cmd, timeout)
 	if err != nil {
 		return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("bash failed: %w", err)
 	}

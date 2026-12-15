@@ -477,6 +477,12 @@ func helperEnv(base []string, dir string) []string {
 
 // ExecDirect runs a command without sandbox restrictions (fallback).
 func ExecDirect(ctx context.Context, cmd string, timeout time.Duration) (*Result, error) {
+	return ExecDirectInDir(ctx, "", cmd, timeout)
+}
+
+// ExecDirectInDir runs a command without sandbox restrictions in dir (or the
+// current process directory when dir is empty), updating PWD in the child env.
+func ExecDirectInDir(ctx context.Context, dir, cmd string, timeout time.Duration) (*Result, error) {
 	start := time.Now()
 	if ctx == nil {
 		ctx = context.Background()
@@ -487,6 +493,22 @@ func ExecDirect(ctx context.Context, cmd string, timeout time.Duration) (*Result
 		defer cancel()
 	}
 	execCmd := exec.CommandContext(ctx, "sh", "-c", cmd)
+	if dir = strings.TrimSpace(dir); dir != "" {
+		execCmd.Dir = dir
+		env := os.Environ()
+		updated := false
+		for i, entry := range env {
+			if strings.HasPrefix(entry, "PWD=") {
+				env[i] = "PWD=" + dir
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			env = append(env, "PWD="+dir)
+		}
+		execCmd.Env = env
+	}
 	setProcessGroup(execCmd)
 
 	// When the context is cancelled (timeout), kill the whole process group

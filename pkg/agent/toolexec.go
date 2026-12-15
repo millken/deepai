@@ -300,7 +300,12 @@ func (a *Agent) runOneTool(ctx context.Context, sessionID string, call models.To
 	toolStarted := time.Now().UTC()
 	toolCtx := tools.WithSandbox(ctx, a.sandbox)
 	toolCtx = tools.WithThreadID(toolCtx, sessionID)
-	toolCtx = tools.WithReadTracker(toolCtx, a.readTracker)
+	if tools.ReadTrackerFromContext(toolCtx) == nil {
+		toolCtx = tools.WithReadTracker(toolCtx, a.readTracker)
+	}
+	if tools.WorkDirFromContext(toolCtx) == "" && a.workDir != "" {
+		toolCtx = tools.WithWorkDir(toolCtx, a.workDir)
+	}
 	// Nested-execution mirror (run_code): capture the CURRENT registry and
 	// concurrency cap at call time, so plan mode swaps and subagent allowlists
 	// seen by a nested tools.<name> are whatever a.tools holds right now.
