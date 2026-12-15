@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -74,8 +75,7 @@ func ValidateSource(source string, opts ValidateOptions) (ValidationReport, erro
 	rt := quickjs.New(quickjs.WithMemoryLimit(workflowMemoryLimit))
 	defer rt.Close()
 
-	var logDiscard strings.Builder
-	if err := stdlib.Console(rt, &logDiscard, &logDiscard); err != nil {
+	if err := stdlib.Console(rt, io.Discard, io.Discard); err != nil {
 		return rep, fmt.Errorf("validator console init: %w", err)
 	}
 

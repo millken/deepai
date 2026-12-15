@@ -497,13 +497,22 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 
 	// Confine all writes to <workDir>/.deepai/workflows/.
 	workflowsDir := WorkflowDir(cfg.WorkDir)
+	realWorkflowsDir, err := filepath.EvalSymlinks(workflowsDir)
+	if err != nil {
+		realWorkflowsDir = workflowsDir
+	}
+	targetOutPath, err := resolveAuthorOutputPath(cfg.WorkDir, workflowsDir, realWorkflowsDir, cfg.OutputPath)
+	if err != nil {
+		return AuthorResult{}, err
+	}
+
 	runCtx := tools.WithWorkDir(ctx, cfg.WorkDir)
 	runCtx = tools.WithWriteRoot(runCtx, workflowsDir)
 
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "请为当前仓库生成一个新的 deepai workflow 脚本。\n\n需求描述：%s\n", cfg.Goal)
-	if strings.TrimSpace(cfg.OutputPath) != "" {
-		fmt.Fprintf(&prompt, "目标输出路径：%s（必须位于 .deepai/workflows/ 下且以 .dwf.js 结尾）\n", cfg.OutputPath)
+	if targetOutPath != "" {
+		fmt.Fprintf(&prompt, "目标输出路径：%s（必须位于 .deepai/workflows/ 下且以 .dwf.js 结尾）\n", targetOutPath)
 	}
 	prompt.WriteString("\n请严格按 4 步闭环完成：1) 勘探仓库契约；2) 调用 workflow_probe 实测 glob 分批与构建/测试命令；3) 写入 .deepai/workflows/<slug>.dwf.js 并反复调用 workflow_validate 直至 valid=true；4) 输出脚本路径、参数表与首条 --dry-run 试跑命令。")
 
@@ -530,6 +539,9 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 		}
 	}()
 
+	beforeSnap := snapshotWorkflowFiles(workflowsDir)
+	startTime := time.Now()
+
 	runRes, err := ag.Run(runCtx, "workflow-author", []models.Message{{
 		ID:        "wf-author-human",
 		Role:      models.RoleHuman,
@@ -541,13 +553,25 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 		return AuthorResult{}, err
 	}
 
-	// Find output path if explicit or most recently modified .dwf.js in workflowsDir.
-	outPath := strings.TrimSpace(cfg.OutputPath)
-	if outPath != "" && !filepath.IsAbs(outPath) {
-		outPath = filepath.Join(cfg.WorkDir, outPath)
+	outPath, err := locateAuthoredWorkflow(workflowsDir, targetOutPath, beforeSnap, startTime)
+	if err != nil {
+		return AuthorResult{
+			Response: runRes.FinalOutput,
+			Usage:    runRes.Usage,
+		}, err
 	}
-	if outPath == "" {
-		outPath = newestWorkflowFile(workflowsDir)
+
+	if _, err := ValidateFile(outPath, ValidateOptions{
+		WorkDir:         cfg.WorkDir,
+		PluginAgentDirs: cfg.PluginAgentDirs,
+		AvailableTools:  cfg.AvailableTools,
+		Filename:        filepath.Base(outPath),
+	}); err != nil {
+		return AuthorResult{
+			OutputPath: outPath,
+			Response:   runRes.FinalOutput,
+			Usage:      runRes.Usage,
+		}, fmt.Errorf("authored workflow %q failed static validation: %w", outPath, err)
 	}
 
 	return AuthorResult{
@@ -557,10 +581,83 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 	}, nil
 }
 
-func newestWorkflowFile(dir string) string {
+func resolveAuthorOutputPath(workDir, workflowsDir, realWorkflowsDir, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	candidate := raw
+	if !filepath.IsAbs(candidate) {
+		cleaned := filepath.Clean(candidate)
+		relPrefix := filepath.Join(".deepai", "workflows")
+		if cleaned == relPrefix || strings.HasPrefix(cleaned, relPrefix+string(filepath.Separator)) {
+			candidate = filepath.Join(workDir, cleaned)
+		}
+	}
+	resolved, err := resolveWithinDir(workflowsDir, realWorkflowsDir, candidate)
+	if err != nil {
+		return "", fmt.Errorf("invalid output path %q (must stay inside %s): %w", raw, workflowsDir, err)
+	}
+	if !strings.HasSuffix(resolved, ".dwf.js") {
+		return "", fmt.Errorf("invalid output path %q: workflow file must end with .dwf.js", raw)
+	}
+	return resolved, nil
+}
+
+type wfFileStamp struct {
+	modTime time.Time
+	size    int64
+}
+
+func snapshotWorkflowFiles(dir string) map[string]wfFileStamp {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ""
+		return nil
+	}
+	snap := make(map[string]wfFileStamp, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".dwf.js") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			snap[filepath.Join(dir, e.Name())] = wfFileStamp{
+				modTime: info.ModTime(),
+				size:    info.Size(),
+			}
+		}
+	}
+	return snap
+}
+
+func wasWrittenSince(path string, info os.FileInfo, before map[string]wfFileStamp, startTime time.Time) bool {
+	if !info.ModTime().Before(startTime) {
+		return true
+	}
+	prev, existed := before[path]
+	if !existed {
+		return true
+	}
+	return !info.ModTime().Equal(prev.modTime) || info.Size() != prev.size
+}
+
+func locateAuthoredWorkflow(workflowsDir, targetOutPath string, before map[string]wfFileStamp, startTime time.Time) (string, error) {
+	if targetOutPath != "" {
+		info, err := os.Stat(targetOutPath)
+		if err != nil {
+			return "", fmt.Errorf("authored workflow was not written to %q: %w", targetOutPath, err)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("authored workflow path %q is a directory", targetOutPath)
+		}
+		if !wasWrittenSince(targetOutPath, info, before, startTime) {
+			return "", fmt.Errorf("authored workflow %q was not updated during this run", targetOutPath)
+		}
+		return targetOutPath, nil
+	}
+
+	entries, err := os.ReadDir(workflowsDir)
+	if err != nil {
+		return "", fmt.Errorf("read workflows directory %q: %w", workflowsDir, err)
 	}
 	var bestPath string
 	var bestTime time.Time
@@ -572,12 +669,19 @@ func newestWorkflowFile(dir string) string {
 		if err != nil {
 			continue
 		}
-		if info.ModTime().After(bestTime) {
+		full := filepath.Join(workflowsDir, e.Name())
+		if !wasWrittenSince(full, info, before, startTime) {
+			continue
+		}
+		if bestPath == "" || info.ModTime().After(bestTime) {
 			bestTime = info.ModTime()
-			bestPath = filepath.Join(dir, e.Name())
+			bestPath = full
 		}
 	}
-	return bestPath
+	if bestPath == "" {
+		return "", fmt.Errorf("authoring agent finished without writing a new .dwf.js file under %s", workflowsDir)
+	}
+	return bestPath, nil
 }
 
 const authorSystemPrompt = `你是 deepai Workflow Authoring Agent，专门为当前代码仓库设计、验证并落盘高质量的多 Agent 自动化工作流脚本（.deepai/workflows/<slug>.dwf.js）。

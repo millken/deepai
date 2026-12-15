@@ -263,3 +263,79 @@ func TestEnsureDTS_ListAndClean(t *testing.T) {
 		t.Fatalf("expected unpushed worktree removed with Force=true, got %+v", cleanForce)
 	}
 }
+
+func TestResolveAuthorOutputPath_BoundsAndSuffix(t *testing.T) {
+	workDir := t.TempDir()
+	wfDir := WorkflowDir(workDir)
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realWfDir, err := filepath.EvalSymlinks(wfDir)
+	if err != nil {
+		realWfDir = wfDir
+	}
+
+	got, err := resolveAuthorOutputPath(workDir, wfDir, realWfDir, "bug-hunt.dwf.js")
+	if err != nil {
+		t.Fatalf("relative filename failed: %v", err)
+	}
+	if want := filepath.Join(wfDir, "bug-hunt.dwf.js"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	got2, err := resolveAuthorOutputPath(workDir, wfDir, realWfDir, ".deepai/workflows/bug-hunt.dwf.js")
+	if err != nil || got2 != filepath.Join(wfDir, "bug-hunt.dwf.js") {
+		t.Fatalf("repo-relative path = %q, err=%v", got2, err)
+	}
+
+	for _, bad := range []string{"../escape.dwf.js", "/tmp/evil.dwf.js", "not-a-workflow.js"} {
+		if p, err := resolveAuthorOutputPath(workDir, wfDir, realWfDir, bad); err == nil {
+			t.Errorf("expected error for %q, got %q", bad, p)
+		}
+	}
+}
+
+func TestLocateAuthoredWorkflow_IgnoresStaleFiles(t *testing.T) {
+	workDir := t.TempDir()
+	wfDir := WorkflowDir(workDir)
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(wfDir, "old.dwf.js")
+	if err := os.WriteFile(stale, []byte("workflow(async () => {});\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-5 * time.Minute)
+	_ = os.Chtimes(stale, past, past)
+
+	snap := snapshotWorkflowFiles(wfDir)
+	start := time.Now()
+
+	if p, err := locateAuthoredWorkflow(wfDir, "", snap, start); err == nil {
+		t.Fatalf("expected error when no new file written, got %q", p)
+	}
+	if p, err := locateAuthoredWorkflow(wfDir, stale, snap, start); err == nil {
+		t.Fatalf("expected error when target file was not updated, got %q", p)
+	}
+
+	fresh := filepath.Join(wfDir, "new.dwf.js")
+	if err := os.WriteFile(fresh, []byte("workflow(async () => {});\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := locateAuthoredWorkflow(wfDir, "", snap, start)
+	if err != nil || got != fresh {
+		t.Fatalf("locateAuthoredWorkflow = %q, err=%v, want %q", got, err, fresh)
+	}
+}
+
+func TestValidateSource_ConsoleDiscard(t *testing.T) {
+	src := `
+for (let i = 0; i < 200; i++) {
+  console.log("x".repeat(4096));
+}
+workflow(async () => {});
+`
+	if _, err := ValidateSource(src, ValidateOptions{WorkDir: t.TempDir()}); err != nil {
+		t.Fatalf("ValidateSource with console.log failed: %v", err)
+	}
+}

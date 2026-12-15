@@ -372,6 +372,8 @@ func runChat(ctx context.Context, query, resume string, continueLast, continueAn
 		MCPReport:              startupReport,
 		Commands:               commands,
 		AgentCatalog:           agentCatalog,
+		PluginAgentDirs:        pluginAgentDirs,
+		SubagentMaxTokens:      subagentMaxTokens(),
 		TaskCanceller:          subPool,
 		ReviewAfterEdit:        cfg.ReviewAfterEdit,
 		ReviewTokenBudget:      resolveReviewTokenBudget(cfg.ReviewTokenBudget),

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/millken/deepai/pkg/agent"
+	"github.com/millken/deepai/pkg/claudeplugin"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/subagent"
 	"github.com/millken/deepai/pkg/workflow"
@@ -95,8 +96,9 @@ func (r *ChatRepl) workflowValidate(nameOrPath string) {
 		avail = r.cfg.ToolRegistry.List()
 	}
 	rep, err := workflow.ValidateFile(wfPath, workflow.ValidateOptions{
-		WorkDir:        r.cfg.WorkDir,
-		AvailableTools: avail,
+		WorkDir:         r.cfg.WorkDir,
+		PluginAgentDirs: r.workflowPluginAgentDirs(),
+		AvailableTools:  avail,
 	})
 	if err != nil {
 		r.ui.Info(fmt.Sprintf("  校验未通过：%v", err))
@@ -120,6 +122,7 @@ func (r *ChatRepl) workflowNew(parentCtx context.Context, goal string) {
 		ContextWindow:   r.cfg.ContextWindow,
 		ReasoningEffort: r.cfg.ReasoningEffort,
 		Temperature:     r.cfg.Temperature,
+		PluginAgentDirs: r.workflowPluginAgentDirs(),
 		AvailableTools:  avail,
 		Goal:            goal,
 		OnEvent: func(ev agent.AgentEvent) {
@@ -164,10 +167,12 @@ func (r *ChatRepl) workflowRun(parentCtx context.Context, nameOrPath string, ext
 
 	exec := agent.NewSubagentExecutor(r.cfg.ModelRegistry, r.cfg.ToolRegistry, nil).
 		WithWorkDir(r.cfg.WorkDir).
-		WithSkillRegistry(r.cfg.SkillRegistry).
 		WithContextWindow(r.cfg.ContextWindow).
+		WithMaxTokens(r.cfg.SubagentMaxTokens).
 		WithReasoningEffort(r.cfg.ReasoningEffort).
 		WithTemperature(r.cfg.Temperature).
+		WithPluginAgentDirs(r.workflowPluginAgentDirs()).
+		WithSkillRegistry(r.cfg.SkillRegistry).
 		WithInstructions(r.cfg.SystemPrompt)
 
 	ctx, cancel := r.cancellableWorkflowContext(parentCtx, "workflow run "+filepath.Base(wfPath))
@@ -248,6 +253,23 @@ func (r *ChatRepl) workflowClean(parentCtx context.Context, flags []string) {
 		fmt.Fprintf(&b, "\n    跳过 %s：%s", sk.Path, sk.Reason)
 	}
 	r.ui.Info(b.String())
+}
+
+func (r *ChatRepl) workflowPluginAgentDirs() []string {
+	if r.cfg.PluginAgentDirs != nil {
+		return r.cfg.PluginAgentDirs
+	}
+	if strings.TrimSpace(r.cfg.WorkDir) == "" {
+		return nil
+	}
+	plugins, _ := claudeplugin.Discover(r.cfg.WorkDir)
+	var dirs []string
+	for _, p := range plugins {
+		if dir := p.AgentDir(); dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
 }
 
 func (r *ChatRepl) cancellableWorkflowContext(parentCtx context.Context, reason string) (context.Context, func()) {

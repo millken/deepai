@@ -66,3 +66,43 @@ workflow(async () => {
 		t.Fatalf("expected 1 cleaned run, got: %s", ui.infoMsgs[len(ui.infoMsgs)-1])
 	}
 }
+
+func TestHandleWorkflowCommand_ValidateRespectsPluginAgentDirs(t *testing.T) {
+	workDir := t.TempDir()
+	pluginAgents := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pluginAgents, "my-auditor.md"), []byte("---\nname: my-auditor\ndescription: plugin auditor\n---\nYou are an auditor.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wfDir := filepath.Join(workDir, ".deepai", "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `/* deepai-workflow
+name: plugin-check
+description: uses plugin agent
+*/
+const Auditor = defineAgent("auditor", { type: "my-auditor" });
+workflow(async () => {
+  void Auditor;
+});
+`
+	if err := os.WriteFile(filepath.Join(wfDir, "plugin-check.dwf.js"), []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ui := &mockUI{}
+	r := &ChatRepl{
+		cfg: ReplConfig{
+			WorkDir:         workDir,
+			PluginAgentDirs: []string{pluginAgents},
+		},
+		ui: ui,
+	}
+
+	r.handleWorkflowCommand(context.Background(), "validate plugin-check")
+	last := ui.infoMsgs[len(ui.infoMsgs)-1]
+	if !strings.Contains(last, "校验通过") {
+		t.Fatalf("expected plugin agent to pass validation, got: %s", last)
+	}
+}
