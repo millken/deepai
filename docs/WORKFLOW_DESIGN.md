@@ -1,6 +1,6 @@
 # Workflow：脚本化多 Agent 自治工作流与自生成设计（供评审）
 
-> 状态：**草案 v2（响应 PR #97 首轮评审：High ×4、Medium ×4、Low ×1 已全部收敛闭环，见 §10「评审修订记录」）**。日期 2026-12-15。
+> 状态：**草案 v3（定稿：响应 PR #97 首轮与复审全部意见，见 §10「评审修订记录」）**。日期 2026-12-15。
 > 目标：在 `deepai` 单二进制内实现 `deepai workflow` CLI 子命令与 `/workflow` REPL 命令，不仅能以纯 Go `go-quickjs` 确定性编排多阶段、多角色、带独立 worktree 与双重门禁的自治工作流，还能通过 **探针驱动的生成闭环（`workflow new`）** 针对任意代码仓自动生成生产级 `.dwf.js` 工作流脚本（核心标杆场景：**多视角找 Bug → 在案查重 → 零信任独立复核 → 隔离 Worktree 修复与回归测试 → 宿主门禁验收 → 自动提 PR**）。
 > 前置与参照：`pkg/runcode` 纯 Go `go-quickjs` 引擎（[RUN_CODE_DESIGN.md](RUN_CODE_DESIGN.md)，PR #46/#93）；子代理与 `Strict` `OutputSchema` 校验重试（`pkg/agent/subagent.go`、`pkg/agent/output.go`）；旧确定性编排层移除教训（`87772b6` 删除 `pkg/orchestrator`，见 [AUTONOMOUS_MULTI_AGENT.md](AUTONOMOUS_MULTI_AGENT.md) 与 [LONG_TASK_LOOP_DESIGN.md](LONG_TASK_LOOP_DESIGN.md) §1.2）；外部对照样本 `zi-ui-bug-hunt.dwf.ts` 及其运行期编译/探针产物（`dwfrun-*.mjs` / `dwfeval-*.mjs`）。
 > 不在本文范围：分布式跨机 Worker 调度、AST 降级确定性字节码重放 VM、引入外部 Node.js / TypeScript 编译工具链。
@@ -50,10 +50,10 @@
 | # | 代码事实 | 位置 | 对 Workflow 设计的影响 |
 |---|---|---|---|
 | **F1** | **`AgentConfig.WorkDir` 目前不改变工具的实际工作目录，且 `GlobHandler` 有拼接顺序陷阱**：`a.workDir` 仅注入系统提示词（`"Working directory: ..."`）并用于 `initPlanFile`；`FileTools` 相对路径与 `ReadTracker.absKey` 全部落到进程全局 `os.Getwd()`；`BashHandler` 调 `sandbox.ExecDirect`（`execCmd.Dir` 为空）同样继承 `os.Getwd()`。此外 `GlobHandler` 当前先对 `pattern` 调 `resolveReadablePath`，再判断 `!filepath.IsAbs(pattern)` 拼接 `root`——若直接在 `resolveReadablePath` 拼上绝对 `WorkDir`，会导致 `glob(pattern: "**/*.go", root: "pkg")` 中的 `root` 被静默忽略 | `pkg/agent/promptbuild.go:56,164`、`pkg/tools/builtin/file.go:34,281-287,515-521`、`pkg/tools/builtin/edit.go:32`、`pkg/tools/readtracker.go:94`、`pkg/tools/builtin/bash.go:33`、`pkg/sandbox/sandbox.go:479-490` | **P0 前置项（Phase 0）**：同进程并发跑多个 worktree 修复员绝不能调 `os.Chdir`。必须在 `ctx` 引入 `WorkDir` 与 `WriteRoot`；`GlobHandler` 必须**先拼接相对 `root` 与 `pattern`，最后再锚定 `WorkDir`**，并在输入为相对路径时还原相对路径输出 |
-| **F1b** | **子代理每次 `runOnce` 重建 `ReadTracker`，且 `toolexec.go` 无条件覆盖 `ctx` 中的 `ReadTracker`**：`subagent.go:458` 每次 `runOnce` 均 `New(buildAgentConfig(...))`；`react.go:340-347` 仅在 `cfg.Session != nil` 时复用 `ReadTracker`（而 `session_carry.go:29-31` 严禁将非并发安全的 `SessionCarry` 传给 subagent）；`toolexec.go:303` 无条件执行 `WithReadTracker(toolCtx, a.readTracker)` 覆盖外部注入。同时 `subagent.go:169,377-379` 与 `subagent_context.go:59` 全部硬编码读 `e.workDir` | `pkg/agent/react.go:340-347`、`pkg/agent/session_carry.go:29-31`、`pkg/agent/toolexec.go:301-304`、`pkg/agent/subagent.go:169,377-379,458`、`pkg/agent/subagent_context.go:59` | 采用**真正零改 `react.go` 方案**：`SubagentConfig` 新增 `ReadTracker *tools.ReadTracker`；`SubagentExecutor.Execute` 将 `ReadTracker` 与 `WriteRoot` 注入 `ctx`；`toolexec.go:303` 改为**仅当 `ReadTrackerFromContext(toolCtx) == nil` 时才回落 `a.readTracker`**。同时明确双锚点：角色配置（`.deepai/agents/`）与项目记忆（`.deepai/MEMORY.md`）锚定主仓 `e.workDir`；工具执行目录与 `context_files` 相对路径锚定 `effectiveWorkDir`（优先 `task.Config.WorkDir`） |
+| **F1b** | **子代理每次 `runOnce` 重建 `ReadTracker`，`toolexec.go` 无条件覆盖 `ctx` 中的 `ReadTracker`，且 `pkg/tools` 已导入 `pkg/subagent`**：`subagent.go:458` 每次 `runOnce` 均 `New(buildAgentConfig(...))`；`react.go:340-347` 仅在 `cfg.Session != nil` 时复用 `ReadTracker`（而 `session_carry.go:29-31` 严禁将 `SessionCarry` 传给 subagent）；`toolexec.go:303` 无条件执行 `WithReadTracker(toolCtx, a.readTracker)` 覆盖外部注入；且 `pkg/tools/subagent.go:10` 已导入 `pkg/subagent`（`pkg/subagent` 仅依赖 `pkg/models`，不可反向导入 `pkg/tools`）。同时 `subagent.go:169,377-379` 与 `subagent_context.go:59` 全部硬编码读 `e.workDir` | `pkg/tools/subagent.go:10`、`pkg/agent/react.go:340-347`、`pkg/agent/session_carry.go:29-31`、`pkg/agent/toolexec.go:301-304`、`pkg/agent/subagent.go:169,377-379,458`、`pkg/agent/subagent_context.go:59` | 采用**零循环依赖、零改 `react.go` 方案**：`pkg/subagent` 不引入 `pkg/tools`；由 `pkg/workflow/host.go` 在直调 `SubagentExecutor.Execute` 前执行 `ctx = tools.WithReadTracker(ctx, actor.readTracker)`，`Execute` 内部按 `ConfineWrites` 注入 `WithWriteRoot`，`toolexec.go:303` 改为**仅当 `ReadTrackerFromContext(toolCtx) == nil` 时才回落 `a.readTracker`**。同时明确双锚点：角色配置（`.deepai/agents/`）与项目记忆（`.deepai/MEMORY.md`）锚定主仓 `e.workDir`；工具执行目录与 `context_files` 相对路径锚定 `effectiveWorkDir`（优先 `task.Config.WorkDir`） |
 | **F2** | `go-quickjs` 已完成纯 Go 接入：无 CGO、无 WASM，冷启动 `p50=335µs`，`WithMemoryLimit(256 MiB)`，`EvalFileContext` / `RunJobsContext` 原生支持 `ctx` 抢占退出；但单个 `*quickjs.Runtime` 非并发安全，只能在单一驱动 goroutine 内访问 | `go.mod:13`、`pkg/runcode/qjs.go:20-21,295-387` | Workflow 引擎保持“单 VM 驱动 goroutine + 受 `vmCtx` 与 `sync.WaitGroup` 管控的 worker 池通过 channel 回传结算”模型（§5） |
 | **F3** | `pkg/runcode/qjs.go` 当前采用**波次栅栏（wave-barrier）**且无停滞检测：① `executeBatch` 等同批 `reqs` 全部完成后才统一结算；② `len(reqs) == 0 && !rt.HasPendingJobs()` 时直接阻塞等待 `<-callCtx.Done()` | `pkg/runcode/qjs.go:363-385`、`pkg/runcode/schedule.go:65-128` | `pkg/workflow/vm.go` 改用流式完成通道 `settledCh`（消除多分支流水线队头阻塞）+ `inFlight == 0` 停滞立判 `OutcomeStalled`（拒绝无全局短超时下永久挂死） |
-| **F4** | `subagent.Pool` 无本地并发上限（`NewPool` 刻意不设信号量） | `pkg/subagent/pool.go:24-33` | Workflow 宿主内置独立 `agentSem`（默认并发 4，可经 `--concurrency` 配置）与 `worldSem`（默认并发 8，支持命名 `mutex`） |
+| **F4** | `subagent.Pool` 无本地并发上限，且 `Pool.finishTask` / `Task.snapshot()` 仅拷贝 `Result/Messages/Usage/Stats`；此外 `tools.RemainingTokenBudgetFromContext` 全仓仅被 `pkg/tools/subagent.go:121`（`task` 工具 handler）消费，`SubagentExecutor.Execute` 实际只读 `task.Config.TokenBudget` | `pkg/subagent/pool.go:24-33,281-291`、`pkg/subagent/types.go:187-205`、`pkg/tools/subagent.go:121`、`pkg/agent/subagent.go:386` | `pkg/workflow/host.go` **绕过 `subagent.Pool` 与 `task` 工具，直调 `SubagentExecutor.Execute`**（同时经 `emit` 回调桥接 `subagent.EmitEvent` 保住 TUI 进度条）：直接拿到完整的 `ExecutionResult`（含 `SchemaErr`/`RawOutput`），由宿主自有 `agentSem`（默认 4）节流，并在调用前显式计算 `SubagentConfig.TokenBudget = minPositive(actorTokenBudget, remainingWorkflowBudget)` |
 | **F5** | `extractJSON` 仅扫描顶层 `{...}` JSON Object 且未导出；`outputSchemaWarningPrefix` 未导出；`SubagentExecutor.Execute` 在 `Strict` `OutputSchema` 重试耗尽后走 fail-soft（返回 `err == nil` 与 `WARNING:` 前缀文本）；部分内置角色（如 `correctness-reviewer`）自带 `profileCfg.OutputSchema` | `pkg/agent/output.go:111-165`、`pkg/agent/subagent.go:303,534-669,730` | ① `pkg/agent` 导出 `ExtractJSON` 与 `SchemaFromJSON`，并在 `subagent.ExecutionResult` 增加结构化字段 `SchemaErr` 与 `RawOutput`（保留 `Result` 原有文本以兼容 `task` 工具，杜绝脆弱的前缀字符串匹配）；② `SubagentConfig` 增加 `IgnoreProfileSchema bool`：Workflow 中传 `schema` 则覆盖 profile 并强校验（耗尽重试直接 reject `SchemaValidationError`），未传 `schema` 则忽略 profile 自带 Schema 统一返回 `string` |
 | **F6** | `SubagentExecutor.Execute` 当前从单条 `RoleHuman` 起跑；Schema 重试工具预算写成 `maxToolCalls - countToolResultMessages(result.Messages)`，而 `stats.ToolCalls` 实际上已精确累加本次 `Execute` 执行的工具调用总数 | `pkg/agent/subagent.go:415,493-501,568` | 支持多轮 `PriorMessages` 时，直接将第 568 行改为 `maxToolCalls - stats.ToolCalls`——既不受前序轮次 `PriorMessages` 干扰，又对单轮内的上下文压缩（裁剪旧 `RoleTool` 消息）完全免疫 |
 | **F7** | `google/jsonschema-go v0.4.3` 已是直接依赖，`jsonschema.Schema` 支持从任意 JSON Schema 反序列化并 `Resolve(nil)`；未显式写 `additionalProperties: false` 时默认容忍模型附带额外说明字段 | `go.mod:100`、`pkg/agent/output.go:8,65-73,189` | `defineSchema` 直接用 `jsonschema.Schema` 编译并复用 `OutputSchema` 注入与校验链路，零新依赖 |
@@ -231,10 +231,10 @@ const fix = await fixer.ask("修复 issue #123 ...", {
 
 六条硬契约：
 1. **权限静态封顶**：影响安全边界与静态可检性的字段（`type`、`tools`、`system`、`confineWrites`、`model`、`effort`）只能在顶层 `defineAgent` 中声明；运行期 `.spawn(label, runtimeOpts)` 仅接受实例标签、`cwd` 与数值预算覆盖（且 `confineWrites: true` 的角色在 `.spawn` 未传有效 `cwd` 时立即抛错）。不暴露绕过 `defineAgent` 的裸 `agent()` 函数。
-2. **有状态多轮续接与原子提交**：同一 `actor` 实例在 Go 侧持有 `messages []models.Message` 与专属 `*tools.ReadTracker`。**仅当本次 `.ask()` 完全成功（`err == nil && SchemaErr == ""`）时，才将 `execRes.Messages` 原子提交回 `actor.messages`**；若发生超时、模型错误或 `SchemaValidationError` 被脚本 `catch`，`actor.messages` 保持在上一轮干净边界，绝不把半截工具调用或坏输出带入下一轮重试。
+2. **直调执行器、有状态多轮续接与原子提交**：宿主不经 `subagent.Pool`，直接调用 `SubagentExecutor.Execute`（经 `emit` 桥接 `subagent.EmitEvent`），以便直接消费 `ExecutionResult.{SchemaErr, RawOutput, Messages, Usage, Stats}`。同一 `actor` 实例在 Go 侧持有 `messages []models.Message` 与专属 `*tools.ReadTracker`（调用 `Execute` 前由宿主执行 `ctx = tools.WithReadTracker(ctx, actor.readTracker)` 注入，不污染 `pkg/subagent` 包依赖）。**仅当本次 `.ask()` 完全成功（`err == nil && SchemaErr == ""`）时，才将 `execRes.Messages` 原子提交回 `actor.messages`**；若发生超时、模型错误或 `SchemaValidationError` 被脚本 `catch`，`actor.messages` 保持在上一轮干净边界，绝不把半截工具调用或坏输出带入下一轮重试。
 3. **同实例并发重入保护**：有状态 `actor` 内部持 `busy atomic.Bool`；若脚本误写 `Promise.all([fixer.ask(a), fixer.ask(b)])` 对**同一** `actor` 实例并发调用 `.ask()`，第 2 个调用立即 reject `ActorBusyError`（不同 `.spawn()` 实例之间完全无锁并发，统一受 `Runner.agentSem` 节流）。
 4. **Profile Schema 隔离与硬校验失败**：Workflow 调用子代理一律置 `IgnoreProfileSchema: true`。传了 `schema`（必须是由 `defineSchema` 注册的对象 Schema）则挂载 `OutputSchema{ Strict: true, MaxRetries: 2 }`，通过后返回反序列化后的 JS 对象，重试耗尽仍失败则直接 **reject `SchemaValidationError`**（携带 `err.violations` 与 `err.finalText`）；未传 `schema` 则不挂载任何 `OutputSchema`，原样返回文本 `string`。
-5. **总 Token 预算优雅熔断（`--max-tokens-budget`）**：配置了工作流级总预算（`> 0`）时，每次 `actor.ask` 启动前检查剩余额度并通过 `tools.WithRemainingTokenBudget` 下传；一旦累计消耗达到上限，宿主将后续新的 `actor.ask()` **直接 reject `TokenBudgetExceededError`，但不强杀 JS VM**——脚本的 `try/catch` 可优雅结束剩余队列并继续执行 `artifact.markdown("report", ...)` 落盘已有成果。
+5. **总 Token 预算优雅熔断（`--max-tokens-budget`）**：配置了工作流级总预算（`> 0`）时，每次 `actor.ask` 启动前由宿主计算 `remaining = maxTokensBudget - totalTokensSpent.Load()`；若 `remaining <= 0`，宿主将该 `actor.ask()` **直接 reject `TokenBudgetExceededError`，但不强杀 JS VM**（脚本的 `try/catch` 可优雅收尾并继续执行 `artifact.markdown("report", ...)` 落盘已有成果）；若 `remaining > 0`，则显式将 `SubagentConfig.TokenBudget` 设为 `minPositive(actorTokenBudget, remaining)` 传入 `SubagentExecutor.Execute`（直通 `AgentConfig.MaxTokensBudget`）。
 6. **无状态零串味**：链式调用 `VerifierRole.spawn(\`复核员·\${id}\`).ask(...)` 每次新建独立 `actor`，历史消息与 `ReadTracker` 彻底隔离。
 
 #### (6) 看板与产物：`artifact` / `report`
@@ -435,7 +435,7 @@ deepai workflow new <需求描述> [-o <path>] [-m <model>] [--dry-run-after]
 deepai workflow run <name|path> [--arg key=val ...] [--dry-run] [--concurrency 4] [--max-tokens-budget 0] [-m <model>]
 deepai workflow validate <name|path>
 deepai workflow list
-deepai workflow clean [--all] [--older-than 168h]
+deepai workflow clean [--all] [--older-than 168h] [--force]
 ```
 
 - `--max-tokens-budget <N>`（`0` = 不限）：工作流级总 Token 护栏；耗尽后优雅拒绝新 `actor.ask()`（抛 `TokenBudgetExceededError`），放行脚本完成收尾报告落盘（§4.2(5)）。
@@ -453,7 +453,7 @@ deepai workflow clean [--all] [--older-than 168h]
 /workflow new <需求描述>                             在当前仓库勘探、探针实测并生成 .deepai/workflows/<name>.dwf.js
 /workflow validate <name|path>                      静态校验全阶段 Schema、角色与工具契约
 /workflow run <name|path> [k=v ...] [--dry-run]     在 TUI 内实时展示阶段、看板计数与并发子代理状态，完成后将结论写入对话
-/workflow clean [--older-than 168h]                 清理历史运行产物与已完结的托管 worktree
+/workflow clean [--all] [--older-than 168h] [--force] 清理历史运行产物与已完结的托管 worktree
 ```
 
 ---
@@ -478,19 +478,19 @@ deepai workflow clean [--all] [--older-than 168h]
     - 第 303 行改为 `if tools.ReadTrackerFromContext(toolCtx) == nil { toolCtx = tools.WithReadTracker(toolCtx, a.readTracker) }`，保留外层预注入的跨轮 `ReadTracker`。
   - `pkg/agent/output.go`、`pkg/subagent/types.go`、`pkg/agent/subagent.go`、`pkg/agent/subagent_context.go`：
     - `output.go` 导出 `ExtractJSON(text string) string` 与 `SchemaFromJSON(raw []byte, opts ...SchemaOption) (*OutputSchema, error)`；
-    - `SubagentConfig` 增加 `WorkDir string`、`ConfineWrites bool`、`ReadTracker *tools.ReadTracker`、`PriorMessages []models.Message`、`OutputSchemaJSON []byte`、`IgnoreProfileSchema bool`；
+    - `SubagentConfig` 增加 `WorkDir string`、`ConfineWrites bool`、`PriorMessages []models.Message`、`OutputSchemaJSON []byte`、`IgnoreProfileSchema bool`（保持 `pkg/subagent` 仅依赖 `pkg/models`，不引入 `pkg/tools`）；
     - `ExecutionResult` 增加 `SchemaErr string` 与 `RawOutput string`；
-    - `SubagentExecutor.Execute` 实现双锚点（`.deepai/agents/` 与 `LoadProjectMemoryNote` 锚定主仓 `e.workDir`；`AgentConfig.WorkDir`、`buildContextFilesBlock` 与 `ConfineWrites` 对应的 `WithWriteRoot` 锚定 `effectiveWorkDir`），注入 `WithReadTracker`，并将第 568 行 Schema 重试剩余工具数计算改为 `maxToolCalls - stats.ToolCalls`（对 `PriorMessages` 和上下文压缩双重免疫）。
+    - `SubagentExecutor.Execute` 实现双锚点（`.deepai/agents/` 与 `LoadProjectMemoryNote` 锚定主仓 `e.workDir`；`AgentConfig.WorkDir`、`buildContextFilesBlock` 与 `ConfineWrites` 对应的 `WithWriteRoot` 锚定 `effectiveWorkDir`），并将第 568 行 Schema 重试剩余工具数计算改为 `maxToolCalls - stats.ToolCalls`（对 `PriorMessages` 和上下文压缩双重免疫）。
 - **可证伪验收测试**：
   - `go test -race ./pkg/tools/... ./pkg/sandbox/... ./pkg/agent/...`
-  - 专项测试覆盖：① 同进程 3 个并发 worktree 子 Agent（含**子 Agent 内通过 `run_code` 嵌套调用 `read_file` / `edit_file` / `write_file` / `glob` / `bash`**）读写零串扰；② `WriteRoot` 下新建深层不存在子目录放行、软链接逃逸拒绝、worktree `.git` 文件改写拒绝；③ `GlobHandler` 在 `WorkDir` 注入下传 `root: "pkg", pattern: "**/*.go"` 正确命中子目录且保持相对路径；④ 跨轮共享 `ReadTracker` 在第 2 轮直接 `edit_file` 放行、外部篡改后精准报 `StaleReadError`；⑤ `TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor` 保持全绿。
+  - 专项测试覆盖：① 同进程 3 个并发 worktree 子 Agent（含**子 Agent 内通过 `run_code` 嵌套调用 `read_file` / `edit_file` / `write_file` / `glob` / `bash`**）读写零串扰；② `WriteRoot` 下新建深层不存在子目录放行、软链接逃逸拒绝、worktree `.git` 文件改写拒绝；③ `GlobHandler` 在 `WorkDir` 注入下传 `root: "pkg", pattern: "**/*.go"` 正确命中子目录且保持相对路径；④ 调用方经 `tools.WithReadTracker(ctx, tracker)` 跨轮共享 `ReadTracker` 在第 2 轮直接 `edit_file` 放行、外部篡改后精准报 `StaleReadError`；⑤ `TestBuildSystemPrompt_GoldenBytesUnchangedByRefactor` 保持全绿。
 
 ### Phase 1 — `pkg/workflow` 核心运行时（约 520 行）
 
 - **新增文件**：
   - `pkg/workflow/header.go`：`/* deepai-workflow */` 元数据解析、参数类型转换、默认值与 `enum` 校验。
   - `pkg/workflow/vm.go`：两阶段栅栏（顶层声明区 vs `workflow(fn)` 执行区）、单协程 QuickJS 事件循环、`settledCh` 流式结算、`vmCtx + workersWG.Go` 严格回收序、`inFlight == 0` 停滞立判（`OutcomeStalled`）、栈行号偏移还原。
-  - `pkg/workflow/host.go`：6 组宿主原语实现（`phase`/`log`、`files.glob` 相对 POSIX 路径与 `GlobTruncatedError`、`git.worktreeAdd` 正则/分支名校验 + `.git/info/exclude` 零污染写入 + `gitMu`、`world.run` 环境合并与命名 `mutex`、`defineSchema`/`defineAgent` + `actor` 原子历史提交 + `ActorBusyError` 重入保护 + `TokenBudgetExceededError` 优雅熔断、`artifact`/`report`）。
+  - `pkg/workflow/host.go`：6 组宿主原语实现（`phase`/`log`、`files.glob` 相对 POSIX 路径与 `GlobTruncatedError`、`git.worktreeAdd` 正则/分支名校验 + `.git/info/exclude` 零污染写入 + `gitMu`、`world.run` 环境合并与命名 `mutex`、`defineSchema`/`defineAgent` + 直调 `SubagentExecutor.Execute`（`ctx` 直注 `actor.readTracker`，显式计算 `SubagentConfig.TokenBudget = minPositive(actorBudget, remainingWorkflowBudget)`）+ `actor` 原子历史提交 + `ActorBusyError` 重入保护 + `TokenBudgetExceededError` 优雅熔断、`artifact`/`report`）。
   - `pkg/workflow/runstore.go`：`runs/<id>/events.jsonl` 与 `summary.json` 落盘及 Token 账单汇总。
 - **可证伪验收测试**：
   - `go test -race ./pkg/workflow/...`
@@ -535,7 +535,7 @@ deepai workflow clean [--all] [--older-than 168h]
 
 | 评审项 | 级别 | 处置与落点 |
 |---|---|---|
-| **#1 `ReadTracker` 跨轮透传、`WriteRoot` 注入链路与主仓/worktree 双锚点** | High | 采纳方式 A（真正零改 `react.go`）：`SubagentConfig` 增加 `ReadTracker`，`SubagentExecutor.Execute` 向 `ctx` 注入 `WithReadTracker` 与 `WithWriteRoot`，`toolexec.go:303` 仅在 `ctx` 未携带 `ReadTracker` 时回落 `a.readTracker`；明确 `.deepai/agents/` 与 `MEMORY.md` 锚定主仓 `e.workDir`，工具目录与 `context_files` 锚定 `effectiveWorkDir`（§2 F1b、§8 Phase 0） |
+| **#1 `ReadTracker` 跨轮透传、`WriteRoot` 注入链路与主仓/worktree 双锚点** | High | 采纳方式 A（真正零改 `react.go`）：调用方经 `ctx` 直注 `WithReadTracker`（v3 移出 `SubagentConfig` 以免循环导入），`SubagentExecutor.Execute` 向 `ctx` 注入 `WithWriteRoot`，`toolexec.go:303` 仅在 `ctx` 未携带 `ReadTracker` 时回落 `a.readTracker`；明确 `.deepai/agents/` 与 `MEMORY.md` 锚定主仓 `e.workDir`，工具目录与 `context_files` 锚定 `effectiveWorkDir`（§2 F1b、§8 Phase 0） |
 | **#2 `GlobHandler` 拼接顺序陷阱、`files.glob` 截断契约与 `CheckWritePath` 边界** | High | ① `GlobHandler` 先拼接相对 `root` 与 `pattern` 再锚定 `WorkDir` 并保留相对路径回显；② `files.glob` 明确返回相对 `<workDir>` 的 POSIX `string[]`（默认上限 `10,000`），超限硬 reject `GlobTruncatedError`；③ `CheckWritePath` 对不存在目标回溯最近已存在祖先做 `EvalSymlinks`（含目标软链接检查），并拦截任意路径段等于 `.git` 的写入以覆盖 worktree `.git` 普通文件（§2 F1/F9、§4.2(2)、§8 Phase 0） |
 | **#3 `Strict` Schema 结构化失败、Profile Schema 优先级、`stats.ToolCalls` 与失败历史回滚** | High | ① `pkg/agent` 导出 `ExtractJSON` / `SchemaFromJSON`，`ExecutionResult` 增加 `SchemaErr` 与 `RawOutput`；② `SubagentConfig` 增加 `IgnoreProfileSchema`，未传 `schema` 恒返回 `string`；③ Schema 重试工具预算改为 `maxToolCalls - stats.ToolCalls`（免疫 `PriorMessages` 与 compaction）；④ 有状态 `actor.messages` 仅在成功轮原子提交（§2 F5/F6、§4.2(5)、§8 Phase 0/1） |
 | **#4 `workflow_validate` 对顶层 `await` 后置阶段无法静态触达** | High | 采纳方案 A：引入“顶层同步声明（`defineSchema` / `defineAgent` / `artifact.board`）+ `workflow(async () => { ... })` 执行体”两阶段结构，校验态 VM 零 I/O 跑完整个顶层声明区即可 100% 静态校验全流程所有阶段（§0、§3.1、§4.1、§4.2(5)、§6.1） |
@@ -544,3 +544,12 @@ deepai workflow clean [--all] [--older-than 168h]
 | **#7 `.worktrees/.gitignore` 污染主仓状态与 `world.run` `env` 语义** | Medium | `git.worktreeAdd` 改为先 `git check-ignore -q .worktrees`，未忽略时写入 `$(git rev-parse --git-path info/exclude)` 零污染主仓；`world.run` `opts.env` 明确为在 `os.Environ()` 上合并覆盖（`null` 删除键）（§4.2(3)/(4)） |
 | **#8 §6.3 标杆脚本骨架四处细节缺陷** | Medium | ① 由宿主 `world.run("gh", ["issue", "list", ...])` 拉取开放 Issue 喂给纯只读 `triager`（剥离 `bash`）；② 解耦 `maxIssues` 开单配额与 `maxFixes` 修复配额；③ 门禁循环仅在 `round < MAX_ROUNDS` 时调用 `fixer.ask`；④ 使用脚本自增 `slotId` + `slugify` 并在宿主强制校验 `^\.worktrees/[A-Za-z0-9._-]+$` 与 `git check-ref-format --branch`（§4.2(3)、§6.2） |
 | **#9 Phase 0 并发隔离测试覆盖子 Agent 嵌套 `run_code`** | Low | 采纳，已补入 §2 F10 与 §8 Phase 0 专项并发隔离验收测试清单 |
+
+### v2 → v3（2026-12-15，响应 PR #97 复审定稿）
+
+| 评审项 | 级别 | 处置与落点 |
+|---|---|---|
+| **#1 `SubagentConfig.ReadTracker` 引发 `pkg/tools ↔ pkg/subagent` 循环导入** | Blocking | 移除 `SubagentConfig.ReadTracker` 字段（保持 `pkg/subagent` 仅依赖 `pkg/models`），改为由 `pkg/workflow/host.go` 在调 `SubagentExecutor.Execute` 前直接通过 `ctx = tools.WithReadTracker(ctx, actor.readTracker)` 注入，配合 `toolexec.go:303` 守卫透传（§2 F1b、§4.2(5)、§8 Phase 0/1） |
+| **#2 `tools.WithRemainingTokenBudget` 绕过 `task` 工具时对 `SubagentExecutor.Execute` 不生效** | Medium | 改为由 `pkg/workflow/host.go` 在发起 `actor.ask` 前显式计算 `remaining = maxTokensBudget - totalTokensSpent.Load()`（`<= 0` 直接 reject `TokenBudgetExceededError`），并将 `minPositive(actorTokenBudget, remaining)` 直接赋给 `SubagentConfig.TokenBudget`（§2 F4、§4.2(5)、§8 Phase 1） |
+| **#3 明确 `pkg/workflow` 直调 `SubagentExecutor.Execute` 而非经 `subagent.Pool`** | Low | 已在 §2 F4、§4.2(5) 第 2 条与 §8 Phase 1 明确直调 `SubagentExecutor.Execute`（同时经 `emit` 桥接 `subagent.EmitEvent`），直接消费 `ExecutionResult.{SchemaErr, RawOutput}` 而无需改 `Task.snapshot()` |
+| **#4 `workflow clean` 命令原型补齐 `[--force]`** | Low | 已在 §7.1 与 §7.2 命令原型补齐 `[--force]`，与正文说明严格对齐 |
