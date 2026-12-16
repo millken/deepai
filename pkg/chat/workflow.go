@@ -119,9 +119,10 @@ func (r *ChatRepl) workflowNew(parentCtx context.Context, goal string) {
 	res, err := workflow.Author(ctx, workflow.AuthorConfig{
 		WorkDir:         r.cfg.WorkDir,
 		ModelRegistry:   r.cfg.ModelRegistry,
-		ContextWindow:   r.cfg.ContextWindow,
-		ReasoningEffort: r.cfg.ReasoningEffort,
-		Temperature:     r.cfg.Temperature,
+		ModelAlias:      r.currentModel,
+		ContextWindow:   r.currentContextWindow(),
+		ReasoningEffort: r.currentReasoningEffort(),
+		Temperature:     r.currentTemperature(),
 		PluginAgentDirs: r.workflowPluginAgentDirs(),
 		AvailableTools:  avail,
 		Goal:            goal,
@@ -167,10 +168,10 @@ func (r *ChatRepl) workflowRun(parentCtx context.Context, nameOrPath string, ext
 
 	exec := agent.NewSubagentExecutor(r.cfg.ModelRegistry, r.cfg.ToolRegistry, nil).
 		WithWorkDir(r.cfg.WorkDir).
-		WithContextWindow(r.cfg.ContextWindow).
+		WithContextWindow(r.currentContextWindow()).
 		WithMaxTokens(r.cfg.SubagentMaxTokens).
-		WithReasoningEffort(r.cfg.ReasoningEffort).
-		WithTemperature(r.cfg.Temperature).
+		WithReasoningEffort(r.currentReasoningEffort()).
+		WithTemperature(r.currentTemperature()).
 		WithPluginAgentDirs(r.workflowPluginAgentDirs()).
 		WithSkillRegistry(r.cfg.SkillRegistry).
 		WithInstructions(r.cfg.SystemPrompt)
