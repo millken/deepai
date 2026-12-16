@@ -93,6 +93,16 @@ workflow(async () => {});
 		if err == nil || !strings.Contains(err.Error(), "unknown agent_type") {
 			t.Fatalf("expected unknown agent_type error, got: %v", err)
 		}
+		// The validator is the authoring agent's self-correction loop: the
+		// rejection must name valid alternatives (same contract as Execute).
+		if !strings.Contains(err.Error(), "available agent types") || !strings.Contains(err.Error(), string(agent.AgentTypeCoder)) {
+			t.Fatalf("unknown agent_type error must list available types, got: %v", err)
+		}
+		// A top-level throw already explains the failure; piling on "never
+		// registered" misleads when workflow(fn) simply sits after the throw.
+		if strings.Contains(err.Error(), "never registered") {
+			t.Fatalf("top-level throw must not also report workflow(fn) never registered, got: %v", err)
+		}
 	})
 
 	t.Run("non-object top-level schema caught", func(t *testing.T) {

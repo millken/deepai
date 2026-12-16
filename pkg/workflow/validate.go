@@ -202,15 +202,17 @@ func ValidateSource(source string, opts ValidateOptions) (ValidationReport, erro
 	if filename == "" {
 		filename = "workflow.dwf.js"
 	}
+	evalFailed := false
 	if _, err := rt.EvalFileContext(ctx, filename, source); err != nil {
 		msg := err.Error()
 		if jsErr, ok := err.(*quickjs.Error); ok {
 			msg = jsErr.Stack()
 		}
 		errs = append(errs, msg)
+		evalFailed = true
 	}
 
-	if workflowCount == 0 {
+	if workflowCount == 0 && !evalFailed {
 		errs = append(errs, "WorkflowPhaseError: workflow(fn) was never registered")
 	}
 
