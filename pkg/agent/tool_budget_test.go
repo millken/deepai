@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/millken/deepai/pkg/llm"
 	"github.com/millken/deepai/pkg/models"
@@ -275,5 +277,115 @@ func TestRun_WorkloadStats_UncappedRun(t *testing.T) {
 	}
 	if result.BudgetExhausted {
 		t.Fatal("BudgetExhausted = true, want false (no cap was configured)")
+	}
+}
+
+// deadlineKilledProvider reproduces the production shape behind the evolve
+// incident of 2026-12-16: the tool-call budget runs out while the parent wall
+// clock is nearly spent, so the forced wrap-up request is still generating
+// its (long, max-effort) final answer when the deadline kills the stream
+// mid-generation. With cleanClose the provider instead ends the stream right
+// as the ctx dies (channel closed, no error chunk) — the other way a
+// ctx-respecting provider can surface the same deadline.
+type deadlineKilledProvider struct {
+	cleanClose   bool
+	killToolTurn bool
+}
+
+func (p *deadlineKilledProvider) Chat(context.Context, llm.ChatRequest) (llm.ChatResponse, error) {
+	return llm.ChatResponse{}, nil
+}
+
+func (p *deadlineKilledProvider) Stream(ctx context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	ch := make(chan llm.StreamChunk, 2)
+	toolTurn := len(req.Tools) > 0
+	go func() {
+		defer close(ch)
+		if toolTurn && !p.killToolTurn {
+			ch <- llm.StreamChunk{
+				ToolCalls: []models.ToolCall{{ID: "wecho", Name: "wecho"}},
+				Stop:      "tool_calls",
+				Done:      true,
+			}
+			return
+		}
+		text := "## 进化报告\n\n### 已定位的根因\n…"
+		if toolTurn {
+			text = "let me look at the file first..."
+		}
+		ch <- llm.StreamChunk{Delta: text}
+		<-ctx.Done()
+		if p.cleanClose {
+			return
+		}
+		ch <- llm.StreamChunk{Err: ctx.Err()}
+	}()
+	return ch, nil
+}
+
+// TestRun_ToolCallBudget_WrapUpKilledMidGeneration_PreservesPartialOutput is
+// the RED test for the evolve incident: before the fix Run returned
+// FinalOutput "" with a *TimeoutError, discarding a final answer the model
+// had been generating for 96s on top of 50 tool calls' worth of work. The
+// deadline must still be reported as an error (nothing was faked into a
+// success), but the partial answer must survive in FinalOutput so callers
+// that prefer a truncated report to none can keep it.
+func TestRun_ToolCallBudget_WrapUpKilledMidGeneration_PreservesPartialOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cleanClose bool
+	}{
+		{"provider surfaces the deadline as a chunk error", false},
+		{"provider ends the stream right as the deadline fires", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &deadlineKilledProvider{cleanClose: tc.cleanClose}
+			a := New(AgentConfig{
+				LLMProvider:    provider,
+				Tools:          newRegistryWithEchoTool("wecho"),
+				MaxToolCalls:   1,
+				RequestTimeout: time.Second,
+			})
+
+			result, err := a.Run(context.Background(), "s1", []models.Message{
+				{ID: "m1", SessionID: "s1", Role: models.RoleHuman, Content: "go"},
+			})
+
+			var timeoutErr *TimeoutError
+			if !errors.As(err, &timeoutErr) {
+				t.Fatalf("Run() error = %v, want *TimeoutError — the deadline must still be reported", err)
+			}
+			if result.WoundDownReason != WoundDownReasonToolBudget {
+				t.Fatalf("WoundDownReason = %q, want %q (the budget, not the deadline, must be what forced the wrap-up)", result.WoundDownReason, WoundDownReasonToolBudget)
+			}
+			if want := "## 进化报告\n\n### 已定位的根因\n…"; result.FinalOutput != want {
+				t.Fatalf("FinalOutput = %q, want the partial final answer generated before the deadline: %q", result.FinalOutput, want)
+			}
+		})
+	}
+}
+
+// TestRun_NonWrapUpTurnKilledMidGeneration_DoesNotSurfaceNarration pins the
+// scope of the fix above: only a WRAP-UP turn's text is a (truncated) final
+// answer. Text streamed on an ordinary tool turn is intermediate narration,
+// and must keep returning FinalOutput "" on error — every consumer of
+// FinalOutput treats it as "the answer", never as a mid-thought.
+func TestRun_NonWrapUpTurnKilledMidGeneration_DoesNotSurfaceNarration(t *testing.T) {
+	a := New(AgentConfig{
+		LLMProvider:    &deadlineKilledProvider{killToolTurn: true},
+		Tools:          newRegistryWithEchoTool("wecho"),
+		RequestTimeout: 300 * time.Millisecond,
+	})
+
+	result, err := a.Run(context.Background(), "s1", []models.Message{
+		{ID: "m1", SessionID: "s1", Role: models.RoleHuman, Content: "go"},
+	})
+
+	var timeoutErr *TimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("Run() error = %v, want *TimeoutError", err)
+	}
+	if result.FinalOutput != "" {
+		t.Fatalf("FinalOutput = %q, want \"\" — narration from a non-wrap-up turn must never pass as the final answer", result.FinalOutput)
 	}
 }
