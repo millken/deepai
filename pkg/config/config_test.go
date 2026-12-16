@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -132,5 +134,43 @@ func TestInputHistoryFileForDir(t *testing.T) {
 	}
 	if got := InputHistoryFileForDir(link); got != histA {
 		t.Errorf("symlink path = %q, want %q", got, histA)
+	}
+}
+
+func TestLoadConfig_EffortAliasFillsReasoningEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, wantEffort string
+		wantWarn               bool
+	}{
+		{"alias only", "model: glm-5.4\neffort: medium\n", "medium", false},
+		{"canonical key wins", "reasoning_effort: high\neffort: medium\n", "high", true},
+		{"non-string alias stays ignored", "effort: [medium]\n", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := os.Stderr
+			os.Stderr = w
+			cfg, loadErr := LoadConfig(path)
+			w.Close()
+			os.Stderr = saved
+			out, _ := io.ReadAll(r)
+			r.Close()
+			if loadErr != nil {
+				t.Fatalf("load: %v", loadErr)
+			}
+			if cfg.ReasoningEffort != tc.wantEffort {
+				t.Fatalf("ReasoningEffort = %q, want %q", cfg.ReasoningEffort, tc.wantEffort)
+			}
+			if got := bytes.Contains(out, []byte(`unknown key "effort"`)); got != tc.wantWarn {
+				t.Errorf("effort warning on stderr = %v, want %v; stderr: %q", got, tc.wantWarn, out)
+			}
+		})
 	}
 }
