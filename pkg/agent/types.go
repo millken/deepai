@@ -24,9 +24,14 @@ type Usage struct {
 
 // RunResult is the normalized outcome of an agent run.
 type RunResult struct {
-	Messages    []models.Message `json:"messages"`
-	FinalOutput string           `json:"final_output"`
-	Usage       *Usage           `json:"usage,omitempty"`
+	Messages []models.Message `json:"messages"`
+	// FinalOutput is the model's final text answer. On an error return it is
+	// non-empty in exactly one case: a wrap-up turn that the run's deadline
+	// cut off — it then holds the partial answer generated so far while err
+	// stays the *TimeoutError, so callers keep discarding on err unless they
+	// explicitly prefer a truncated answer (see wrapUpPartialOutput).
+	FinalOutput string `json:"final_output"`
+	Usage       *Usage `json:"usage,omitempty"`
 	// ToolCalls counts the tool calls this run EXECUTED (parallel and serial
 	// paths). LLMTurns counts LLM round-trips issued (compaction retries
 	// included — each is a real request). Their ratio diagnoses a model's

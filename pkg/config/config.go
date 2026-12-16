@@ -89,8 +89,37 @@ func LoadConfig(path string) (Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("parse config: %w", err)
 	}
-	warnUnknownConfigKeys(path, data)
+	consumed := map[string]bool{}
+	if applyEffortAlias(&cfg, data) {
+		consumed[effortAliasKey] = true
+	}
+	warnUnknownConfigKeys(path, data, consumed)
 	return cfg, nil
+}
+
+// effortAliasKey is what users write for ReasoningEffort — every UI surface
+// (the /model picker, the status bar) calls the setting "effort" — so it is
+// accepted as an alias of reasoning_effort instead of being dropped with a
+// warning that only ever reaches error.log, leaving the session on the
+// provider's default (max) effort.
+const effortAliasKey = "effort"
+
+// applyEffortAlias fills an unset ReasoningEffort from a top-level `effort:`
+// string and reports whether it did.
+func applyEffortAlias(cfg *Config, data []byte) bool {
+	if strings.TrimSpace(cfg.ReasoningEffort) != "" {
+		return false
+	}
+	var top map[string]any
+	if err := yaml.Unmarshal(data, &top); err != nil {
+		return false
+	}
+	v, ok := top[effortAliasKey].(string)
+	if !ok {
+		return false
+	}
+	cfg.ReasoningEffort = strings.TrimSpace(v)
+	return true
 }
 
 type configKeyIssue struct {
@@ -100,8 +129,11 @@ type configKeyIssue struct {
 
 var unknownFieldRE = regexp.MustCompile(`(?:line (\d+): )?field (\S+) not found in type`)
 
-func warnUnknownConfigKeys(path string, data []byte) {
+func warnUnknownConfigKeys(path string, data []byte, consumed map[string]bool) {
 	for _, key := range unknownConfigKeys(data) {
+		if consumed[key.name] {
+			continue
+		}
 		msg := fmt.Sprintf("%s: unknown key %q was ignored — check for a typo", path, key.name)
 		if key.line > 0 {
 			msg = fmt.Sprintf("%s line %d: unknown key %q was ignored — check for a typo",

@@ -1040,12 +1040,12 @@ func (a *Agent) Run(ctx context.Context, sessionID string, messages []models.Mes
 				a.logger.Warn("llm stream failed", "session_id", sessionID, "model", a.model, "turn", turn, "err", err)
 			}
 			emit(AgentEvent{Type: AgentEventError, Err: err.Error(), Error: newAgentError(err)})
-			return newRunResult(runMessages, ""), err
+			return newRunResult(runMessages, wrapUpPartialOutput(wrapUp, text)), err
 		}
 		if err := ctx.Err(); err != nil && !deadlineWrapUpExpectedErr(wrapUp, woundDownReason, err) {
 			err = normalizeRunError(ctx, err, a.requestTimeout)
 			emit(AgentEvent{Type: AgentEventError, Err: err.Error(), Error: newAgentError(err)})
-			return newRunResult(runMessages, ""), err
+			return newRunResult(runMessages, wrapUpPartialOutput(wrapUp, text)), err
 		}
 
 		if streamUsage != nil {
@@ -1536,6 +1536,21 @@ func (a *Agent) closeEvents() {
 	}
 	close(a.events)
 	a.eventsClosed = true
+}
+
+// wrapUpPartialOutput is what Run hands back as FinalOutput when an error
+// ends the run right after a turn generated some text. For a WRAP-UP turn
+// (budget or deadline already spent, tools withdrawn) that text IS the final
+// answer, merely cut short, so it is returned alongside the error for callers
+// that would rather keep a truncated answer than none — a 50-tool-call evolve
+// run once lost 96s of report this way. On any other turn the text is
+// mid-thought narration and stays discarded: FinalOutput always means "the
+// answer".
+func wrapUpPartialOutput(wrapUp bool, text string) string {
+	if !wrapUp || strings.TrimSpace(text) == "" {
+		return ""
+	}
+	return text
 }
 
 // toolBudgetExhaustedNotice is the RoleHuman message appended to the prompt

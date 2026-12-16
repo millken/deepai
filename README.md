@@ -138,6 +138,7 @@ context_window: 192000              # 模型上下文窗口（token）
 database_url: ""                    # 可选，Postgres 连接串
 request_timeout: 30                 # agent 单次运行超时（分钟，0=无限）
 mode: ""                            # "" 或 "interactive"（默认）；"autonomous" 跳过用户确认
+reasoning_effort: ""                # 推理强度（也可写 effort）：low/medium/high/xhigh/max；空=模型或服务商默认
 
 # Token 效率（可选，默认关闭）
 token_metrics: ""                   # "1" 写入默认路径；或指定 JSONL 文件路径
