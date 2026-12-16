@@ -343,14 +343,14 @@ workflow(async () => {});
 }
 
 type captureMaxTokensProvider struct {
-	gotMaxTokens *int
+	gotMaxTokens []*int
 	writeTarget  string
 	called       int
 }
 
 func (p *captureMaxTokensProvider) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
 	p.called++
-	p.gotMaxTokens = req.MaxTokens
+	p.gotMaxTokens = append(p.gotMaxTokens, req.MaxTokens)
 	if p.called == 1 && p.writeTarget != "" {
 		_ = os.WriteFile(p.writeTarget, []byte("workflow(async () => {});\n"), 0o644)
 	}
@@ -392,7 +392,12 @@ func TestAuthor_ForwardsResolvedMaxOutputTokens(t *testing.T) {
 	if res.OutputPath != outPath {
 		t.Fatalf("OutputPath = %q, want %q", res.OutputPath, outPath)
 	}
-	if prov.gotMaxTokens == nil || *prov.gotMaxTokens != 32768 {
-		t.Fatalf("MaxTokens = %v, want 32768", prov.gotMaxTokens)
+	if len(prov.gotMaxTokens) == 0 {
+		t.Fatal("provider was never called")
+	}
+	for i, got := range prov.gotMaxTokens {
+		if got == nil || *got != 32768 {
+			t.Fatalf("request #%d MaxTokens = %v, want 32768", i+1, got)
+		}
 	}
 }

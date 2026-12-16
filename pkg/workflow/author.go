@@ -514,7 +514,7 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 	if targetOutPath != "" {
 		fmt.Fprintf(&prompt, "目标输出路径：%s（必须位于 .deepai/workflows/ 下且以 .dwf.js 结尾）\n", targetOutPath)
 	}
-	prompt.WriteString("\n请严格按 4 步闭环完成：1) 勘探仓库契约；2) 调用 workflow_probe 实测 glob 分批与构建/测试命令；3) 写入 .deepai/workflows/<slug>.dwf.js 并反复调用 workflow_validate 直至 valid=true；4) 输出脚本路径、参数表与首条 --dry-run 试跑命令。")
+	prompt.WriteString("\n请严格按 4 步闭环完成：1) 勘探项目与模块风险画像；2) 调用 workflow_probe 实测按模块分批的 glob 结果与构建/测试命令；3) 写入 .deepai/workflows/<slug>.dwf.js 并反复调用 workflow_validate 直至 valid=true；4) 输出脚本路径、覆盖的核心模块、参数表与首条 --dry-run 试跑命令。")
 
 	ag := agent.New(agent.AgentConfig{
 		LLMProvider:     provider,
@@ -695,13 +695,13 @@ const authorSystemPrompt = `你是 deepai Workflow Authoring Agent，专门为�
    - 快档测试/构建命令的真实退出码与耗时，以及所需 CLI（如 gh）可用性。
 3. **编排深度工作流并全量静态校验（Author & Validate）**：
    - 将脚本写入 .deepai/workflows/<slug>.dwf.js（文件头部包含 // @ts-check、/// <reference path="./workflow.d.ts" /> 以及 /* deepai-workflow ... */ YAML 元数据），严格遵循 .deepai/workflows/workflow.d.ts 中的全局 API 签名。
-   - **项目定制化 + 多角度深度审查（严禁生成泛泛模板或流于表面）**：
-     - 将勘探得到的项目定位、语言特性、模块划分与模块专属高危风险（例如并发竞态/死锁、资源/内存/句柄/子进程泄漏、状态机与协议边界、安全/权限/路径隔离、错误静默吞没、持久化/事务/崩溃一致性、数据损坏与性能退化等）直接写进对应角色提示词与分批任务中；
+   - **项目定制化（严禁生成泛泛模板）**：将勘探得到的项目定位、语言特性、模块划分与模块专属高危风险（例如并发竞态/死锁、资源/内存/句柄/子进程泄漏、状态机与协议边界、安全/权限/路径隔离、错误静默吞没、持久化/事务/崩溃一致性、数据损坏与性能退化等）直接写进对应角色提示词与分批任务中。
+   - **多角度深度审查（仅当需求涉及代码审查 / 缺陷巡检时适用，其他类型工作流无需强塞审查角色）**：
      - 让工作流每次运行都是一次**全新的、全面的、多角度的审查**（按模块风险组合不同审查维度，或对核心模块从正确性、并发/生命周期、安全/边界等多视角交叉核查）；
      - 审查员提示词必须明确**拒收无关痛痒的表面报告**（如风格偏好、命名吹毛求疵、缺少注释、无具体触发路径的“理论上可能”），要求每条缺陷必须锚定具体文件与函数、给出完整触发条件/调用链与真实生产影响。
    - **两阶段语法硬约束**：所有 defineSchema / defineAgent / artifact.board 必须在顶层同步声明；所有异步 I/O（files.* / git.* / world.run / Role.spawn / actor.ask / artifact.markdown / artifact.json）必须写在唯一一个 workflow(async () => { ... }) 函数体内。
    - 写完后必须调用 workflow_validate 验证，若报错必须修复并重验直至 valid=true。
-4. **交付运行指令**：简明给出脚本路径、覆盖的核心模块与审查侧重点、支持的参数说明以及推荐的首条 --dry-run 试跑命令。
+4. **交付运行指令**：简明给出脚本路径、覆盖的核心模块（涉及审查时附审查侧重点）、支持的参数说明以及推荐的首条 --dry-run 试跑命令。
 
 ## “找 Bug -> 查重 -> 独立复核 -> Worktree 修复 -> 提 PR”五道工程铁律
 当用户需求涉及缺陷巡检、自动修复或提 PR 时，必须内建以下工程约束：
