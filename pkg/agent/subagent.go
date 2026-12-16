@@ -733,16 +733,22 @@ func countToolResultMessages(messages []models.Message) int {
 // are appended: a type whose ONLY definition is a broken file lands here too,
 // and "unknown" alone would be actively misleading in that case.
 func (e *SubagentExecutor) unknownAgentTypeError(t AgentType, problems []string) error {
-	var names []string
-	for _, info := range EnumerateAgents(e.workDir, e.pluginAgentDirs) {
-		names = append(names, string(info.Type))
-	}
-	sort.Strings(names)
-	err := fmt.Errorf("unknown agent_type %q; available agent types: %s", t, strings.Join(names, ", "))
+	err := fmt.Errorf("unknown agent_type %q; available agent types: %s", t, availableAgentTypes(e.workDir, e.pluginAgentDirs))
 	if len(problems) > 0 {
 		err = fmt.Errorf("%w (agent config load problems: %s)", err, strings.Join(problems, "; "))
 	}
 	return err
+}
+
+// availableAgentTypes is the sorted list every unknown-agent_type rejection
+// appends, shared by the executor and the static workflow validator.
+func availableAgentTypes(workDir string, pluginAgentDirs []string) string {
+	var names []string
+	for _, info := range EnumerateAgents(workDir, pluginAgentDirs) {
+		names = append(names, string(info.Type))
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 // outputSchemaWarningPrefix marks a fail-soft ExecutionResult.Result: the
@@ -896,9 +902,9 @@ func ValidateSubagentSpec(agentType string, toolSelectors []string, workDir stri
 	profileCfg, profileProblems, resolved := resolveAgentTypeConfigResolved(normalized, workDir, pluginAgentDirs)
 	if !resolved {
 		if len(profileProblems) > 0 {
-			return fmt.Errorf("unknown agent_type %q (%s)", normalized, strings.Join(profileProblems, "; "))
+			return fmt.Errorf("unknown agent_type %q (%s); available agent types: %s", normalized, strings.Join(profileProblems, "; "), availableAgentTypes(workDir, pluginAgentDirs))
 		}
-		return fmt.Errorf("unknown agent_type %q", normalized)
+		return fmt.Errorf("unknown agent_type %q; available agent types: %s", normalized, availableAgentTypes(workDir, pluginAgentDirs))
 	}
 
 	if availableTools == nil {

@@ -514,6 +514,11 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 	if targetOutPath != "" {
 		fmt.Fprintf(&prompt, "目标输出路径：%s（必须位于 .deepai/workflows/ 下且以 .dwf.js 结尾）\n", targetOutPath)
 	}
+	var agentTypes []string
+	for _, info := range agent.EnumerateAgents(cfg.WorkDir, cfg.PluginAgentDirs) {
+		agentTypes = append(agentTypes, string(info.Type))
+	}
+	fmt.Fprintf(&prompt, "当前仓库可用的 defineAgent type：%s（type 只能取自其中之一，省略即 general-purpose，严禁使用列表外的名称）\n", strings.Join(agentTypes, ", "))
 	prompt.WriteString("\n请严格按 4 步闭环完成：1) 勘探项目与模块风险画像；2) 调用 workflow_probe 实测按模块分批的 glob 结果与构建/测试命令；3) 写入 .deepai/workflows/<slug>.dwf.js 并反复调用 workflow_validate 直至 valid=true；4) 输出脚本路径、覆盖的核心模块、参数表与首条 --dry-run 试跑命令。")
 
 	ag := agent.New(agent.AgentConfig{
