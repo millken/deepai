@@ -13,6 +13,7 @@ import (
 	"github.com/millken/deepai/pkg/claudeplugin"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/subagent"
+	"github.com/millken/deepai/pkg/tools"
 	"github.com/millken/deepai/pkg/workflow"
 )
 
@@ -119,9 +120,10 @@ func (r *ChatRepl) workflowNew(parentCtx context.Context, goal string) {
 	res, err := workflow.Author(ctx, workflow.AuthorConfig{
 		WorkDir:         r.cfg.WorkDir,
 		ModelRegistry:   r.cfg.ModelRegistry,
-		ContextWindow:   r.cfg.ContextWindow,
-		ReasoningEffort: r.cfg.ReasoningEffort,
-		Temperature:     r.cfg.Temperature,
+		ModelAlias:      r.currentModel,
+		ContextWindow:   r.currentContextWindow(),
+		ReasoningEffort: r.currentReasoningEffort(),
+		Temperature:     r.currentTemperature(),
 		PluginAgentDirs: r.workflowPluginAgentDirs(),
 		AvailableTools:  avail,
 		Goal:            goal,
@@ -167,16 +169,21 @@ func (r *ChatRepl) workflowRun(parentCtx context.Context, nameOrPath string, ext
 
 	exec := agent.NewSubagentExecutor(r.cfg.ModelRegistry, r.cfg.ToolRegistry, nil).
 		WithWorkDir(r.cfg.WorkDir).
-		WithContextWindow(r.cfg.ContextWindow).
+		WithContextWindow(r.currentContextWindow()).
 		WithMaxTokens(r.cfg.SubagentMaxTokens).
-		WithReasoningEffort(r.cfg.ReasoningEffort).
-		WithTemperature(r.cfg.Temperature).
+		WithReasoningEffort(r.currentReasoningEffort()).
+		WithTemperature(r.currentTemperature()).
 		WithPluginAgentDirs(r.workflowPluginAgentDirs()).
 		WithSkillRegistry(r.cfg.SkillRegistry).
 		WithInstructions(r.cfg.SystemPrompt)
 
 	ctx, cancel := r.cancellableWorkflowContext(parentCtx, "workflow run "+filepath.Base(wfPath))
 	defer cancel()
+	// The executor settings above follow r.currentModel, so roles without an
+	// explicit `model:` must fall back to that same alias rather than the
+	// registry default — otherwise model A would run with model B's context
+	// window and reasoning effort after a /model switch.
+	ctx = tools.WithSubagentConstraints(ctx, tools.SubagentConstraints{DefaultModel: r.currentModel})
 	defer r.ui.FlushSubagentBlock()
 
 	runner := workflow.NewRunner(workflow.RunnerConfig{

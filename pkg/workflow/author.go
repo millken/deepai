@@ -514,19 +514,20 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 	if targetOutPath != "" {
 		fmt.Fprintf(&prompt, "目标输出路径：%s（必须位于 .deepai/workflows/ 下且以 .dwf.js 结尾）\n", targetOutPath)
 	}
-	prompt.WriteString("\n请严格按 4 步闭环完成：1) 勘探仓库契约；2) 调用 workflow_probe 实测 glob 分批与构建/测试命令；3) 写入 .deepai/workflows/<slug>.dwf.js 并反复调用 workflow_validate 直至 valid=true；4) 输出脚本路径、参数表与首条 --dry-run 试跑命令。")
+	prompt.WriteString("\n请严格按 4 步闭环完成：1) 勘探项目与模块风险画像；2) 调用 workflow_probe 实测按模块分批的 glob 结果与构建/测试命令；3) 写入 .deepai/workflows/<slug>.dwf.js 并反复调用 workflow_validate 直至 valid=true；4) 输出脚本路径、覆盖的核心模块、参数表与首条 --dry-run 试跑命令。")
 
 	ag := agent.New(agent.AgentConfig{
 		LLMProvider:     provider,
 		Tools:           reg,
 		Model:           modelName,
 		ContextWindow:   cfg.ContextWindow,
+		MaxTokens:       new(agent.ResolveMaxOutputTokens()),
 		ReasoningEffort: cfg.ReasoningEffort,
 		Temperature:     cfg.Temperature,
 		SystemPrompt:    authorSystemPrompt,
 		WorkDir:         cfg.WorkDir,
 		NonInteractive:  true,
-		MaxToolCalls:    60,
+		MaxToolCalls:    100,
 	})
 
 	eventsDone := make(chan struct{})
@@ -687,16 +688,20 @@ func locateAuthoredWorkflow(workflowsDir, targetOutPath string, before map[strin
 const authorSystemPrompt = `你是 deepai Workflow Authoring Agent，专门为当前代码仓库设计、验证并落盘高质量的多 Agent 自动化工作流脚本（.deepai/workflows/<slug>.dwf.js）。
 
 ## 必须严格遵守的四步闭环（未通过 workflow_probe 与 workflow_validate 禁止结束）
-1. **勘探仓库契约（Recon）**：读取仓库根 AGENTS.md / DEEPAI.md、构建配置（Makefile / go.mod / package.json / build.zig / scripts/）、相关领域规范，摸清源码目录结构、快档测试命令与强档门禁命令。
+1. **勘探项目与风险画像（Recon）**：阅读仓库根 AGENTS.md / DEEPAI.md、构建配置（Makefile / go.mod / package.json / build.zig / Cargo.toml 等）、关键架构文档与各模块入口，真正理解**这是什么项目、使用什么语言与运行时、划分为哪些核心模块、各模块的关键不变量与高危故障面是什么**，以及快档测试与强档门禁命令。注意：勘探的目的是把“项目认知与模块风险清单”编码进工作流，而不是在生成脚本阶段代替工作流逐行找完所有 Bug；大型仓库可按需充分勘探以准确划分模块，无需草率跳过，也无需陷入单文件细节。
 2. **探针实测（Probe）**：调用 workflow_probe 在真实 QuickJS VM 中实测：
-   - files.glob 分批结果（确保每批 <= 10 个文件且批名唯一）；
+   - 按模块/子系统组织的 files.glob 分批结果（确保每批 <= 10 个文件且批名唯一）；
    - git.status() 主分支状态；
    - 快档测试/构建命令的真实退出码与耗时，以及所需 CLI（如 gh）可用性。
-3. **编排落盘与全量静态校验（Author & Validate）**：
-   - 将脚本写入 .deepai/workflows/<slug>.dwf.js（文件头部包含 // @ts-check、/// <reference path="./workflow.d.ts" /> 以及 /* deepai-workflow ... */ YAML 元数据）。
+3. **编排深度工作流并全量静态校验（Author & Validate）**：
+   - 将脚本写入 .deepai/workflows/<slug>.dwf.js（文件头部包含 // @ts-check、/// <reference path="./workflow.d.ts" /> 以及 /* deepai-workflow ... */ YAML 元数据），严格遵循 .deepai/workflows/workflow.d.ts 中的全局 API 签名。
+   - **项目定制化（严禁生成泛泛模板）**：将勘探得到的项目定位、语言特性、模块划分与模块专属高危风险（例如并发竞态/死锁、资源/内存/句柄/子进程泄漏、状态机与协议边界、安全/权限/路径隔离、错误静默吞没、持久化/事务/崩溃一致性、数据损坏与性能退化等）直接写进对应角色提示词与分批任务中。
+   - **多角度深度审查（仅当需求涉及代码审查 / 缺陷巡检时适用，其他类型工作流无需强塞审查角色）**：
+     - 让工作流每次运行都是一次**全新的、全面的、多角度的审查**（按模块风险组合不同审查维度，或对核心模块从正确性、并发/生命周期、安全/边界等多视角交叉核查）；
+     - 审查员提示词必须明确**拒收无关痛痒的表面报告**（如风格偏好、命名吹毛求疵、缺少注释、无具体触发路径的“理论上可能”），要求每条缺陷必须锚定具体文件与函数、给出完整触发条件/调用链与真实生产影响。
    - **两阶段语法硬约束**：所有 defineSchema / defineAgent / artifact.board 必须在顶层同步声明；所有异步 I/O（files.* / git.* / world.run / Role.spawn / actor.ask / artifact.markdown / artifact.json）必须写在唯一一个 workflow(async () => { ... }) 函数体内。
    - 写完后必须调用 workflow_validate 验证，若报错必须修复并重验直至 valid=true。
-4. **交付运行指令**：简明给出脚本路径、支持的参数说明与推荐的首条 --dry-run 试跑命令。
+4. **交付运行指令**：简明给出脚本路径、覆盖的核心模块（涉及审查时附审查侧重点）、支持的参数说明以及推荐的首条 --dry-run 试跑命令。
 
 ## “找 Bug -> 查重 -> 独立复核 -> Worktree 修复 -> 提 PR”五道工程铁律
 当用户需求涉及缺陷巡检、自动修复或提 PR 时，必须内建以下工程约束：

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/millken/deepai/pkg/agent"
+	"github.com/millken/deepai/pkg/llm"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/tools/builtin"
 )
@@ -337,5 +339,65 @@ workflow(async () => {});
 `
 	if _, err := ValidateSource(src, ValidateOptions{WorkDir: t.TempDir()}); err != nil {
 		t.Fatalf("ValidateSource with console.log failed: %v", err)
+	}
+}
+
+type captureMaxTokensProvider struct {
+	gotMaxTokens []*int
+	writeTarget  string
+	called       int
+}
+
+func (p *captureMaxTokensProvider) Chat(_ context.Context, req llm.ChatRequest) (llm.ChatResponse, error) {
+	p.called++
+	p.gotMaxTokens = append(p.gotMaxTokens, req.MaxTokens)
+	if p.called == 1 && p.writeTarget != "" {
+		_ = os.WriteFile(p.writeTarget, []byte("workflow(async () => {});\n"), 0o644)
+	}
+	return llm.ChatResponse{
+		Message: models.Message{Role: models.RoleAI, Content: "done"},
+	}, nil
+}
+
+func (p *captureMaxTokensProvider) Stream(ctx context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	resp, err := p.Chat(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan llm.StreamChunk, 2)
+	ch <- llm.StreamChunk{Delta: resp.Message.Content}
+	ch <- llm.StreamChunk{Done: true}
+	close(ch)
+	return ch, nil
+}
+
+func TestAuthor_ForwardsResolvedMaxOutputTokens(t *testing.T) {
+	t.Setenv(agent.EnvMaxOutputTokens, "32768")
+	workDir := t.TempDir()
+	outPath := filepath.Join(WorkflowDir(workDir), "smoke.dwf.js")
+
+	prov := &captureMaxTokensProvider{writeTarget: outPath}
+	reg := llm.NewSingleModelRegistry("mock", "mock-model", "")
+	reg.InjectProvider("mock", "", "", prov)
+
+	res, err := Author(context.Background(), AuthorConfig{
+		WorkDir:       workDir,
+		ModelRegistry: reg,
+		OutputPath:    "smoke.dwf.js",
+		Goal:          "create a smoke workflow",
+	})
+	if err != nil {
+		t.Fatalf("Author failed: %v", err)
+	}
+	if res.OutputPath != outPath {
+		t.Fatalf("OutputPath = %q, want %q", res.OutputPath, outPath)
+	}
+	if len(prov.gotMaxTokens) == 0 {
+		t.Fatal("provider was never called")
+	}
+	for i, got := range prov.gotMaxTokens {
+		if got == nil || *got != 32768 {
+			t.Fatalf("request #%d MaxTokens = %v, want 32768", i+1, got)
+		}
 	}
 }
