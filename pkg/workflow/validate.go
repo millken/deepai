@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,15 +24,19 @@ type ValidateOptions struct {
 	PluginAgentDirs []string
 	AvailableTools  []models.Tool
 	Filename        string
+	ScriptPath      string
+	Typecheck       bool
+	TSCPath         string
 }
 
 // ValidationReport summarizes the static declarations discovered in a workflow.
 type ValidationReport struct {
-	Header  Header   `json:"header"`
-	Schemas []string `json:"schemas"`
-	Agents  []string `json:"agents"`
-	Boards  []string `json:"boards"`
-	Errors  []string `json:"errors,omitempty"`
+	Header        Header   `json:"header"`
+	Schemas       []string `json:"schemas"`
+	Agents        []string `json:"agents"`
+	Boards        []string `json:"boards"`
+	TypecheckNote string   `json:"typecheckNote,omitempty"`
+	Errors        []string `json:"errors,omitempty"`
 }
 
 // ValidateFile reads and statically validates a .dwf.js workflow file without
@@ -43,6 +48,9 @@ func ValidateFile(path string, opts ValidateOptions) (ValidationReport, error) {
 	}
 	if strings.TrimSpace(opts.Filename) == "" {
 		opts.Filename = filepath.Base(path)
+	}
+	if strings.TrimSpace(opts.ScriptPath) == "" {
+		opts.ScriptPath = path
 	}
 	return ValidateSource(string(data), opts)
 }
@@ -216,6 +224,14 @@ func ValidateSource(source string, opts ValidateOptions) (ValidationReport, erro
 		errs = append(errs, "WorkflowPhaseError: workflow(fn) was never registered")
 	}
 
+	if opts.Typecheck {
+		note, tcErrs := runTypecheck(source, opts)
+		if note != "" {
+			rep.TypecheckNote = note
+		}
+		errs = append(errs, tcErrs...)
+	}
+
 	slices.Sort(rep.Schemas)
 	slices.Sort(rep.Agents)
 	slices.Sort(rep.Boards)
@@ -252,6 +268,150 @@ func resolveValidationArgs(header Header) (map[string]any, error) {
 		}
 	}
 	return resolved, nil
+}
+
+func findTSC(explicitPath, workDir, scriptPath string) (string, bool) {
+	if p := strings.TrimSpace(explicitPath); p != "" {
+		if resolved, err := exec.LookPath(p); err == nil {
+			return resolved, true
+		}
+		return "", false
+	}
+	var candidates []string
+	if strings.TrimSpace(workDir) != "" {
+		candidates = append(candidates, filepath.Join(workDir, "node_modules", ".bin", "tsc"))
+	}
+	if strings.TrimSpace(scriptPath) != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(scriptPath), "node_modules", ".bin", "tsc"))
+	}
+	for _, c := range candidates {
+		if resolved, err := exec.LookPath(c); err == nil {
+			return resolved, true
+		}
+	}
+	if resolved, err := exec.LookPath("tsc"); err == nil {
+		return resolved, true
+	}
+	return "", false
+}
+
+func runTypecheck(source string, opts ValidateOptions) (string, []string) {
+	tscBin, ok := findTSC(opts.TSCPath, opts.WorkDir, opts.ScriptPath)
+	if !ok {
+		return "tsc not found in PATH or node_modules/.bin/tsc; typecheck skipped (未做类型检查)", nil
+	}
+
+	filename := strings.TrimSpace(opts.Filename)
+	if filename == "" {
+		filename = "workflow.dwf.js"
+	}
+
+	var dtsArg, scriptArg string
+	var cleanup func()
+	displayName := filename
+
+	if strings.TrimSpace(opts.WorkDir) != "" {
+		_, _ = EnsureDTS(opts.WorkDir)
+	}
+
+	if strings.TrimSpace(opts.ScriptPath) != "" {
+		displayName = opts.ScriptPath
+		candidateDTS := filepath.Join(filepath.Dir(opts.ScriptPath), "workflow.d.ts")
+		if info, err := os.Stat(candidateDTS); err == nil && !info.IsDir() {
+			dtsArg = candidateDTS
+			scriptArg = opts.ScriptPath
+		}
+	}
+
+	if scriptArg == "" {
+		tmpDir, err := os.MkdirTemp("", "deepai-wf-tsc-*")
+		if err != nil {
+			return "", []string{fmt.Sprintf("typecheck setup failed: %v", err)}
+		}
+		cleanup = func() { _ = os.RemoveAll(tmpDir) }
+		dtsArg = filepath.Join(tmpDir, "workflow.d.ts")
+		if err := os.WriteFile(dtsArg, []byte(WorkflowDTS), 0o644); err != nil {
+			cleanup()
+			return "", []string{fmt.Sprintf("typecheck write workflow.d.ts failed: %v", err)}
+		}
+		base := filepath.Base(filename)
+		if base == "" || base == "." || base == string(filepath.Separator) {
+			base = "workflow.dwf.js"
+		}
+		scriptArg = filepath.Join(tmpDir, base)
+		if err := os.WriteFile(scriptArg, []byte(source), 0o644); err != nil {
+			cleanup()
+			return "", []string{fmt.Sprintf("typecheck write script failed: %v", err)}
+		}
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	tcCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(tcCtx, tscBin,
+		"--noEmit",
+		"--allowJs",
+		"--checkJs",
+		"--target", "es2022",
+		"--lib", "es2023",
+		"--skipLibCheck",
+		dtsArg,
+		scriptArg,
+	)
+	if strings.TrimSpace(opts.WorkDir) != "" {
+		cmd.Dir = opts.WorkDir
+	}
+	outBytes, err := cmd.CombinedOutput()
+	if err == nil {
+		return "", nil
+	}
+	if tcCtx.Err() != nil {
+		return "", []string{fmt.Sprintf("typecheck timed out: %v", tcCtx.Err())}
+	}
+
+	out := string(outBytes)
+	if cleanup != nil {
+		out = strings.ReplaceAll(out, scriptArg, displayName)
+		out = strings.ReplaceAll(out, filepath.ToSlash(scriptArg), displayName)
+		out = strings.ReplaceAll(out, dtsArg, "workflow.d.ts")
+		out = strings.ReplaceAll(out, filepath.ToSlash(dtsArg), "workflow.d.ts")
+	}
+
+	diags := parseTSCDiagnostics(out)
+	if len(diags) == 0 {
+		return "", []string{fmt.Sprintf("typecheck failed: %v", err)}
+	}
+	return "", diags
+}
+
+func parseTSCDiagnostics(raw string) []string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var diags []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			diags = append(diags, "typecheck: "+cur.String())
+			cur.Reset()
+		}
+	}
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		isContinuation := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
+		if isContinuation && cur.Len() > 0 {
+			cur.WriteByte('\n')
+			cur.WriteString(line)
+			continue
+		}
+		flush()
+		cur.WriteString(strings.TrimSpace(line))
+	}
+	flush()
+	return diags
 }
 
 const validatePrelude = `

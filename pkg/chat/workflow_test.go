@@ -106,3 +106,40 @@ workflow(async () => {
 		t.Fatalf("expected plugin agent to pass validation, got: %s", last)
 	}
 }
+
+func TestHandleWorkflowCommand_ValidateSpacePathAndUnknownFlag(t *testing.T) {
+	workDir := t.TempDir()
+	spacedDir := filepath.Join(workDir, "dir with space")
+	if err := os.MkdirAll(spacedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wfPath := filepath.Join(spacedDir, "ok.dwf.js")
+	if err := os.WriteFile(wfPath, []byte("workflow(async () => {});\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ui := &mockUI{}
+	r := &ChatRepl{
+		cfg: ReplConfig{WorkDir: workDir},
+		ui:  ui,
+	}
+
+	// Path containing spaces should not be truncated.
+	r.handleWorkflowCommand(context.Background(), "validate "+wfPath)
+	if last := ui.infoMsgs[len(ui.infoMsgs)-1]; !strings.Contains(last, "校验通过") {
+		t.Fatalf("expected spaced path to pass validation, got: %s", last)
+	}
+
+	// Path containing spaces with trailing --typecheck should also work.
+	t.Setenv("PATH", t.TempDir())
+	r.handleWorkflowCommand(context.Background(), "validate "+wfPath+" --typecheck")
+	if last := ui.infoMsgs[len(ui.infoMsgs)-1]; !strings.Contains(last, "校验通过") || !strings.Contains(last, "note:") {
+		t.Fatalf("expected spaced path with --typecheck to pass with note, got: %s", last)
+	}
+
+	// Unknown flag typo must not be silently ignored.
+	r.handleWorkflowCommand(context.Background(), "validate "+wfPath+" --typechek")
+	if last := ui.infoMsgs[len(ui.infoMsgs)-1]; !strings.Contains(last, "未知参数：--typechek") {
+		t.Fatalf("expected unknown flag error, got: %s", last)
+	}
+}

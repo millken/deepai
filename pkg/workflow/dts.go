@@ -36,6 +36,12 @@ declare const run: Readonly<{
 
 declare function phase(name: string): void;
 declare function log(message: any): void;
+declare const console: Readonly<{
+  log(...args: any[]): void;
+  error(...args: any[]): void;
+  warn(...args: any[]): void;
+  info(...args: any[]): void;
+}>;
 
 declare const files: Readonly<{
   glob(

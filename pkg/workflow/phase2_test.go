@@ -451,3 +451,181 @@ workflow(async () => {});
 		})
 	}
 }
+
+func TestValidateSource_TypecheckMissingTSC(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	src := `workflow(async () => {});`
+	rep, err := ValidateSource(src, ValidateOptions{
+		WorkDir:   t.TempDir(),
+		Typecheck: true,
+	})
+	if err != nil {
+		t.Fatalf("expected nil error when tsc is missing, got: %v", err)
+	}
+	if !strings.Contains(rep.TypecheckNote, "未做类型检查") {
+		t.Fatalf("TypecheckNote = %q, want skipped note containing 未做类型检查", rep.TypecheckNote)
+	}
+}
+
+func TestValidateSource_TypecheckWithFakeTSC(t *testing.T) {
+	binDir := t.TempDir()
+	argsLog := filepath.Join(binDir, "tsc_args.txt")
+	fakeTSC := filepath.Join(binDir, "tsc")
+	scriptBody := `#!/bin/sh
+printf '%s\n' "$@" > "` + argsLog + `"
+if [ "$FAKE_TSC_FAIL" = "1" ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  printf '%s(3,12): error TS2345: Argument of type is not assignable.\n' "$last"
+  printf '  Object literal may only specify known properties.\n'
+  exit 2
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeTSC, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	src := `workflow(async () => {});`
+
+	// Passing case.
+	rep, err := ValidateSource(src, ValidateOptions{
+		WorkDir:   t.TempDir(),
+		Filename:  "demo.dwf.js",
+		Typecheck: true,
+		TSCPath:   fakeTSC,
+	})
+	if err != nil {
+		t.Fatalf("expected pass, got: %v", err)
+	}
+	if rep.TypecheckNote != "" {
+		t.Fatalf("expected empty TypecheckNote when tsc ran, got %q", rep.TypecheckNote)
+	}
+	rawArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argStr := string(rawArgs)
+	for _, wantFlag := range []string{"--noEmit", "--allowJs", "--checkJs", "es2023", "workflow.d.ts", "demo.dwf.js"} {
+		if !strings.Contains(argStr, wantFlag) {
+			t.Fatalf("tsc args %q missing %q", argStr, wantFlag)
+		}
+	}
+
+	// Failing case: diagnostic should normalize temp path to Filename and group continuation lines.
+	t.Setenv("FAKE_TSC_FAIL", "1")
+	rep, err = ValidateSource(src, ValidateOptions{
+		WorkDir:   t.TempDir(),
+		Filename:  "demo.dwf.js",
+		Typecheck: true,
+		TSCPath:   fakeTSC,
+	})
+	if err == nil {
+		t.Fatal("expected error when fake tsc fails")
+	}
+	if len(rep.Errors) != 1 {
+		t.Fatalf("len(rep.Errors) = %d, want 1 (%v)", len(rep.Errors), rep.Errors)
+	}
+	if !strings.Contains(rep.Errors[0], "demo.dwf.js(3,12): error TS2345") {
+		t.Fatalf("diagnostic = %q, want normalized demo.dwf.js path", rep.Errors[0])
+	}
+	if !strings.Contains(rep.Errors[0], "Object literal may only specify known properties.") {
+		t.Fatalf("diagnostic = %q, want continuation line preserved", rep.Errors[0])
+	}
+}
+
+func TestValidateFile_TypecheckFindsNodeModulesTSC(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	workDir := t.TempDir()
+	binDir := filepath.Join(workDir, "node_modules", ".bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(workDir, "ran.txt")
+	fakeTSC := filepath.Join(binDir, "tsc")
+	if err := os.WriteFile(fakeTSC, []byte("#!/bin/sh\nprintf '%s\n' \"$@\" > \""+marker+"\"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := EnsureDTS(workDir); err != nil {
+		t.Fatal(err)
+	}
+	wfPath := filepath.Join(WorkflowDir(workDir), "ok.dwf.js")
+	if err := os.WriteFile(wfPath, []byte("workflow(async () => {});\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := ValidateFile(wfPath, ValidateOptions{
+		WorkDir:   workDir,
+		Typecheck: true,
+	})
+	if err != nil {
+		t.Fatalf("ValidateFile failed: %v", err)
+	}
+	if rep.TypecheckNote != "" {
+		t.Fatalf("unexpected TypecheckNote: %q", rep.TypecheckNote)
+	}
+	ran, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("expected node_modules/.bin/tsc to run: %v", err)
+	}
+	if !strings.Contains(string(ran), wfPath) {
+		t.Fatalf("expected tsc to receive %q directly, got %q", wfPath, string(ran))
+	}
+}
+
+func TestWorkflowDTS_DeclaresConsole(t *testing.T) {
+	if !strings.Contains(WorkflowDTS, "declare const console:") {
+		t.Fatalf("WorkflowDTS must declare console so tsc --lib es2023 does not report TS2584")
+	}
+}
+
+func TestValidateFile_TypecheckRefreshesStaleDTS(t *testing.T) {
+	workDir := t.TempDir()
+	wfDir := WorkflowDir(workDir)
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a stale workflow.d.ts from an older deepai version lacking console.
+	dtsPath := filepath.Join(wfDir, "workflow.d.ts")
+	if err := os.WriteFile(dtsPath, []byte("// stale dts\ndeclare function phase(name: string): void;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wfPath := filepath.Join(wfDir, "console_ok.dwf.js")
+	if err := os.WriteFile(wfPath, []byte("workflow(async () => {\n  console.log('ok');\n});\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	capturedDTS := filepath.Join(workDir, "captured_dts.txt")
+	fakeTSC := filepath.Join(t.TempDir(), "tsc")
+	scriptBody := `#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    *workflow.d.ts) cp "$a" "` + capturedDTS + `" ;;
+  esac
+done
+if ! grep -q "declare const console:" "` + capturedDTS + `"; then
+  echo "TS2584: Cannot find name 'console'." >&2
+  exit 2
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeTSC, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ValidateFile(wfPath, ValidateOptions{
+		WorkDir:   workDir,
+		Typecheck: true,
+		TSCPath:   fakeTSC,
+	}); err != nil {
+		t.Fatalf("ValidateFile failed on stale workflow.d.ts: %v", err)
+	}
+	got, err := os.ReadFile(capturedDTS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "declare const console:") {
+		t.Fatalf("expected refreshed workflow.d.ts passed to tsc, got: %s", string(got))
+	}
+}

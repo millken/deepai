@@ -29,7 +29,7 @@ func (r *ChatRepl) handleWorkflowCommand(parentCtx context.Context, rawArgs stri
 	switch sub {
 	case "validate":
 		if rest == "" {
-			r.ui.Info("  用法：/workflow validate <name|path>")
+			r.ui.Info("  用法：/workflow validate <name|path> [--typecheck]")
 			return
 		}
 		r.workflowValidate(rest)
@@ -86,8 +86,31 @@ func (r *ChatRepl) workflowList() {
 	r.ui.Info(b.String())
 }
 
-func (r *ChatRepl) workflowValidate(nameOrPath string) {
-	wfPath, err := workflow.ResolveWorkflowPath(r.cfg.WorkDir, nameOrPath)
+func (r *ChatRepl) workflowValidate(rawArgs string) {
+	trimmed := strings.TrimSpace(rawArgs)
+	typecheck := false
+	switch {
+	case trimmed == "--typecheck":
+		r.ui.Info("  用法：/workflow validate <name|path> [--typecheck]")
+		return
+	case strings.HasPrefix(trimmed, "--typecheck ") || strings.HasPrefix(trimmed, "--typecheck\t"):
+		typecheck = true
+		trimmed = strings.TrimSpace(trimmed[len("--typecheck"):])
+	case strings.HasSuffix(trimmed, " --typecheck") || strings.HasSuffix(trimmed, "\t--typecheck"):
+		typecheck = true
+		trimmed = strings.TrimSpace(trimmed[:len(trimmed)-len("--typecheck")])
+	}
+	if trimmed == "" {
+		r.ui.Info("  用法：/workflow validate <name|path> [--typecheck]")
+		return
+	}
+	for _, tok := range strings.Fields(trimmed) {
+		if strings.HasPrefix(tok, "-") {
+			r.ui.Info(fmt.Sprintf("  未知参数：%s\n  用法：/workflow validate <name|path> [--typecheck]", tok))
+			return
+		}
+	}
+	wfPath, err := workflow.ResolveWorkflowPath(r.cfg.WorkDir, trimmed)
 	if err != nil {
 		r.ui.Info(fmt.Sprintf("  校验失败：%v", err))
 		return
@@ -100,13 +123,18 @@ func (r *ChatRepl) workflowValidate(nameOrPath string) {
 		WorkDir:         r.cfg.WorkDir,
 		PluginAgentDirs: r.workflowPluginAgentDirs(),
 		AvailableTools:  avail,
+		Typecheck:       typecheck,
 	})
 	if err != nil {
 		r.ui.Info(fmt.Sprintf("  校验未通过：%v", err))
 		return
 	}
-	r.ui.Info(fmt.Sprintf("  校验通过：%s\n    schemas(%d): %s\n    agents(%d): %s",
-		wfPath, len(rep.Schemas), strings.Join(rep.Schemas, ", "), len(rep.Agents), strings.Join(rep.Agents, ", ")))
+	msg := fmt.Sprintf("  校验通过：%s\n    schemas(%d): %s\n    agents(%d): %s",
+		wfPath, len(rep.Schemas), strings.Join(rep.Schemas, ", "), len(rep.Agents), strings.Join(rep.Agents, ", "))
+	if rep.TypecheckNote != "" {
+		msg += fmt.Sprintf("\n    note: %s", rep.TypecheckNote)
+	}
+	r.ui.Info(msg)
 }
 
 func (r *ChatRepl) workflowNew(parentCtx context.Context, goal string) {
