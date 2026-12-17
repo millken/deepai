@@ -49,6 +49,9 @@ func TestT3a_BashKeepsFileOpNudge(t *testing.T) {
 	if strings.Contains(d, "read_file") && strings.Contains(d, "glob") {
 		t.Errorf("bash description should not re-list the full tool routing table: %q", d)
 	}
+	if !strings.Contains(d, "setsid") || !strings.Contains(d, "SIGKILL") {
+		t.Errorf("bash description must document process-group SIGKILL and setsid detachment: %q", d)
+	}
 }
 
 // TestT3_DescriptionsStillFunctional guards that slimming kept each tool's

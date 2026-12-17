@@ -33,6 +33,7 @@ const (
 	defaultWorldTailBytes = 16 * 1024
 	maxWorldTailBytes     = 256 * 1024
 	worldWaitDelay        = 3 * time.Second
+	worldDetachGrace      = 100 * time.Millisecond
 )
 
 var (
@@ -997,6 +998,9 @@ func (h *workflowHost) opWorldRun(ctx context.Context, payloadJSON string) (any,
 		return nil, fmt.Errorf("world.run(%q): start failed: %w", cmdName, err)
 	}
 	waitErr := execCmd.Wait()
+	if runCtx.Err() == nil && worldRunUsesSetsid(cmdName, p.Argv) {
+		time.Sleep(worldDetachGrace)
+	}
 	forceKillProcessGroup(execCmd.Process)
 	durationMS := time.Since(start).Milliseconds()
 
@@ -1038,6 +1042,20 @@ func (h *workflowHost) opWorldRun(ctx context.Context, payloadJSON string) (any,
 		},
 	})
 	return res, nil
+}
+
+var setsidWordRe = regexp.MustCompile(`\bsetsid\b`)
+
+func worldRunUsesSetsid(cmdName string, argv []string) bool {
+	if filepath.Base(cmdName) == "setsid" {
+		return true
+	}
+	for _, arg := range argv {
+		if setsidWordRe.MatchString(arg) {
+			return true
+		}
+	}
+	return false
 }
 
 func mergeEnv(base []string, overrides map[string]*string, cwd string) []string {

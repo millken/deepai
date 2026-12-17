@@ -166,7 +166,7 @@ func timeoutMessage(limit, elapsed time.Duration, stdout, stderr string) string 
 	if partial == "" {
 		b.WriteString(" It produced NO output at all before the kill, so there is nothing to inspect." +
 			" If it ran through a pipe (cmd | tail / head / more), the output was buffered there and died with the kill — that is not evidence of no progress;" +
-			" for long tasks redirect to a log (cmd > log 2>&1; echo exit=$?) so the output survives the kill and exit=$? records the real status, then inspect the log — a `&` background job does not outlive this call." +
+			" for long tasks redirect to a log (cmd > log 2>&1; echo exit=$?) so the output survives the kill and exit=$? records the real status, then inspect the log — a plain `&` or `nohup ... &` background job does not outlive this call (use `setsid nohup cmd > log 2>&1 < /dev/null &` on Linux to detach)." +
 			" Re-running it unchanged will most likely hang the same way, so do something different: raise the timeout, run a narrower subset," +
 			" add a flag that makes it non-interactive or more verbose," +
 			" or check whether it is waiting on something unavailable (network, a prompt, a lock).")
@@ -247,7 +247,8 @@ func BashTool() models.Tool {
 		Name: "bash",
 		Description: "Execute shell commands for building, running, testing, package managers, git, and any task without a dedicated tool. Do NOT use bash for file operations — the dedicated file tools are more reliable in the sandbox. Output is limited to 50KB to prevent context overflow; large outputs are truncated with head 70% + tail 30% preserved. Returns stdout, stderr, and exit code as JSON." +
 			" Commands run under POSIX `sh -c` (dash on Debian/Ubuntu): no PIPESTATUS, pipefail, disown, arrays or floating-point arithmetic;" +
-			" a pipeline's exit code is its last stage's, so `cmd | tail` reports success whatever cmd did — for long tasks use `cmd > log 2>&1; echo exit=$?` so the output survives a timeout and the real status is recorded, then inspect the log.",
+			" a pipeline's exit code is its last stage's, so `cmd | tail` reports success whatever cmd did — for long tasks use `cmd > log 2>&1; echo exit=$?` so the output survives a timeout and the real status is recorded, then inspect the log." +
+			" Each command runs in its own process group and the whole group is SIGKILLed when the command exits or times out — plain `nohup cmd &` stays in that group and dies silently; to keep a background process alive past this call (on Linux), detach it into a new session with `setsid nohup cmd > log 2>&1 < /dev/null &`.",
 		Groups: []string{"builtin"},
 		InputSchema: map[string]any{
 			"type": "object",

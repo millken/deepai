@@ -3,7 +3,9 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -220,5 +222,100 @@ func TestExecDirectBackgroundChildDoesNotBlock(t *testing.T) {
 	}
 	if !strings.Contains(result.Stdout(), "started") {
 		t.Fatalf("ExecDirect() stdout = %q, want it to contain %q", result.Stdout(), "started")
+	}
+	if strings.Contains(result.Stderr(), "setsid") {
+		t.Fatalf("ExecDirect() stderr unexpectedly warned for non-trailing background smoke test: %q", result.Stderr())
+	}
+}
+
+func TestUnisolatedBackgroundCommand(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want bool
+	}{
+		{cmd: "nohup sleep 600 > /tmp/run.log 2>&1 &", want: true},
+		{cmd: "nohup sleep 600 & echo $!", want: true},
+		{cmd: "sleep 10 &", want: true},
+		{cmd: "cmd > /tmp/run.log 2>&1 &  ", want: true},
+		{cmd: "setsid nohup sleep 600 > /tmp/run.log 2>&1 < /dev/null &", want: false},
+		{cmd: "setsid sleep 10 &", want: false},
+		{cmd: "sleep 30 & echo started", want: false},
+		{cmd: "echo ok 2>&1", want: false},
+		{cmd: "echo a && echo b", want: false},
+		{cmd: "", want: false},
+	}
+	for _, tc := range cases {
+		if got := unisolatedBackgroundCommand(tc.cmd); got != tc.want {
+			t.Errorf("unisolatedBackgroundCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+func TestExecDirectWarnsOnUnisolatedBackground(t *testing.T) {
+	result, err := ExecDirect(context.Background(), "nohup sleep 1 >/dev/null 2>&1 &", 5*time.Second)
+	if err != nil {
+		t.Fatalf("ExecDirect() error = %v", err)
+	}
+	if !strings.Contains(result.Stderr(), "setsid") {
+		t.Fatalf("ExecDirect() stderr = %q, want setsid warning", result.Stderr())
+	}
+
+	okResult, err := ExecDirect(context.Background(), "echo hello 2>&1", 5*time.Second)
+	if err != nil {
+		t.Fatalf("ExecDirect(echo) error = %v", err)
+	}
+	if strings.Contains(okResult.Stderr(), "setsid") {
+		t.Fatalf("ExecDirect(echo) stderr = %q, did not expect setsid warning", okResult.Stderr())
+	}
+}
+
+func TestExecDirectSetsidDetachGrace(t *testing.T) {
+	start := time.Now()
+	// Even though `true` exits immediately, mentioning `setsid` must hold off
+	// forceKillProcess for at least detachGrace so a detached child has time to
+	// finish execve + setsid(2).
+	result, err := ExecDirect(context.Background(), "true setsid", 5*time.Second)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ExecDirect() error = %v", err)
+	}
+	if result.ExitCode() != 0 {
+		t.Fatalf("ExecDirect() exit code = %d, want 0", result.ExitCode())
+	}
+	if elapsed < detachGrace {
+		t.Fatalf("ExecDirect() returned in %v, want >= %v detach grace", elapsed, detachGrace)
+	}
+}
+
+func TestExecDirectSetsidBackgroundSurvives(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid binary not available on this OS")
+	}
+	dir := t.TempDir()
+	for i := 0; i < 5; i++ {
+		marker := filepath.Join(dir, fmt.Sprintf("marker-%d", i))
+		cmd := fmt.Sprintf("setsid nohup sh -c 'sleep 0.25; echo ok > %q' > /dev/null 2>&1 < /dev/null &", marker)
+		result, err := ExecDirect(context.Background(), cmd, 5*time.Second)
+		if err != nil {
+			t.Fatalf("iteration %d: ExecDirect() error = %v", i, err)
+		}
+		if result.ExitCode() != 0 {
+			t.Fatalf("iteration %d: exit code = %d, stderr = %q", i, result.ExitCode(), result.Stderr())
+		}
+		if strings.Contains(result.Stderr(), "setsid") {
+			t.Fatalf("iteration %d: unexpected setsid warning in stderr: %q", i, result.Stderr())
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		var data []byte
+		for time.Now().Before(deadline) {
+			data, err = os.ReadFile(marker)
+			if err == nil && strings.TrimSpace(string(data)) == "ok" {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err != nil || strings.TrimSpace(string(data)) != "ok" {
+			t.Fatalf("iteration %d: detached setsid child did not survive (err=%v, data=%q)", i, err, string(data))
+		}
 	}
 }
