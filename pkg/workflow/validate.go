@@ -112,7 +112,7 @@ func ValidateSource(source string, opts ValidateOptions) (ValidationReport, erro
 	})
 	_ = rt.Set("__wfValDefineAgent", func(payloadJSON string) string {
 		var p defineAgentPayload
-		if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+		if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 			errMsg := fmt.Sprintf("defineAgent: invalid spec: %v", err)
 			errs = append(errs, errMsg)
 			return errMsg
@@ -139,7 +139,7 @@ func ValidateSource(source string, opts ValidateOptions) (ValidationReport, erro
 	})
 	_ = rt.Set("__wfValDefineBoard", func(payloadJSON string) string {
 		var p boardPayload
-		if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+		if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 			errMsg := fmt.Sprintf("artifact.board: invalid spec: %v", err)
 			errs = append(errs, errMsg)
 			return errMsg
@@ -281,6 +281,21 @@ globalThis.ActorBusyError = ActorBusyError;
 globalThis.SchemaValidationError = SchemaValidationError;
 globalThis.TokenBudgetExceededError = TokenBudgetExceededError;
 
+function __wfAssertKeys(apiName, opts, allowed) {
+  if (opts === undefined || opts === null) return {};
+  if (typeof opts !== "object" || Array.isArray(opts)) {
+    throw new Error(apiName + ": options must be an object");
+  }
+  const keys = Object.keys(opts);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (allowed.indexOf(k) === -1) {
+      throw new Error(apiName + ": unknown option '" + k + "' (allowed: " + allowed.join(", ") + ")");
+    }
+  }
+  return opts;
+}
+
 function __forbidTopLevel(apiName) {
   throw new WorkflowPhaseError(apiName + "() cannot be called during top-level declaration; move it inside workflow(async () => { ... })");
 }
@@ -311,7 +326,7 @@ globalThis.defineSchema = (name, schemaObj) => {
 };
 
 globalThis.defineAgent = (name, spec) => {
-  const s = spec || {};
+  const s = __wfAssertKeys("defineAgent", spec, ["type", "system", "tools", "confineWrites", "model", "effort", "maxToolCalls", "tokenBudget"]);
   const payload = {
     name: String(name || ""),
     type: s.type ? String(s.type) : "",
@@ -333,7 +348,7 @@ globalThis.defineAgent = (name, spec) => {
 
 globalThis.artifact = Object.freeze({
   board: (id, spec) => {
-    const s = spec || {};
+    const s = __wfAssertKeys("artifact.board", spec, ["title", "key", "status", "columns", "cardTitle", "detail"]);
     const errMsg = __wfValDefineBoard(JSON.stringify({
       id: String(id || ""),
       title: s.title ? String(s.title) : "",

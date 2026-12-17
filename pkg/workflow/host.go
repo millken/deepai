@@ -238,6 +238,12 @@ func (h *workflowHost) handleDefineSchema(name string, schemaJSON string) error 
 	return nil
 }
 
+func decodeStrictJSON(payloadJSON string, dst any) error {
+	dec := json.NewDecoder(strings.NewReader(payloadJSON))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst)
+}
+
 type defineAgentPayload struct {
 	Name          string   `json:"name"`
 	Type          string   `json:"type"`
@@ -252,7 +258,7 @@ type defineAgentPayload struct {
 
 func (h *workflowHost) handleDefineAgent(payloadJSON string) error {
 	var p defineAgentPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return fmt.Errorf("defineAgent: invalid spec: %w", err)
 	}
 	p.Name = strings.TrimSpace(p.Name)
@@ -290,7 +296,7 @@ type spawnPayload struct {
 
 func (h *workflowHost) handleSpawn(payloadJSON string) (string, error) {
 	var p spawnPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return "", fmt.Errorf("spawn: invalid options: %w", err)
 	}
 	role, ok := h.agents[p.Role]
@@ -351,7 +357,7 @@ type boardPayload struct {
 
 func (h *workflowHost) handleDefineBoard(payloadJSON string) error {
 	var p boardPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return fmt.Errorf("artifact.board: invalid spec: %w", err)
 	}
 	p.ID = strings.TrimSpace(p.ID)
@@ -467,7 +473,7 @@ func globSkipDir(name string) bool {
 
 func (h *workflowHost) opFilesGlob(ctx context.Context, payloadJSON string) (any, error) {
 	var p filesGlobPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return nil, fmt.Errorf("files.glob: invalid arguments: %w", err)
 	}
 	pattern := strings.TrimSpace(p.Pattern)
@@ -626,7 +632,7 @@ type filesReadPayload struct {
 
 func (h *workflowHost) opFilesRead(_ context.Context, payloadJSON string) (any, error) {
 	var p filesReadPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return nil, fmt.Errorf("files.read: invalid arguments: %w", err)
 	}
 	target := strings.TrimSpace(p.Path)
@@ -689,7 +695,7 @@ type gitStatusResult struct {
 func (h *workflowHost) opGitStatus(ctx context.Context, payloadJSON string) (any, error) {
 	var p gitStatusPayload
 	if payloadJSON != "" {
-		if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+		if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 			return nil, fmt.Errorf("git.status: invalid arguments: %w", err)
 		}
 	}
@@ -762,7 +768,7 @@ type gitWorktreeResult struct {
 
 func (h *workflowHost) opGitWorktreeAdd(ctx context.Context, payloadJSON string) (any, error) {
 	var p gitWorktreeAddPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return nil, fmt.Errorf("git.worktreeAdd: invalid arguments: %w", err)
 	}
 	if !worktreeRelPathRe.MatchString(p.RelPath) {
@@ -815,7 +821,7 @@ type gitWorktreeRemovePayload struct {
 
 func (h *workflowHost) opGitWorktreeRemove(ctx context.Context, payloadJSON string) (any, error) {
 	var p gitWorktreeRemovePayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return nil, fmt.Errorf("git.worktreeRemove: invalid arguments: %w", err)
 	}
 	if !worktreeRelPathRe.MatchString(p.RelPath) {
@@ -929,7 +935,7 @@ func (h *workflowHost) acquireNamedMutex(ctx context.Context, name string) (func
 
 func (h *workflowHost) opWorldRun(ctx context.Context, payloadJSON string) (any, error) {
 	var p worldRunPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return nil, fmt.Errorf("world.run: invalid arguments: %w", err)
 	}
 	cmdName := strings.TrimSpace(p.Cmd)
@@ -1191,7 +1197,7 @@ func (h *workflowHost) opActorAsk(ctx context.Context, payloadJSON string) (any,
 		return nil, fmt.Errorf("actor.ask: no subagent executor configured")
 	}
 	var p actorAskPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return nil, fmt.Errorf("actor.ask: invalid arguments: %w", err)
 	}
 	h.actorsMu.RLock()
@@ -1380,7 +1386,7 @@ type artifactMarkdownPayload struct {
 
 func (h *workflowHost) opArtifactMarkdown(_ context.Context, payloadJSON string) (any, error) {
 	var p artifactMarkdownPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return nil, fmt.Errorf("artifact.markdown: invalid arguments: %w", err)
 	}
 	if !artifactIDRe.MatchString(p.ID) {
@@ -1420,7 +1426,7 @@ type artifactJSONPayload struct {
 
 func (h *workflowHost) opArtifactJSON(_ context.Context, payloadJSON string) (any, error) {
 	var p artifactJSONPayload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := decodeStrictJSON(payloadJSON, &p); err != nil {
 		return nil, fmt.Errorf("artifact.json: invalid arguments: %w", err)
 	}
 	if !artifactIDRe.MatchString(p.ID) {
