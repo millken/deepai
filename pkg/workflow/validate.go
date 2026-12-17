@@ -310,6 +310,10 @@ func runTypecheck(source string, opts ValidateOptions) (string, []string) {
 	var cleanup func()
 	displayName := filename
 
+	if strings.TrimSpace(opts.WorkDir) != "" {
+		_, _ = EnsureDTS(opts.WorkDir)
+	}
+
 	if strings.TrimSpace(opts.ScriptPath) != "" {
 		displayName = opts.ScriptPath
 		candidateDTS := filepath.Join(filepath.Dir(opts.ScriptPath), "workflow.d.ts")

@@ -579,3 +579,53 @@ func TestWorkflowDTS_DeclaresConsole(t *testing.T) {
 		t.Fatalf("WorkflowDTS must declare console so tsc --lib es2023 does not report TS2584")
 	}
 }
+
+func TestValidateFile_TypecheckRefreshesStaleDTS(t *testing.T) {
+	workDir := t.TempDir()
+	wfDir := WorkflowDir(workDir)
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a stale workflow.d.ts from an older deepai version lacking console.
+	dtsPath := filepath.Join(wfDir, "workflow.d.ts")
+	if err := os.WriteFile(dtsPath, []byte("// stale dts\ndeclare function phase(name: string): void;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wfPath := filepath.Join(wfDir, "console_ok.dwf.js")
+	if err := os.WriteFile(wfPath, []byte("workflow(async () => {\n  console.log('ok');\n});\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	capturedDTS := filepath.Join(workDir, "captured_dts.txt")
+	fakeTSC := filepath.Join(t.TempDir(), "tsc")
+	scriptBody := `#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    *workflow.d.ts) cp "$a" "` + capturedDTS + `" ;;
+  esac
+done
+if ! grep -q "declare const console:" "` + capturedDTS + `"; then
+  echo "TS2584: Cannot find name 'console'." >&2
+  exit 2
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeTSC, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ValidateFile(wfPath, ValidateOptions{
+		WorkDir:   workDir,
+		Typecheck: true,
+		TSCPath:   fakeTSC,
+	}); err != nil {
+		t.Fatalf("ValidateFile failed on stale workflow.d.ts: %v", err)
+	}
+	got, err := os.ReadFile(capturedDTS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "declare const console:") {
+		t.Fatalf("expected refreshed workflow.d.ts passed to tsc, got: %s", string(got))
+	}
+}
