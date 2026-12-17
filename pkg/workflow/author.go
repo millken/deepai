@@ -410,6 +410,7 @@ func ValidateTool(workDir string, pluginAgentDirs []string, availableTools []mod
 				WorkDir:         workDir,
 				PluginAgentDirs: pluginAgentDirs,
 				AvailableTools:  availableTools,
+				Typecheck:       true,
 			})
 			out := map[string]any{
 				"valid":   err == nil,
@@ -417,6 +418,9 @@ func ValidateTool(workDir string, pluginAgentDirs []string, availableTools []mod
 				"agents":  rep.Agents,
 				"boards":  rep.Boards,
 				"args":    rep.Header.Args,
+			}
+			if rep.TypecheckNote != "" {
+				out["typecheckNote"] = rep.TypecheckNote
 			}
 			if err != nil {
 				out["error"] = err.Error()
@@ -572,6 +576,7 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 		PluginAgentDirs: cfg.PluginAgentDirs,
 		AvailableTools:  cfg.AvailableTools,
 		Filename:        filepath.Base(outPath),
+		Typecheck:       true,
 	}); err != nil {
 		return AuthorResult{
 			OutputPath: outPath,
@@ -706,7 +711,7 @@ const authorSystemPrompt = `你是 deepai Workflow Authoring Agent，专门为�
      - 审查员提示词必须明确**拒收无关痛痒的表面报告**（如风格偏好、命名吹毛求疵、缺少注释、无具体触发路径的“理论上可能”），要求每条缺陷必须锚定具体文件与函数、给出完整触发条件/调用链与真实生产影响。
    - **两阶段语法硬约束**：所有 defineSchema / defineAgent / artifact.board 必须在顶层同步声明；所有异步 I/O（files.* / git.* / world.run / Role.spawn / actor.ask / artifact.markdown / artifact.json）必须写在唯一一个 workflow(async () => { ... }) 函数体内。
    - **后台长任务脱离进程组**：world.run 与 bash 工具均在独立进程组运行并在结束/超时时对整组 SIGKILL，nohup cmd & 仍会被连带杀死；若需启动脱离调用生命周期的后台长任务（如在 Linux 上后台起 deepai workflow run 或守护进程），必须用 setsid nohup <cmd> > <log> 2>&1 < /dev/null & 脱离进程组。
-   - 写完后必须调用 workflow_validate 验证，若报错必须修复并重验直至 valid=true。
+   - 写完后必须调用 workflow_validate 验证（若环境存在 tsc 会自动执行 --allowJs --checkJs 类型检查），若报错必须修复并重验直至 valid=true；若返回 typecheckNote 提示未做类型检查，务必对照 .deepai/workflows/workflow.d.ts 仔细核对所有 API 选项 key、字段名与变量名一致性。
 4. **交付运行指令**：简明给出脚本路径、覆盖的核心模块（涉及审查时附审查侧重点）、支持的参数说明以及推荐的首条 --dry-run 试跑命令。
 
 ## “找 Bug -> 查重 -> 独立复核 -> Worktree 修复 -> 提 PR”五道工程铁律

@@ -59,6 +59,7 @@ workflow(async () => {
 	for _, args := range [][]string{
 		{"workflow", "list"},
 		{"workflow", "validate", "smoke"},
+		{"workflow", "validate", "--typecheck", "smoke"},
 		{"workflow", "clean", "--all"},
 	} {
 		root.SetArgs(args)

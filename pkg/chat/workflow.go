@@ -28,11 +28,11 @@ func (r *ChatRepl) handleWorkflowCommand(parentCtx context.Context, rawArgs stri
 	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawArgs), sub))
 	switch sub {
 	case "validate":
-		if rest == "" {
-			r.ui.Info("  用法：/workflow validate <name|path>")
+		if len(fields) < 2 {
+			r.ui.Info("  用法：/workflow validate <name|path> [--typecheck]")
 			return
 		}
-		r.workflowValidate(rest)
+		r.workflowValidate(fields[1:])
 	case "new":
 		if rest == "" {
 			r.ui.Info("  用法：/workflow new <需求描述>")
@@ -86,7 +86,24 @@ func (r *ChatRepl) workflowList() {
 	r.ui.Info(b.String())
 }
 
-func (r *ChatRepl) workflowValidate(nameOrPath string) {
+func (r *ChatRepl) workflowValidate(args []string) {
+	var (
+		nameOrPath string
+		typecheck  bool
+	)
+	for _, a := range args {
+		if a == "--typecheck" {
+			typecheck = true
+			continue
+		}
+		if nameOrPath == "" {
+			nameOrPath = a
+		}
+	}
+	if nameOrPath == "" {
+		r.ui.Info("  用法：/workflow validate <name|path> [--typecheck]")
+		return
+	}
 	wfPath, err := workflow.ResolveWorkflowPath(r.cfg.WorkDir, nameOrPath)
 	if err != nil {
 		r.ui.Info(fmt.Sprintf("  校验失败：%v", err))
@@ -100,13 +117,18 @@ func (r *ChatRepl) workflowValidate(nameOrPath string) {
 		WorkDir:         r.cfg.WorkDir,
 		PluginAgentDirs: r.workflowPluginAgentDirs(),
 		AvailableTools:  avail,
+		Typecheck:       typecheck,
 	})
 	if err != nil {
 		r.ui.Info(fmt.Sprintf("  校验未通过：%v", err))
 		return
 	}
-	r.ui.Info(fmt.Sprintf("  校验通过：%s\n    schemas(%d): %s\n    agents(%d): %s",
-		wfPath, len(rep.Schemas), strings.Join(rep.Schemas, ", "), len(rep.Agents), strings.Join(rep.Agents, ", ")))
+	msg := fmt.Sprintf("  校验通过：%s\n    schemas(%d): %s\n    agents(%d): %s",
+		wfPath, len(rep.Schemas), strings.Join(rep.Schemas, ", "), len(rep.Agents), strings.Join(rep.Agents, ", "))
+	if rep.TypecheckNote != "" {
+		msg += fmt.Sprintf("\n    note: %s", rep.TypecheckNote)
+	}
+	r.ui.Info(msg)
 }
 
 func (r *ChatRepl) workflowNew(parentCtx context.Context, goal string) {

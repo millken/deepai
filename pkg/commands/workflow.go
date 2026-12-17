@@ -129,6 +129,7 @@ func newWorkflowRunCmd() *cobra.Command {
 }
 
 func newWorkflowValidateCmd() *cobra.Command {
+	var typecheck bool
 	cmd := &cobra.Command{
 		Use:   "validate <name|path>",
 		Short: "Statically validate all schemas, agents, tools, and two-phase contract of a workflow",
@@ -148,6 +149,7 @@ func newWorkflowValidateCmd() *cobra.Command {
 				WorkDir:         workDir,
 				PluginAgentDirs: pluginAgentDirs,
 				AvailableTools:  availTools,
+				Typecheck:       typecheck,
 			})
 			if err != nil {
 				return err
@@ -158,9 +160,13 @@ func newWorkflowValidateCmd() *cobra.Command {
 			if len(rep.Boards) > 0 {
 				fmt.Printf("  boards  (%d): %s\n", len(rep.Boards), strings.Join(rep.Boards, ", "))
 			}
+			if rep.TypecheckNote != "" {
+				fmt.Printf("  note: %s\n", rep.TypecheckNote)
+			}
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&typecheck, "typecheck", false, "Run optional TypeScript check (tsc --noEmit --allowJs --checkJs) when tsc is available")
 	return cmd
 }
 
