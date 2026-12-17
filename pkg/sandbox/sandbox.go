@@ -538,19 +538,25 @@ func ExecDirectInDir(ctx context.Context, dir, cmd string, timeout time.Duration
 
 	err := execCmd.Wait()
 
-		// Reap any lingering background children still in the process group so the
-		// app window actually closes instead of hanging around until the OS reaps
-		// it. Harmless when the group is already empty (kill returns ESRCH).
-		forceKillProcess(execCmd.Process)
+	// Give a background child launched via setsid time to finish execve and
+	// call setsid(2) before SIGKILLing the parent's process group.
+	if ctx.Err() == nil && hasShellWord(cmd, "setsid") {
+		time.Sleep(detachGrace)
+	}
 
-		if unisolatedBackgroundCommand(cmd) {
-			if stderrBuf.Len() > 0 && !bytes.HasSuffix(stderrBuf.Bytes(), []byte("\n")) {
-				stderrBuf.WriteByte('\n')
-			}
-			stderrBuf.WriteString(backgroundGroupKillWarning)
+	// Reap any lingering background children still in the process group so the
+	// app window actually closes instead of hanging around until the OS reaps
+	// it. Harmless when the group is already empty (kill returns ESRCH).
+	forceKillProcess(execCmd.Process)
+
+	if unisolatedBackgroundCommand(cmd) {
+		if stderrBuf.Len() > 0 && !bytes.HasSuffix(stderrBuf.Bytes(), []byte("\n")) {
+			stderrBuf.WriteByte('\n')
 		}
+		stderrBuf.WriteString(backgroundGroupKillWarning)
+	}
 
-		duration := time.Since(start)
+	duration := time.Since(start)
 
 	// Prefer the real exit status from ProcessState. ErrWaitDelay means the
 	// process exited cleanly but a backgrounded child was still holding the
@@ -573,6 +579,8 @@ func ExecDirectInDir(ctx context.Context, dir, cmd string, timeout time.Duration
 
 	return NewResult(stdoutBuf.String(), stderrBuf.String(), exitCode, duration, nil).WithTimedOut(timedOut).WithSignal(processSignal(execCmd.ProcessState)), nil
 }
+
+const detachGrace = 100 * time.Millisecond
 
 const backgroundGroupKillWarning = "[sandbox warning] command uses background `&` / `nohup` without `setsid`: " +
 	"the entire process group is SIGKILLed when this call returns, so backgrounded children are killed silently. " +

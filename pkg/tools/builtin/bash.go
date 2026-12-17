@@ -166,7 +166,7 @@ func timeoutMessage(limit, elapsed time.Duration, stdout, stderr string) string 
 	if partial == "" {
 		b.WriteString(" It produced NO output at all before the kill, so there is nothing to inspect." +
 			" If it ran through a pipe (cmd | tail / head / more), the output was buffered there and died with the kill — that is not evidence of no progress;" +
-				" for long tasks redirect to a log (cmd > log 2>&1; echo exit=$?) so the output survives the kill and exit=$? records the real status, then inspect the log — a plain `&` or `nohup ... &` background job does not outlive this call (use `setsid nohup cmd > log 2>&1 < /dev/null &` on Linux to detach)." +
+			" for long tasks redirect to a log (cmd > log 2>&1; echo exit=$?) so the output survives the kill and exit=$? records the real status, then inspect the log — a plain `&` or `nohup ... &` background job does not outlive this call (use `setsid nohup cmd > log 2>&1 < /dev/null &` on Linux to detach)." +
 			" Re-running it unchanged will most likely hang the same way, so do something different: raise the timeout, run a narrower subset," +
 			" add a flag that makes it non-interactive or more verbose," +
 			" or check whether it is waiting on something unavailable (network, a prompt, a lock).")

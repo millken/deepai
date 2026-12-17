@@ -3,7 +3,9 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -264,5 +266,56 @@ func TestExecDirectWarnsOnUnisolatedBackground(t *testing.T) {
 	}
 	if strings.Contains(okResult.Stderr(), "setsid") {
 		t.Fatalf("ExecDirect(echo) stderr = %q, did not expect setsid warning", okResult.Stderr())
+	}
+}
+
+func TestExecDirectSetsidDetachGrace(t *testing.T) {
+	start := time.Now()
+	// Even though `true` exits immediately, mentioning `setsid` must hold off
+	// forceKillProcess for at least detachGrace so a detached child has time to
+	// finish execve + setsid(2).
+	result, err := ExecDirect(context.Background(), "true setsid", 5*time.Second)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ExecDirect() error = %v", err)
+	}
+	if result.ExitCode() != 0 {
+		t.Fatalf("ExecDirect() exit code = %d, want 0", result.ExitCode())
+	}
+	if elapsed < detachGrace {
+		t.Fatalf("ExecDirect() returned in %v, want >= %v detach grace", elapsed, detachGrace)
+	}
+}
+
+func TestExecDirectSetsidBackgroundSurvives(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil {
+		t.Skip("setsid binary not available on this OS")
+	}
+	dir := t.TempDir()
+	for i := 0; i < 5; i++ {
+		marker := filepath.Join(dir, fmt.Sprintf("marker-%d", i))
+		cmd := fmt.Sprintf("setsid nohup sh -c 'sleep 0.25; echo ok > %q' > /dev/null 2>&1 < /dev/null &", marker)
+		result, err := ExecDirect(context.Background(), cmd, 5*time.Second)
+		if err != nil {
+			t.Fatalf("iteration %d: ExecDirect() error = %v", i, err)
+		}
+		if result.ExitCode() != 0 {
+			t.Fatalf("iteration %d: exit code = %d, stderr = %q", i, result.ExitCode(), result.Stderr())
+		}
+		if strings.Contains(result.Stderr(), "setsid") {
+			t.Fatalf("iteration %d: unexpected setsid warning in stderr: %q", i, result.Stderr())
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		var data []byte
+		for time.Now().Before(deadline) {
+			data, err = os.ReadFile(marker)
+			if err == nil && strings.TrimSpace(string(data)) == "ok" {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err != nil || strings.TrimSpace(string(data)) != "ok" {
+			t.Fatalf("iteration %d: detached setsid child did not survive (err=%v, data=%q)", i, err, string(data))
+		}
 	}
 }
