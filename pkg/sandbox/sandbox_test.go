@@ -221,4 +221,48 @@ func TestExecDirectBackgroundChildDoesNotBlock(t *testing.T) {
 	if !strings.Contains(result.Stdout(), "started") {
 		t.Fatalf("ExecDirect() stdout = %q, want it to contain %q", result.Stdout(), "started")
 	}
+	if strings.Contains(result.Stderr(), "setsid") {
+		t.Fatalf("ExecDirect() stderr unexpectedly warned for non-trailing background smoke test: %q", result.Stderr())
+	}
+}
+
+func TestUnisolatedBackgroundCommand(t *testing.T) {
+	cases := []struct {
+		cmd  string
+		want bool
+	}{
+		{cmd: "nohup sleep 600 > /tmp/run.log 2>&1 &", want: true},
+		{cmd: "nohup sleep 600 & echo $!", want: true},
+		{cmd: "sleep 10 &", want: true},
+		{cmd: "cmd > /tmp/run.log 2>&1 &  ", want: true},
+		{cmd: "setsid nohup sleep 600 > /tmp/run.log 2>&1 < /dev/null &", want: false},
+		{cmd: "setsid sleep 10 &", want: false},
+		{cmd: "sleep 30 & echo started", want: false},
+		{cmd: "echo ok 2>&1", want: false},
+		{cmd: "echo a && echo b", want: false},
+		{cmd: "", want: false},
+	}
+	for _, tc := range cases {
+		if got := unisolatedBackgroundCommand(tc.cmd); got != tc.want {
+			t.Errorf("unisolatedBackgroundCommand(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+func TestExecDirectWarnsOnUnisolatedBackground(t *testing.T) {
+	result, err := ExecDirect(context.Background(), "nohup sleep 1 >/dev/null 2>&1 &", 5*time.Second)
+	if err != nil {
+		t.Fatalf("ExecDirect() error = %v", err)
+	}
+	if !strings.Contains(result.Stderr(), "setsid") {
+		t.Fatalf("ExecDirect() stderr = %q, want setsid warning", result.Stderr())
+	}
+
+	okResult, err := ExecDirect(context.Background(), "echo hello 2>&1", 5*time.Second)
+	if err != nil {
+		t.Fatalf("ExecDirect(echo) error = %v", err)
+	}
+	if strings.Contains(okResult.Stderr(), "setsid") {
+		t.Fatalf("ExecDirect(echo) stderr = %q, did not expect setsid warning", okResult.Stderr())
+	}
 }

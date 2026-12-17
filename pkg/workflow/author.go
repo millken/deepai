@@ -705,6 +705,7 @@ const authorSystemPrompt = `你是 deepai Workflow Authoring Agent，专门为�
      - 让工作流每次运行都是一次**全新的、全面的、多角度的审查**（按模块风险组合不同审查维度，或对核心模块从正确性、并发/生命周期、安全/边界等多视角交叉核查）；
      - 审查员提示词必须明确**拒收无关痛痒的表面报告**（如风格偏好、命名吹毛求疵、缺少注释、无具体触发路径的“理论上可能”），要求每条缺陷必须锚定具体文件与函数、给出完整触发条件/调用链与真实生产影响。
    - **两阶段语法硬约束**：所有 defineSchema / defineAgent / artifact.board 必须在顶层同步声明；所有异步 I/O（files.* / git.* / world.run / Role.spawn / actor.ask / artifact.markdown / artifact.json）必须写在唯一一个 workflow(async () => { ... }) 函数体内。
+   - **后台长任务脱离进程组**：world.run 与 bash 工具均在独立进程组运行并在结束/超时时对整组 SIGKILL，nohup cmd & 仍会被连带杀死；若需启动脱离调用生命周期的后台长任务（如在 Linux 上后台起 deepai workflow run 或守护进程），必须用 setsid nohup <cmd> > <log> 2>&1 < /dev/null & 脱离进程组。
    - 写完后必须调用 workflow_validate 验证，若报错必须修复并重验直至 valid=true。
 4. **交付运行指令**：简明给出脚本路径、覆盖的核心模块（涉及审查时附审查侧重点）、支持的参数说明以及推荐的首条 --dry-run 试跑命令。
 

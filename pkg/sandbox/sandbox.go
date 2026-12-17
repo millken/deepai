@@ -538,12 +538,19 @@ func ExecDirectInDir(ctx context.Context, dir, cmd string, timeout time.Duration
 
 	err := execCmd.Wait()
 
-	// Reap any lingering background children still in the process group so the
-	// app window actually closes instead of hanging around until the OS reaps
-	// it. Harmless when the group is already empty (kill returns ESRCH).
-	forceKillProcess(execCmd.Process)
+		// Reap any lingering background children still in the process group so the
+		// app window actually closes instead of hanging around until the OS reaps
+		// it. Harmless when the group is already empty (kill returns ESRCH).
+		forceKillProcess(execCmd.Process)
 
-	duration := time.Since(start)
+		if unisolatedBackgroundCommand(cmd) {
+			if stderrBuf.Len() > 0 && !bytes.HasSuffix(stderrBuf.Bytes(), []byte("\n")) {
+				stderrBuf.WriteByte('\n')
+			}
+			stderrBuf.WriteString(backgroundGroupKillWarning)
+		}
+
+		duration := time.Since(start)
 
 	// Prefer the real exit status from ProcessState. ErrWaitDelay means the
 	// process exited cleanly but a backgrounded child was still holding the
@@ -565,4 +572,76 @@ func ExecDirectInDir(ctx context.Context, dir, cmd string, timeout time.Duration
 	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
 
 	return NewResult(stdoutBuf.String(), stderrBuf.String(), exitCode, duration, nil).WithTimedOut(timedOut).WithSignal(processSignal(execCmd.ProcessState)), nil
+}
+
+const backgroundGroupKillWarning = "[sandbox warning] command uses background `&` / `nohup` without `setsid`: " +
+	"the entire process group is SIGKILLed when this call returns, so backgrounded children are killed silently. " +
+	"To keep a background process alive past this call (on Linux), detach it into a new session with `setsid nohup <cmd> > <log> 2>&1 < /dev/null &`.\n"
+
+// unisolatedBackgroundCommand reports whether cmd appears to start a
+// background job (via `nohup ... &` or a trailing `&`) without detaching via
+// `setsid`. Such children stay in sh's process group and are killed by
+// forceKillProcess as soon as ExecDirectInDir returns.
+func unisolatedBackgroundCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || hasShellWord(trimmed, "setsid") {
+		return false
+	}
+	if endsWithBackgroundAmpersand(trimmed) {
+		return true
+	}
+	return hasShellWord(trimmed, "nohup") && hasBackgroundAmpersand(trimmed)
+}
+
+func hasShellWord(s, word string) bool {
+	for i := 0; i <= len(s)-len(word); i++ {
+		if s[i:i+len(word)] != word {
+			continue
+		}
+		leftOK := i == 0 || isShellDelimiter(s[i-1])
+		rightIdx := i + len(word)
+		rightOK := rightIdx == len(s) || isShellDelimiter(s[rightIdx])
+		if leftOK && rightOK {
+			return true
+		}
+	}
+	return false
+}
+
+func isShellDelimiter(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', ';', '&', '|', '(', ')':
+		return true
+	default:
+		return false
+	}
+}
+
+func endsWithBackgroundAmpersand(trimmed string) bool {
+	if !strings.HasSuffix(trimmed, "&") {
+		return false
+	}
+	if len(trimmed) >= 2 {
+		prev := trimmed[len(trimmed)-2]
+		if prev == '&' || prev == '>' || prev == '<' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasBackgroundAmpersand(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '&' {
+			continue
+		}
+		if i > 0 && (s[i-1] == '&' || s[i-1] == '>' || s[i-1] == '<') {
+			continue
+		}
+		if i+1 < len(s) && (s[i+1] == '&' || s[i+1] == '>') {
+			continue
+		}
+		return true
+	}
+	return false
 }
