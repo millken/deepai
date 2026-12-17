@@ -28,11 +28,11 @@ func (r *ChatRepl) handleWorkflowCommand(parentCtx context.Context, rawArgs stri
 	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawArgs), sub))
 	switch sub {
 	case "validate":
-		if len(fields) < 2 {
+		if rest == "" {
 			r.ui.Info("  用法：/workflow validate <name|path> [--typecheck]")
 			return
 		}
-		r.workflowValidate(fields[1:])
+		r.workflowValidate(rest)
 	case "new":
 		if rest == "" {
 			r.ui.Info("  用法：/workflow new <需求描述>")
@@ -86,25 +86,31 @@ func (r *ChatRepl) workflowList() {
 	r.ui.Info(b.String())
 }
 
-func (r *ChatRepl) workflowValidate(args []string) {
-	var (
-		nameOrPath string
-		typecheck  bool
-	)
-	for _, a := range args {
-		if a == "--typecheck" {
-			typecheck = true
-			continue
-		}
-		if nameOrPath == "" {
-			nameOrPath = a
-		}
+func (r *ChatRepl) workflowValidate(rawArgs string) {
+	trimmed := strings.TrimSpace(rawArgs)
+	typecheck := false
+	switch {
+	case trimmed == "--typecheck":
+		r.ui.Info("  用法：/workflow validate <name|path> [--typecheck]")
+		return
+	case strings.HasPrefix(trimmed, "--typecheck ") || strings.HasPrefix(trimmed, "--typecheck\t"):
+		typecheck = true
+		trimmed = strings.TrimSpace(trimmed[len("--typecheck"):])
+	case strings.HasSuffix(trimmed, " --typecheck") || strings.HasSuffix(trimmed, "\t--typecheck"):
+		typecheck = true
+		trimmed = strings.TrimSpace(trimmed[:len(trimmed)-len("--typecheck")])
 	}
-	if nameOrPath == "" {
+	if trimmed == "" {
 		r.ui.Info("  用法：/workflow validate <name|path> [--typecheck]")
 		return
 	}
-	wfPath, err := workflow.ResolveWorkflowPath(r.cfg.WorkDir, nameOrPath)
+	for _, tok := range strings.Fields(trimmed) {
+		if strings.HasPrefix(tok, "-") {
+			r.ui.Info(fmt.Sprintf("  未知参数：%s\n  用法：/workflow validate <name|path> [--typecheck]", tok))
+			return
+		}
+	}
+	wfPath, err := workflow.ResolveWorkflowPath(r.cfg.WorkDir, trimmed)
 	if err != nil {
 		r.ui.Info(fmt.Sprintf("  校验失败：%v", err))
 		return

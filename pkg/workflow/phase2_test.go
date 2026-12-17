@@ -573,3 +573,9 @@ func TestValidateFile_TypecheckFindsNodeModulesTSC(t *testing.T) {
 		t.Fatalf("expected tsc to receive %q directly, got %q", wfPath, string(ran))
 	}
 }
+
+func TestWorkflowDTS_DeclaresConsole(t *testing.T) {
+	if !strings.Contains(WorkflowDTS, "declare const console:") {
+		t.Fatalf("WorkflowDTS must declare console so tsc --lib es2023 does not report TS2584")
+	}
+}
