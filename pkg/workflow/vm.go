@@ -288,9 +288,24 @@ globalThis.log = (message) => {
   __wfHostLog(typeof message === "string" ? message : JSON.stringify(message));
 };
 
+function __wfAssertKeys(apiName, opts, allowed) {
+  if (opts === undefined || opts === null) return {};
+  if (typeof opts !== "object" || Array.isArray(opts)) {
+    throw new Error(apiName + ": options must be an object");
+  }
+  const keys = Object.keys(opts);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (allowed.indexOf(k) === -1) {
+      throw new Error(apiName + ": unknown option '" + k + "' (allowed: " + allowed.join(", ") + ")");
+    }
+  }
+  return opts;
+}
+
 globalThis.files = Object.freeze({
   glob: (pattern, opts) => {
-    const o = opts || {};
+    const o = __wfAssertKeys("files.glob", opts, ["root", "includeHidden", "maxResults"]);
     return __wfAsync("files.glob", {
       pattern: String(pattern || ""),
       root: o.root ? String(o.root) : "",
@@ -299,7 +314,7 @@ globalThis.files = Object.freeze({
     });
   },
   read: (path, opts) => {
-    const o = opts || {};
+    const o = __wfAssertKeys("files.read", opts, ["startLine", "endLine"]);
     return __wfAsync("files.read", {
       path: String(path || ""),
       startLine: typeof o.startLine === "number" ? o.startLine : 0,
@@ -310,11 +325,11 @@ globalThis.files = Object.freeze({
 
 globalThis.git = Object.freeze({
   status: (opts) => {
-    const o = opts || {};
+    const o = __wfAssertKeys("git.status", opts, ["cwd"]);
     return __wfAsync("git.status", { cwd: o.cwd ? String(o.cwd) : "" });
   },
   worktreeAdd: (relPath, opts) => {
-    const o = opts || {};
+    const o = __wfAssertKeys("git.worktreeAdd", opts, ["branch", "base", "reuse"]);
     return __wfAsync("git.worktreeAdd", {
       relPath: String(relPath || ""),
       branch: String(o.branch || ""),
@@ -323,7 +338,7 @@ globalThis.git = Object.freeze({
     });
   },
   worktreeRemove: (relPath, opts) => {
-    const o = opts || {};
+    const o = __wfAssertKeys("git.worktreeRemove", opts, ["force"]);
     return __wfAsync("git.worktreeRemove", {
       relPath: String(relPath || ""),
       force: Boolean(o.force),
@@ -333,7 +348,7 @@ globalThis.git = Object.freeze({
 
 globalThis.world = Object.freeze({
   run: (cmd, argv, opts) => {
-    const o = opts || {};
+    const o = __wfAssertKeys("world.run", opts, ["cwd", "env", "mutex", "timeoutMs", "tail"]);
     return __wfAsync("world.run", {
       cmd: String(cmd || ""),
       argv: Array.isArray(argv) ? argv.map(String) : [],
@@ -355,7 +370,7 @@ globalThis.defineSchema = (name, schemaObj) => {
 
 globalThis.defineAgent = (name, spec) => {
   __wfRequireDeclare("defineAgent");
-  const s = spec || {};
+  const s = __wfAssertKeys("defineAgent", spec, ["type", "system", "tools", "confineWrites", "model", "effort", "maxToolCalls", "tokenBudget"]);
   const payload = {
     name: String(name || ""),
     type: s.type ? String(s.type) : "",
@@ -374,7 +389,7 @@ globalThis.defineAgent = (name, spec) => {
     name: payload.name,
     spawn: (label, runtimeOpts) => {
       __wfRequireExecute("Role.spawn");
-      const ro = runtimeOpts || {};
+      const ro = __wfAssertKeys("Role.spawn", runtimeOpts, ["cwd", "maxToolCalls", "tokenBudget"]);
       const resJSON = __wfHostSpawn(JSON.stringify({
         role: payload.name,
         label: label ? String(label) : "",
@@ -389,7 +404,7 @@ globalThis.defineAgent = (name, spec) => {
         id: actorId,
         label: label ? String(label) : payload.name,
         ask: (prompt, askOpts) => {
-          const ao = askOpts || {};
+          const ao = __wfAssertKeys("actor.ask", askOpts, ["schema", "contextFiles", "timeoutMs"]);
           let schemaName = "";
           if (ao.schema !== undefined && ao.schema !== null) {
             if (typeof ao.schema === "object" && typeof ao.schema.__wfSchema === "string") {
@@ -414,7 +429,7 @@ globalThis.defineAgent = (name, spec) => {
 globalThis.artifact = Object.freeze({
   board: (id, spec) => {
     __wfRequireDeclare("artifact.board");
-    const s = spec || {};
+    const s = __wfAssertKeys("artifact.board", spec, ["title", "key", "status", "columns", "cardTitle", "detail"]);
     const errMsg = __wfHostDefineBoard(JSON.stringify({
       id: String(id || ""),
       title: s.title ? String(s.title) : "",
@@ -427,7 +442,7 @@ globalThis.artifact = Object.freeze({
     if (errMsg) throw new Error(errMsg);
   },
   markdown: (id, content, opts) => {
-    const o = opts || {};
+    const o = __wfAssertKeys("artifact.markdown", opts, ["title", "description", "primary"]);
     return __wfAsync("artifact.markdown", {
       id: String(id || ""),
       content: String(content || ""),

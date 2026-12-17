@@ -411,3 +411,43 @@ func TestAuthor_ForwardsResolvedMaxOutputTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateSource_RejectsUnknownOptionKeys(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{
+			name: "defineAgent unknown key",
+			script: `
+defineAgent("reviewer", { maxToolcall: 10 });
+workflow(async () => {});
+`,
+			want: "defineAgent: unknown option 'maxToolcall'",
+		},
+		{
+			name: "artifact.board unknown key",
+			script: `
+artifact.board("bugs", { key: "id", extra: true });
+workflow(async () => {});
+`,
+			want: "artifact.board: unknown option 'extra'",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateSource(tc.script, ValidateOptions{
+				WorkDir:        t.TempDir(),
+				AvailableTools: sampleAvailableTools(),
+			})
+			if err == nil {
+				t.Fatalf("expected validation error containing %q, got nil", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.want)
+			}
+		})
+	}
+}

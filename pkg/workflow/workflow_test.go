@@ -565,3 +565,163 @@ workflow(async () => {
 		t.Fatalf("expected files.read size-cap error, got %q", msg)
 	}
 }
+
+func TestWorkflow_RejectsUnknownOptionKeys(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{
+			name: "actor.ask unknown tokenBudget",
+			script: `
+const Reviewer = defineAgent("reviewer", {});
+workflow(async () => {
+  const actor = Reviewer.spawn("r1");
+  await actor.ask("review", { tokenBudget: 400000 });
+});
+`,
+			want: "actor.ask: unknown option 'tokenBudget'",
+		},
+		{
+			name: "Role.spawn unknown option",
+			script: `
+const Reviewer = defineAgent("reviewer", {});
+workflow(async () => {
+  Reviewer.spawn("r1", { effort: "high" });
+});
+`,
+			want: "Role.spawn: unknown option 'effort'",
+		},
+		{
+			name: "defineAgent unknown option",
+			script: `
+defineAgent("reviewer", { maxToolcall: 10 });
+workflow(async () => {});
+`,
+			want: "defineAgent: unknown option 'maxToolcall'",
+		},
+		{
+			name: "files.glob unknown option",
+			script: `
+workflow(async () => {
+  await files.glob("*.go", { hidden: true });
+});
+`,
+			want: "files.glob: unknown option 'hidden'",
+		},
+		{
+			name: "files.read unknown option",
+			script: `
+workflow(async () => {
+  await files.read("a.txt", { fromLine: 1 });
+});
+`,
+			want: "files.read: unknown option 'fromLine'",
+		},
+		{
+			name: "git.status unknown option",
+			script: `
+workflow(async () => {
+  await git.status({ dir: "." });
+});
+`,
+			want: "git.status: unknown option 'dir'",
+		},
+		{
+			name: "git.worktreeAdd unknown option",
+			script: `
+workflow(async () => {
+  await git.worktreeAdd(".worktrees/wt1", { branch: "b1", force: true });
+});
+`,
+			want: "git.worktreeAdd: unknown option 'force'",
+		},
+		{
+			name: "git.worktreeRemove unknown option",
+			script: `
+workflow(async () => {
+  await git.worktreeRemove(".worktrees/wt1", { branch: "b1" });
+});
+`,
+			want: "git.worktreeRemove: unknown option 'branch'",
+		},
+		{
+			name: "world.run unknown option",
+			script: `
+workflow(async () => {
+  await world.run("echo", ["hi"], { timeout: 1000 });
+});
+`,
+			want: "world.run: unknown option 'timeout'",
+		},
+		{
+			name: "artifact.board unknown option",
+			script: `
+artifact.board("b", { key: "id", extraField: 1 });
+workflow(async () => {});
+`,
+			want: "artifact.board: unknown option 'extraField'",
+		},
+		{
+			name: "artifact.markdown unknown option",
+			script: `
+workflow(async () => {
+  await artifact.markdown("m", "hello", { summary: "s" });
+});
+`,
+			want: "artifact.markdown: unknown option 'summary'",
+		},
+		{
+			name: "non-object options rejected",
+			script: `
+const Reviewer = defineAgent("reviewer", {});
+workflow(async () => {
+  Reviewer.spawn("r1", "bad-opts");
+});
+`,
+			want: "Role.spawn: options must be an object",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			runner := NewRunner(RunnerConfig{WorkDir: dir})
+			res, err := runner.Run(context.Background(), RunOptions{Name: "unknown-opt", Script: tc.script})
+			if err == nil && res.Err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.want)
+			}
+			got := ""
+			if err != nil {
+				got = err.Error()
+			} else if res.Err != nil {
+				got = res.Err.Error()
+			}
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("error = %q, want substring %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHost_DecodeStrictJSONRejectsUnknownFields(t *testing.T) {
+	h := &workflowHost{
+		agents: map[string]*agentRoleDef{},
+		actors: map[string]*workflowActor{},
+	}
+	if err := h.handleDefineAgent(`{"name":"rev","unknownField":1}`); err == nil {
+		t.Fatal("expected handleDefineAgent to reject unknownField")
+	}
+	if _, err := h.handleSpawn(`{"role":"rev","unknownField":1}`); err == nil {
+		t.Fatal("expected handleSpawn to reject unknownField")
+	}
+	if _, err := h.opActorAsk(context.Background(), `{"actorId":"actor-1","tokenBudget":100}`); err == nil {
+		t.Fatal("expected opActorAsk to reject unknown tokenBudget when executor is nil or payload invalid")
+	}
+	// With an executor configured, opActorAsk must still fail at JSON decoding before actor lookup.
+	h.executor = &fakeExecutor{}
+	if _, err := h.opActorAsk(context.Background(), `{"actorId":"actor-1","tokenBudget":100}`); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("expected opActorAsk unknown field error, got %v", err)
+	}
+}
