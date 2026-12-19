@@ -15,6 +15,7 @@ import (
 	"github.com/millken/deepai/pkg/subagent"
 	"github.com/millken/deepai/pkg/tools"
 	"github.com/millken/deepai/pkg/workflow"
+	"github.com/millken/deepai/pkg/workflowauthor"
 )
 
 func (r *ChatRepl) handleWorkflowCommand(parentCtx context.Context, rawArgs string) {
@@ -124,6 +125,7 @@ func (r *ChatRepl) workflowValidate(rawArgs string) {
 		PluginAgentDirs: r.workflowPluginAgentDirs(),
 		AvailableTools:  avail,
 		Typecheck:       typecheck,
+		ValidateAgent:   agent.ValidateSubagentSpec,
 	})
 	if err != nil {
 		r.ui.Info(fmt.Sprintf("  校验未通过：%v", err))
@@ -145,7 +147,7 @@ func (r *ChatRepl) workflowNew(parentCtx context.Context, goal string) {
 	if r.cfg.ToolRegistry != nil {
 		avail = r.cfg.ToolRegistry.List()
 	}
-	res, err := workflow.Author(ctx, workflow.AuthorConfig{
+	res, err := workflowauthor.Author(ctx, workflowauthor.AuthorConfig{
 		WorkDir:         r.cfg.WorkDir,
 		ModelRegistry:   r.cfg.ModelRegistry,
 		ModelAlias:      r.currentModel,

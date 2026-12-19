@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/millken/deepai/pkg/agent"
 	"github.com/millken/deepai/pkg/models"
 	"github.com/millken/deepai/pkg/subagent"
 	"github.com/millken/deepai/pkg/tools"
@@ -60,7 +59,6 @@ func (e *hostError) Error() string {
 type schemaDef struct {
 	Name    string
 	RawJSON []byte
-	Schema  *agent.OutputSchema
 }
 
 type agentRoleDef struct {
@@ -226,14 +224,12 @@ func (h *workflowHost) handleDefineSchema(name string, schemaJSON string) error 
 		return fmt.Errorf("defineSchema: schema %q already defined", name)
 	}
 	raw := []byte(schemaJSON)
-	compiled, err := agent.SchemaFromJSON(raw, agent.WithStrict(true), agent.WithMaxRetries(2))
-	if err != nil {
+	if err := validateJSONObjectSchema(raw); err != nil {
 		return fmt.Errorf("defineSchema(%q): %w", name, err)
 	}
 	h.schemas[name] = &schemaDef{
 		Name:    name,
 		RawJSON: raw,
-		Schema:  compiled,
 	}
 	return nil
 }
@@ -1336,7 +1332,7 @@ func (h *workflowHost) opActorAsk(ctx context.Context, payloadJSON string) (any,
 	}
 
 	if schema != nil {
-		jsonStr := agent.ExtractJSON(execRes.Result)
+		jsonStr := extractJSON(execRes.Result)
 		if jsonStr == "" {
 			endData["schema_err"] = "no JSON object found in output"
 			h.store.Emit(Event{Type: "agent_end", Message: actor.label, Data: endData})
@@ -1465,10 +1461,11 @@ func (h *workflowHost) opArtifactJSON(_ context.Context, payloadJSON string) (an
 // --- Path & slice helpers ---
 
 func (h *workflowHost) resolveWithinDir(baseDir, realBaseDir, target string) (string, error) {
-	return resolveWithinDir(baseDir, realBaseDir, target)
+	return ResolveWithinDir(baseDir, realBaseDir, target)
 }
 
-func resolveWithinDir(baseDir, realBaseDir, target string) (string, error) {
+// ResolveWithinDir resolves target relative to baseDir and ensures it stays inside realBaseDir.
+func ResolveWithinDir(baseDir, realBaseDir, target string) (string, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return baseDir, nil

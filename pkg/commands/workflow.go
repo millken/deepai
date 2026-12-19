@@ -18,6 +18,7 @@ import (
 	"github.com/millken/deepai/pkg/tools"
 	"github.com/millken/deepai/pkg/tools/builtin"
 	"github.com/millken/deepai/pkg/workflow"
+	"github.com/millken/deepai/pkg/workflowauthor"
 	"github.com/spf13/cobra"
 )
 
@@ -59,7 +60,7 @@ func newWorkflowNewCmd() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(os.Stderr, "[workflow:new] 正在勘探仓库并生成工作流...\n")
-			res, err := workflow.Author(cmd.Context(), workflow.AuthorConfig{
+			res, err := workflowauthor.Author(cmd.Context(), workflowauthor.AuthorConfig{
 				WorkDir:         workDir,
 				ModelRegistry:   env.modelRegistry,
 				ModelAlias:      modelFlag,
@@ -150,6 +151,7 @@ func newWorkflowValidateCmd() *cobra.Command {
 				PluginAgentDirs: pluginAgentDirs,
 				AvailableTools:  availTools,
 				Typecheck:       typecheck,
+				ValidateAgent:   agent.ValidateSubagentSpec,
 			})
 			if err != nil {
 				return err

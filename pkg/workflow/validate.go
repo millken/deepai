@@ -14,7 +14,6 @@ import (
 
 	quickjs "github.com/go-quickjs/go-quickjs"
 	"github.com/go-quickjs/go-quickjs/stdlib"
-	"github.com/millken/deepai/pkg/agent"
 	"github.com/millken/deepai/pkg/models"
 )
 
@@ -27,6 +26,8 @@ type ValidateOptions struct {
 	ScriptPath      string
 	Typecheck       bool
 	TSCPath         string
+	// ValidateAgent checks defineAgent specs; nil skips defineAgent validation.
+	ValidateAgent func(agentType string, toolSelectors []string, workDir string, pluginAgentDirs []string, availableTools []models.Tool) error
 }
 
 // ValidationReport summarizes the static declarations discovered in a workflow.
@@ -109,7 +110,7 @@ func ValidateSource(source string, opts ValidateOptions) (ValidationReport, erro
 			errs = append(errs, errMsg)
 			return errMsg
 		}
-		if _, err := agent.SchemaFromJSON([]byte(schemaJSON), agent.WithStrict(true), agent.WithMaxRetries(2)); err != nil {
+		if err := validateJSONObjectSchema([]byte(schemaJSON)); err != nil {
 			errMsg := fmt.Sprintf("defineSchema(%q): %v", name, err)
 			errs = append(errs, errMsg)
 			return errMsg
@@ -136,10 +137,12 @@ func ValidateSource(source string, opts ValidateOptions) (ValidationReport, erro
 			errs = append(errs, errMsg)
 			return errMsg
 		}
-		if err := agent.ValidateSubagentSpec(p.Type, p.Tools, opts.WorkDir, opts.PluginAgentDirs, opts.AvailableTools); err != nil {
-			errMsg := fmt.Sprintf("defineAgent(%q): %v", p.Name, err)
-			errs = append(errs, errMsg)
-			return errMsg
+		if opts.ValidateAgent != nil {
+			if err := opts.ValidateAgent(p.Type, p.Tools, opts.WorkDir, opts.PluginAgentDirs, opts.AvailableTools); err != nil {
+				errMsg := fmt.Sprintf("defineAgent(%q): %v", p.Name, err)
+				errs = append(errs, errMsg)
+				return errMsg
+			}
 		}
 		agents[p.Name] = struct{}{}
 		rep.Agents = append(rep.Agents, p.Name)
