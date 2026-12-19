@@ -215,7 +215,7 @@ func runExec(ctx context.Context, out io.Writer) error {
 		RequestTimeout:  resolveRequestTimeout(cfg.RequestTimeout),
 		ContextWindow:   cfg.ContextWindow,
 		WorkDir:         workDir,
-		PlanMode:        execFlags.ReadOnly,
+		NonInteractive:  true,
 	})
 
 	res, err := ag.Run(ctx, sess.ID, history)
