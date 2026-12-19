@@ -11,4 +11,5 @@ func AddCommands(topLevel *cobra.Command) {
 	addKey(topLevel)
 	addProbe(topLevel)
 	addWorkflow(topLevel)
+	addExec(topLevel)
 }
