@@ -26,7 +26,8 @@ type ValidateOptions struct {
 	ScriptPath      string
 	Typecheck       bool
 	TSCPath         string
-	ValidateAgent   func(agentType string, toolSelectors []string, workDir string, pluginAgentDirs []string, availableTools []models.Tool) error
+	// ValidateAgent checks defineAgent specs; nil skips defineAgent validation.
+	ValidateAgent func(agentType string, toolSelectors []string, workDir string, pluginAgentDirs []string, availableTools []models.Tool) error
 }
 
 // ValidationReport summarizes the static declarations discovered in a workflow.

@@ -66,13 +66,12 @@ func extractJSON(text string) string {
 				}
 			}
 		}
-		if end > start {
-			lastStart = start
-			lastEnd = end
-			offset = end
-		} else {
-			offset = start + 1
+		if end < 0 {
+			break
 		}
+		lastStart = start
+		lastEnd = end
+		offset = end
 	}
 	if lastStart < 0 {
 		return ""

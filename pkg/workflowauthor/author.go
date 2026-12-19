@@ -253,6 +253,7 @@ func Author(ctx context.Context, cfg AuthorConfig) (AuthorResult, error) {
 		AvailableTools:  cfg.AvailableTools,
 		Filename:        filepath.Base(outPath),
 		Typecheck:       true,
+		ValidateAgent:   agent.ValidateSubagentSpec,
 	}); err != nil {
 		return AuthorResult{
 			OutputPath: outPath,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,4 +144,54 @@ func TestAuthor_ForwardsResolvedMaxOutputTokens(t *testing.T) {
 			t.Fatalf("request #%d MaxTokens = %v, want 32768", i+1, got)
 		}
 	}
+}
+
+func TestAuthor_RejectsInvalidDefineAgent(t *testing.T) {
+	workDir := t.TempDir()
+	outPath := filepath.Join(workflow.WorkflowDir(workDir), "bad.dwf.js")
+
+	badProv := &writeScriptProvider{
+		target: outPath,
+		script: "defineAgent(\"x\", { type: \"nonexistent-agent-type\" });\nworkflow(async () => {});\n",
+	}
+	reg := llm.NewSingleModelRegistry("mock", "mock-model", "")
+	reg.InjectProvider("mock", "", "", badProv)
+
+	_, err := Author(context.Background(), AuthorConfig{
+		WorkDir:       workDir,
+		ModelRegistry: reg,
+		OutputPath:    "bad.dwf.js",
+		Goal:          "create an invalid workflow",
+	})
+	if err == nil || !strings.Contains(err.Error(), "unknown agent_type") {
+		t.Fatalf("expected unknown agent_type validation error, got: %v", err)
+	}
+}
+
+type writeScriptProvider struct {
+	target string
+	script string
+	called int
+}
+
+func (p *writeScriptProvider) Chat(_ context.Context, _ llm.ChatRequest) (llm.ChatResponse, error) {
+	p.called++
+	if p.called == 1 {
+		_ = os.WriteFile(p.target, []byte(p.script), 0o644)
+	}
+	return llm.ChatResponse{
+		Message: models.Message{Role: models.RoleAI, Content: "done"},
+	}, nil
+}
+
+func (p *writeScriptProvider) Stream(ctx context.Context, req llm.ChatRequest) (<-chan llm.StreamChunk, error) {
+	resp, err := p.Chat(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	ch := make(chan llm.StreamChunk, 2)
+	ch <- llm.StreamChunk{Delta: resp.Message.Content}
+	ch <- llm.StreamChunk{Done: true}
+	close(ch)
+	return ch, nil
 }
