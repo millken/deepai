@@ -199,7 +199,7 @@ func runExec(ctx context.Context, out io.Writer) error {
 		}
 	}
 
-	userMsg := models.Message{Role: "user", Content: query}
+	userMsg := models.Message{Role: models.RoleHuman, Content: query}
 	history = append(history, userMsg)
 	_ = sessStore.AppendMessage(sess.ID, userMsg)
 
@@ -223,7 +223,7 @@ func runExec(ctx context.Context, out io.Writer) error {
 		return fail(sess.ID, err)
 	}
 	if strings.TrimSpace(res.FinalOutput) != "" {
-		_ = sessStore.AppendMessage(sess.ID, models.Message{Role: "assistant", Content: res.FinalOutput})
+		_ = sessStore.AppendMessage(sess.ID, models.Message{Role: models.RoleAI, Content: res.FinalOutput})
 	}
 	return emitExecResult(out, format, execEnvelope{
 		Result:    res.FinalOutput,
