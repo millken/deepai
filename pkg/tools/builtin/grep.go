@@ -56,6 +56,14 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		maxResults = int(v)
 	}
 
+	// max_matches_per_file caps how many matches one file may contribute, so a
+	// single large file cannot consume the whole max_results budget (and with
+	// context lines, the whole context window).
+	maxPerFile := 0
+	if v, ok := args["max_matches_per_file"].(float64); ok && int(v) > 0 {
+		maxPerFile = int(v)
+	}
+
 	contextLines := 0
 	if v, ok := args["context"].(float64); ok && int(v) > 0 {
 		contextLines = int(v)
@@ -76,13 +84,17 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 	}
 	var matches []grepMatch
 	if !info.IsDir() {
-		fileMatches, ferr := searchFile(path, re, maxResults)
+		limit := maxResults
+		if maxPerFile > 0 && maxPerFile < limit {
+			limit = maxPerFile
+		}
+		fileMatches, ferr := searchFile(path, re, limit)
 		if ferr != nil {
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, fmt.Errorf("search failed: %w", ferr)
 		}
 		matches = fileMatches
 	} else {
-		matches, err = rgSearchDirOrWalk(ctx, path, re, extFilter, globPatterns, maxResults, includeHidden)
+		matches, err = rgSearchDirOrWalk(ctx, path, re, extFilter, globPatterns, maxResults, maxPerFile, includeHidden)
 		if err != nil {
 			return models.ToolResult{CallID: call.ID, ToolName: call.Name}, err
 		}
@@ -151,16 +163,21 @@ func GrepHandler(ctx context.Context, call models.ToolCall) (models.ToolResult, 
 		truncated = fmt.Sprintf("\n(results capped at %d; refine the pattern or raise max_results for more)", maxResults)
 	}
 
+	data := map[string]any{
+		"matches":     displayMatches,
+		"returned":    len(matches),
+		"truncated":   len(matches) == maxResults,
+		"max_results": maxResults,
+		"context":     contextLines,
+	}
+	if maxPerFile > 0 {
+		data["max_matches_per_file"] = maxPerFile
+	}
 	return models.ToolResult{
 		CallID:   call.ID,
 		ToolName: call.Name,
 		Content:  b.String() + truncated,
-		Data: map[string]any{
-			"matches":     displayMatches,
-			"truncated":   len(matches) == maxResults,
-			"max_results": maxResults,
-			"context":     contextLines,
-		},
+		Data:     data,
 	}, nil
 }
 
@@ -172,7 +189,7 @@ func compileGrepPattern(pattern string, caseInsensitive bool) (*regexp.Regexp, e
 	return regexp.Compile(flags + pattern)
 }
 
-func searchDir(ctx context.Context, root string, re *regexp.Regexp, extFilter map[string]bool, globPatterns []string, maxResults int, includeHidden bool) ([]grepMatch, error) {
+func searchDir(ctx context.Context, root string, re *regexp.Regexp, extFilter map[string]bool, globPatterns []string, maxResults int, maxPerFile int, includeHidden bool) ([]grepMatch, error) {
 	var matches []grepMatch
 
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
@@ -228,7 +245,11 @@ func searchDir(ctx context.Context, root string, re *regexp.Regexp, extFilter ma
 			}
 		}
 
-		fileMatches, err := searchFile(path, re, maxResults-len(matches))
+		fileLimit := maxResults - len(matches)
+		if maxPerFile > 0 && maxPerFile < fileLimit {
+			fileLimit = maxPerFile
+		}
+		fileMatches, err := searchFile(path, re, fileLimit)
 		if err != nil {
 			return nil
 		}
@@ -421,16 +442,17 @@ func GrepTool() models.Tool {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"pattern":          map[string]any{"type": "string", "description": "Regex pattern to search for"},
-				"query":            map[string]any{"type": "string", "description": "Alias of pattern (deprecated)"},
-				"path":             map[string]any{"type": "string", "description": "Directory or file to search in (default: current directory)"},
-				"type":             map[string]any{"type": "string", "description": "Filter by file type: go, py, js, ts, java, rust, c, cpp, rb, php, rs, sql, sh, html, css, json, yaml, xml, md, proto"},
-				"glob":             map[string]any{"type": "string", "description": "Filter files by glob pattern (e.g. *.txt). Use 'type' instead for common languages."},
-				"case_insensitive": map[string]any{"type": "boolean", "description": "Case-insensitive search (default: false)"},
-				"include_hidden":   map[string]any{"type": "boolean", "description": "Search inside .git/.github/vendor/node_modules/__pycache__/.zig-cache/zig-out/target and dotfiles"},
-				"context":          map[string]any{"type": "number", "description": "Number of context lines before and after each match (default: 0)"},
-				"files_only":       map[string]any{"type": "boolean", "description": "List only matching files with per-file match counts instead of every line (like grep -l); context is ignored"},
-				"max_results":      map[string]any{"type": "number", "description": "Maximum number of results (default: 50)"},
+				"pattern":              map[string]any{"type": "string", "description": "Regex pattern to search for"},
+				"query":                map[string]any{"type": "string", "description": "Alias of pattern (deprecated)"},
+				"path":                 map[string]any{"type": "string", "description": "Directory or file to search in (default: current directory)"},
+				"type":                 map[string]any{"type": "string", "description": "Filter by file type: go, py, js, ts, java, rust, c, cpp, rb, php, rs, sql, sh, html, css, json, yaml, xml, md, proto"},
+				"glob":                 map[string]any{"type": "string", "description": "Filter files by glob pattern (e.g. *.txt). Use 'type' instead for common languages."},
+				"case_insensitive":     map[string]any{"type": "boolean", "description": "Case-insensitive search (default: false)"},
+				"include_hidden":       map[string]any{"type": "boolean", "description": "Search inside .git/.github/vendor/node_modules/__pycache__/.zig-cache/zig-out/target and dotfiles"},
+				"context":              map[string]any{"type": "number", "description": "Number of context lines before and after each match (default: 0)"},
+				"files_only":           map[string]any{"type": "boolean", "description": "List only matching files with per-file match counts instead of every line (like grep -l); context is ignored"},
+				"max_results":          map[string]any{"type": "number", "description": "Maximum number of results (default: 50)"},
+				"max_matches_per_file": map[string]any{"type": "number", "description": "Maximum matches contributed by any single file (default: unlimited); keeps one large file from consuming max_results or flooding context with context lines"},
 			},
 		},
 		Handler: GrepHandler,

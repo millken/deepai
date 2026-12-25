@@ -243,7 +243,7 @@ func TestRipgrep_CaseInsensitiveReachesRipgrep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rgSearchDirOrWalk(context.Background(), t.TempDir(), re, nil, nil, 50, false); err != nil {
+	if _, err := rgSearchDirOrWalk(context.Background(), t.TempDir(), re, nil, nil, 50, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(pipe)
@@ -270,7 +270,7 @@ func TestRipgrep_GlobFilterBypassesRipgrep(t *testing.T) {
 	fakeRipgrep(t, `> "`+marker+`"; printf '%s\n' '{"type":"match","data":{"path":{"text":"/nonexistent/BOGUS"},"line_number":1,"lines":{"text":"glob\n"}}}'; exit 0`)
 	root := createTestTree(t, map[string]string{"a.txt": "glob\n"})
 	re := regexp.MustCompile("glob")
-	got, err := rgSearchDirOrWalk(context.Background(), root, re, nil, []string{"*.txt"}, 50, false)
+	got, err := rgSearchDirOrWalk(context.Background(), root, re, nil, []string{"*.txt"}, 50, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestSearchDir_StopsOnDoneContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	re := regexp.MustCompile("needle")
-	_, err := searchDir(ctx, root, re, nil, nil, 50, false)
+	_, err := searchDir(ctx, root, re, nil, nil, 50, 0, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("the Go walk must stop on a done ctx, got %v", err)
 	}

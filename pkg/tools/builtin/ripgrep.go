@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -153,6 +154,7 @@ type ripgrepEvent struct {
 type ripgrepOptions struct {
 	extFilter     map[string]bool
 	maxResults    int
+	maxPerFile    int
 	includeHidden bool
 }
 
@@ -188,6 +190,11 @@ func searchDirRipgrep(ctx context.Context, root, pattern string, opt ripgrepOpti
 	}
 	if opt.includeHidden {
 		args = append(args, "--hidden")
+	}
+	if opt.maxPerFile > 0 {
+		// --max-count is per file in rg, matching searchDir's per-file cap and
+		// letting rg stop reading a huge file early instead of streaming every hit.
+		args = append(args, "--max-count", strconv.Itoa(opt.maxPerFile))
 	}
 	// .git is excluded even under include_hidden: it holds no source, and on
 	// the Go side it is only reachable because the dot-prefix check is lifted.
@@ -414,6 +421,20 @@ func (p *ripgrepParser) finish() []grepMatch {
 		}
 		return out[i].Line < out[j].Line
 	})
+	if p.opt.maxPerFile > 0 {
+		// Safety net: rg's --max-count already enforces this, but a wrapper rg
+		// may not. Keep the first maxPerFile hits of each file in path order.
+		filtered := make([]grepMatch, 0, len(out))
+		counts := make(map[string]int)
+		for _, m := range out {
+			if counts[m.File] >= p.opt.maxPerFile {
+				continue
+			}
+			counts[m.File]++
+			filtered = append(filtered, m)
+		}
+		out = filtered
+	}
 	if len(out) > p.opt.maxResults {
 		out = out[:p.opt.maxResults]
 	}
@@ -458,7 +479,7 @@ func ripgrepPathToRoot(reported, absRoot, root string) (string, bool) {
 // A ctx that is already done is returned as the error rather than handed to
 // the walk: the walk would run to completion regardless, which is the
 // opposite of what a cancel asks for.
-func rgSearchDirOrWalk(ctx context.Context, root string, re *regexp.Regexp, extFilter map[string]bool, globPatterns []string, maxResults int, includeHidden bool) ([]grepMatch, error) {
+func rgSearchDirOrWalk(ctx context.Context, root string, re *regexp.Regexp, extFilter map[string]bool, globPatterns []string, maxResults int, maxPerFile int, includeHidden bool) ([]grepMatch, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -466,6 +487,7 @@ func rgSearchDirOrWalk(ctx context.Context, root string, re *regexp.Regexp, extF
 		matches, err := searchDirRipgrep(ctx, root, re.String(), ripgrepOptions{
 			extFilter:     extFilter,
 			maxResults:    maxResults,
+			maxPerFile:    maxPerFile,
 			includeHidden: includeHidden,
 		})
 		switch {
@@ -475,5 +497,5 @@ func rgSearchDirOrWalk(ctx context.Context, root string, re *regexp.Regexp, extF
 			return nil, err
 		}
 	}
-	return searchDir(ctx, root, re, extFilter, globPatterns, maxResults, includeHidden)
+	return searchDir(ctx, root, re, extFilter, globPatterns, maxResults, maxPerFile, includeHidden)
 }

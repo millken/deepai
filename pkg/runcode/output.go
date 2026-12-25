@@ -49,8 +49,16 @@ func Render(out RunOutput, script string, note string) models.ToolResult {
 	b.WriteString(first)
 
 	if out.Outcome == OutcomeOK {
-		b.WriteString("\nresult:\n")
-		b.WriteString(previewResult(out.Value))
+		// A script that only logs (or only runs side-effecting tools) has no
+		// return value. Printing "result:\nundefined" in front of its logs is
+		// noise the model has to read past; omit the section when there are logs
+		// to show, and say so explicitly when there is nothing else either.
+		if out.Value != nil {
+			b.WriteString("\nresult:\n")
+			b.WriteString(previewResult(out.Value))
+		} else if out.Logs == "" {
+			b.WriteString("\nresult: (none)")
+		}
 	} else {
 		b.WriteString("\nerror:\n")
 		errText := out.Err
