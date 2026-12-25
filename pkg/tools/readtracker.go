@@ -32,10 +32,12 @@ type ReadTracker struct {
 type readStamp struct {
 	mtimeNano int64
 	size      int64
-	// sum fingerprints the content at stamp time. mtime+size is the fast
-	// path; the fingerprint is what lets a content-preserving rewrite (git
-	// checkout/rebase rewriting an unchanged file) pass without a re-read
-	// while a real change is still caught.
+	// sum fingerprints the content at stamp time. When it is set, same-size is
+	// decided by the fingerprint, not mtime: kernel timestamps are coarse, so
+	// mtime+size alone cannot tell a same-size rewrite from an untouched file.
+	// It is what lets a content-preserving rewrite (git checkout/rebase
+	// rewriting an unchanged file) pass without a re-read while a real change
+	// is still caught.
 	sum          string
 	lastVerified time.Time
 }
@@ -162,15 +164,19 @@ func (t *ReadTracker) CheckEdit(path string) error {
 	if err != nil {
 		return nil
 	}
-	if info.ModTime().UnixNano() == stamp.mtimeNano && info.Size() == stamp.size {
+	sameSize := info.Size() == stamp.size
+	if sameSize && info.ModTime().UnixNano() == stamp.mtimeNano && stamp.sum == "" {
 		return nil
 	}
-	// Content-preserving rewrite: the text the model read is still the text
-	// on disk, so editing is safe. Re-stamp so later edits take the fast path
-	// instead of re-hashing every time — but only if the map still holds the
-	// stamp this comparison ran against; a concurrent Record is fresher and
-	// must not be clobbered.
-	if stamp.sum != "" {
+	// Same size with a fingerprint: metadata cannot settle it. Kernel mtimes
+	// are coarse (one jiffy on Linux), so a same-size rewrite can carry the
+	// recorded mtime unchanged; and a content-preserving rewrite (git
+	// checkout/rebase rewriting an unchanged file) moves mtime while the text
+	// is still the text the model read. The fingerprint decides both. Re-stamp
+	// so a git command that ran before this verification is not blamed for a
+	// later change — but only if the map still holds the stamp this comparison
+	// ran against; a concurrent Record is fresher and must not be clobbered.
+	if sameSize && stamp.sum != "" {
 		if data, rerr := os.ReadFile(key); rerr == nil && ContentSum(data) == stamp.sum {
 			t.mu.Lock()
 			if s, ok := t.stamps[key]; ok && s.sum == stamp.sum && s.mtimeNano == stamp.mtimeNano {

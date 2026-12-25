@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/millken/deepai/pkg/models"
@@ -113,8 +114,10 @@ func TestRecordEditedFileRunCodeForwarding(t *testing.T) {
 			name:   "completed run_code paths recorded",
 			status: models.CallStatusCompleted,
 			paths:  []string{"/tmp/x/a.go", "rel/b.go"},
-			// EditedFiles() returns sorted paths; the abs cwd prefix sorts before /tmp.
-			want: []string{abs("rel/b.go"), "/tmp/x/a.go"},
+			// EditedFiles() returns sorted paths. Sort the expectation rather than
+			// hardcode an order: whether the abs cwd prefix sorts before /tmp
+			// depends on where the repo is checked out.
+			want: slices.Sorted(slices.Values([]string{abs("rel/b.go"), "/tmp/x/a.go"})),
 		},
 		{
 			name:   "failed run_code still records landed writes",
