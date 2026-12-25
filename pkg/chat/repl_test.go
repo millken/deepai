@@ -909,6 +909,85 @@ func TestHandleModelCommand_PickerCancel(t *testing.T) {
 	}
 }
 
+// modelPickerMockUI mimics *TUI.PickModelEffort: the picker returns the
+// displayed option label verbatim (resolveAskAnswer maps the highlighted index
+// to the option text) plus the cycled effort.
+type modelPickerMockUI struct {
+	mockUI
+	pickIdx      int
+	pickedEffort string
+}
+
+func (m *modelPickerMockUI) PickModelEffort(_ context.Context, _ string, options []string, _ int, _ []string, _ int) (string, string, error) {
+	if m.pickIdx < 0 || m.pickIdx >= len(options) {
+		return "", "", nil
+	}
+	return options[m.pickIdx], m.pickedEffort, nil
+}
+
+// askOptionPickerUI mimics *TUI.AskQuestion after resolveAskAnswer: a numbered
+// pick comes back as the option label text.
+type askOptionPickerUI struct {
+	mockUI
+	askIdx int
+}
+
+func (u *askOptionPickerUI) AskQuestion(_ context.Context, _ string, options []string) (string, error) {
+	if u.askIdx < 0 || u.askIdx >= len(options) {
+		return "", nil
+	}
+	return options[u.askIdx], nil
+}
+
+func TestHandleModelCommand_PickerLabelSwitchesModel(t *testing.T) {
+	reg, _ := llm.NewModelRegistry([]llm.ModelDef{
+		{Name: "default", Provider: "openai", Model: "gpt-4o"},
+		{Name: "claude-opus-5-6", Provider: "anthropic", Model: "claude-opus-5-6"},
+	}, "default")
+	ui := &modelPickerMockUI{pickIdx: 1, pickedEffort: "high"}
+	r := &ChatRepl{
+		cfg:          ReplConfig{ModelRegistry: reg},
+		ui:           ui,
+		sess:         &models.Session{},
+		currentModel: "default",
+	}
+	r.handleModelCommand(context.Background(), "?")
+	if r.currentModel != "claude-opus-5-6" {
+		t.Fatalf("currentModel = %q, want claude-opus-5-6", r.currentModel)
+	}
+	if r.currentEffort != "high" || ui.statusEffort != "high" {
+		t.Fatalf("effort = %q status = %q, want high", r.currentEffort, ui.statusEffort)
+	}
+	for _, m := range ui.infoMsgs {
+		if strings.Contains(m, "未知模型") {
+			t.Fatalf("picker selection must not report unknown model, got: %s", m)
+		}
+	}
+}
+
+func TestHandleModelCommand_PickerLabelViaAskQuestion(t *testing.T) {
+	reg, _ := llm.NewModelRegistry([]llm.ModelDef{
+		{Name: "default", Provider: "openai", Model: "gpt-4o"},
+		{Name: "claude-opus-5-6", Provider: "anthropic", Model: "claude-opus-5-6"},
+	}, "default")
+	ui := &askOptionPickerUI{askIdx: 1}
+	r := &ChatRepl{
+		cfg:          ReplConfig{ModelRegistry: reg},
+		ui:           ui,
+		sess:         &models.Session{},
+		currentModel: "default",
+	}
+	r.handleModelCommand(context.Background(), "?")
+	if r.currentModel != "claude-opus-5-6" {
+		t.Fatalf("currentModel = %q, want claude-opus-5-6", r.currentModel)
+	}
+	for _, m := range ui.infoMsgs {
+		if strings.Contains(m, "未知模型") {
+			t.Fatalf("option label must not report unknown model, got: %s", m)
+		}
+	}
+}
+
 func TestHandleModelCommand_EffortSyntaxAndPrecedence(t *testing.T) {
 	store, cleanup := newTestStore(t)
 	defer cleanup()

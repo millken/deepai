@@ -2469,11 +2469,24 @@ func (r *ChatRepl) pickModel(ctx context.Context) {
 	}
 	answer = strings.TrimSpace(answer)
 
-	for _, m := range models {
-		prefix := m.Name + " ("
-		if strings.HasPrefix(strings.ToLower(answer), strings.ToLower(prefix)) {
-			r.applyModelSelection(strings.ToLower(m.Name), pickedEffort, pickedEffort != "")
+	// The picker (and TUI.AskQuestion's numbered-choice resolver) returns the
+	// option label verbatim, so match it against the exact labels we built.
+	// Matching on the display text avoids re-parsing it as an alias/effort
+	// expression, which used to split "name（provider/model）[推理: …]" on its
+	// spaces and report "未知模型".
+	for i, opt := range options {
+		if strings.EqualFold(answer, opt) {
+			r.applyModelSelection(strings.ToLower(models[i].Name), pickedEffort, pickedEffort != "")
 			return
+		}
+	}
+	// Fallback for labels synthesized by callers in the legacy "name (" form.
+	for _, m := range models {
+		for _, prefix := range []string{m.Name + "（", m.Name + " ("} {
+			if strings.HasPrefix(strings.ToLower(answer), strings.ToLower(prefix)) {
+				r.applyModelSelection(strings.ToLower(m.Name), pickedEffort, pickedEffort != "")
+				return
+			}
 		}
 	}
 	alias, effort, hasEffort, errMsg := r.parseModelCommandArgs(answer)
