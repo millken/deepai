@@ -8,6 +8,27 @@ import (
 	"github.com/millken/deepai/pkg/models"
 )
 
+// A script that only logs has no return value: the render must not print a
+// "result:\nundefined" section in front of its logs, and must say so plainly
+// when there is neither a return value nor any log output.
+func TestRenderNilValueOmitsUndefinedResult(t *testing.T) {
+	withLogs := Render(RunOutput{Outcome: OutcomeOK, Logs: "step one\nstep two"}, "s", "")
+	if strings.Contains(withLogs.Content, "result:") || strings.Contains(withLogs.Content, "undefined") {
+		t.Fatalf("logged-only run should not render a result section:\n%s", withLogs.Content)
+	}
+	if !strings.Contains(withLogs.Content, "logs:\nstep one\nstep two") || !strings.HasSuffix(withLogs.Content, "writes: none") {
+		t.Fatalf("logged-only run lost its logs or writes line:\n%s", withLogs.Content)
+	}
+
+	empty := Render(RunOutput{Outcome: OutcomeOK}, "s", "")
+	if strings.Contains(empty.Content, "undefined") {
+		t.Fatalf("empty run must not say undefined:\n%s", empty.Content)
+	}
+	if !strings.Contains(empty.Content, "result: (none)") {
+		t.Fatalf("empty run should mark the missing result explicitly:\n%s", empty.Content)
+	}
+}
+
 // A bare "script timed out" left the model to guess the budget — and, when
 // timeout_sec had been clamped, that it had asked for more than it got.
 func TestRenderTimeoutTextCarriesBudget(t *testing.T) {

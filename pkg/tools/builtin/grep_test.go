@@ -283,6 +283,63 @@ func TestGrepHandler_MaxResults(t *testing.T) {
 	}
 }
 
+func TestGrepHandler_MaxMatchesPerFile(t *testing.T) {
+	root := createTestTree(t, map[string]string{
+		"a.txt": "match a1\nmatch a2\nmatch a3\nmatch a4",
+		"b.txt": "match b1\nmatch b2\nmatch b3\nmatch b4",
+	})
+
+	// Directory search: each file contributes at most 2 matches.
+	result, err := GrepHandler(context.Background(), models.ToolCall{
+		ID:     "grep-per-file",
+		Name:   "grep",
+		Status: models.CallStatusPending,
+		Arguments: map[string]any{
+			"pattern":              "match",
+			"path":                 root,
+			"max_results":          float64(10),
+			"max_matches_per_file": float64(2),
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	matches, _ := result.Data["matches"].([]grepMatch)
+	if len(matches) != 4 {
+		t.Fatalf("matches = %d, want 4 (2 per file): %+v", len(matches), matches)
+	}
+	perFile := map[string]int{}
+	for _, m := range matches {
+		perFile[filepath.Base(m.File)]++
+	}
+	if perFile["a.txt"] != 2 || perFile["b.txt"] != 2 {
+		t.Fatalf("per-file counts = %+v, want 2 each", perFile)
+	}
+	if result.Data["returned"] != 4 {
+		t.Fatalf("Data[returned] = %#v, want 4", result.Data["returned"])
+	}
+	if result.Data["max_matches_per_file"] != 2 {
+		t.Fatalf("Data[max_matches_per_file] = %#v, want 2", result.Data["max_matches_per_file"])
+	}
+
+	// Single-file search honours the same cap.
+	single, err := GrepHandler(context.Background(), models.ToolCall{
+		ID:   "grep-per-file-single",
+		Name: "grep",
+		Arguments: map[string]any{
+			"pattern":              "match",
+			"path":                 filepath.Join(root, "a.txt"),
+			"max_matches_per_file": float64(1),
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got, _ := single.Data["returned"].(int); got != 1 {
+		t.Fatalf("single-file returned = %v, want 1", single.Data["returned"])
+	}
+}
+
 func TestGrepHandler_ReturnsVirtualPaths(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("DEEPAI_DATA_ROOT", root)
